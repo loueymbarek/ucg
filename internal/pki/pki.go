@@ -14,7 +14,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
+
+	"guardian/internal/ids"
 )
 
 // CA signs the certificates of one installation.
@@ -55,6 +58,26 @@ func NewCA(name string) (*CA, error) {
 	return &CA{cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, nil
 }
 
+// LoadCA reads a certificate authority that NewCA made.
+func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
+	c, _ := pem.Decode(certPEM)
+	if c == nil {
+		return nil, errors.New("the CA certificate is not a PEM file")
+	}
+	cert, err := x509.ParseCertificate(c.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, err := parsePrivate(keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("the CA key %w", err)
+	}
+	if !cert.IsCA || !key.Public().(ed25519.PublicKey).Equal(cert.PublicKey) {
+		return nil, errors.New("the CA key does not belong to the CA certificate")
+	}
+	return &CA{cert, key, certPEM}, nil
+}
+
 // KeyPEM returns the CA key. It should be kept offline.
 func (c *CA) KeyPEM() ([]byte, error) { return PrivatePEM(c.key) }
 
@@ -87,20 +110,34 @@ func (c *CA) Server(hosts ...string) (certPEM, keyPEM []byte, err error) {
 	return c.issue(t)
 }
 
-func gatewayURI(id string) *url.URL { return &url.URL{Scheme: "ucg", Host: "gateway", Path: "/" + id} }
-
-// Gateway issues the client certificate that is a gateway's identity.
-func (c *CA) Gateway(id string) (certPEM, keyPEM []byte, err error) {
-	return c.issue(&x509.Certificate{Subject: pkix.Name{CommonName: "ucg-gateway " + id}, URIs: []*url.URL{gatewayURI(id)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+func gatewayURI(organisation, id string) *url.URL {
+	return &url.URL{Scheme: "ucg", Host: "gateway", Path: "/" + organisation + "/" + id}
 }
 
-// IsGateway reports whether a verified TLS connection belongs to the named gateway.
-func IsGateway(s *tls.ConnectionState, id string) bool {
-	if s == nil || len(s.VerifiedChains) == 0 || id == "" {
-		return false
+// Gateway issues the client certificate that is a gateway's identity: its name
+// and its organisation.
+func (c *CA) Gateway(organisation, id string) (certPEM, keyPEM []byte, err error) {
+	if !ids.ValidName(organisation) || !ids.ValidName(id) {
+		return nil, nil, errors.New("gateway and organisation use lower-case letters, digits and hyphens")
+	}
+	return c.issue(&x509.Certificate{Subject: pkix.Name{CommonName: "ucg-gateway " + id, Organization: []string{organisation}}, URIs: []*url.URL{gatewayURI(organisation, id)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+}
+
+// GatewayIdentity returns the organisation and name in the verified certificate
+// of a gateway. Anything that Gateway would not issue is refused.
+func GatewayIdentity(s *tls.ConnectionState) (organisation, id string, ok bool) {
+	if s == nil || len(s.VerifiedChains) == 0 {
+		return "", "", false
 	}
 	uris := s.VerifiedChains[0][0].URIs
-	return len(uris) == 1 && uris[0].String() == gatewayURI(id).String()
+	if len(uris) != 1 {
+		return "", "", false
+	}
+	organisation, id, _ = strings.Cut(strings.TrimPrefix(uris[0].Path, "/"), "/")
+	if !ids.ValidName(organisation) || !ids.ValidName(id) || uris[0].String() != gatewayURI(organisation, id).String() {
+		return "", "", false
+	}
+	return organisation, id, true
 }
 
 // PrivatePEM encodes a private key as PKCS#8.
@@ -139,17 +176,25 @@ func ReadPrivate(path string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	key, err := parsePrivate(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s %w", path, err)
+	}
+	return key, nil
+}
+
+func parsePrivate(b []byte) (ed25519.PrivateKey, error) {
 	blk, _ := pem.Decode(b)
 	if blk == nil {
-		return nil, errors.New(path + " is not a PEM file")
+		return nil, errors.New("is not a PEM file")
 	}
 	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("is not a private key")
 	}
 	key, ok := k.(ed25519.PrivateKey)
 	if !ok {
-		return nil, errors.New(path + " is not an Ed25519 key")
+		return nil, errors.New("is not an Ed25519 key")
 	}
 	return key, nil
 }

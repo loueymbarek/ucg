@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -38,23 +39,24 @@ ucg-server migrate -config <file> -owner <address>
                                        prepare or upgrade the database, as its owner
 ucg-server organisation add -owner <address> -name <n>
 ucg-server organisation list -owner <address>
+ucg-server organisation init -config <file> -name <n> -gateway <id> -ca-key <file> -out <dir>
+                [-server https://...]  create the files of an organisation and of its gateway
 ucg-server run -config <file>          run the server
-ucg-server key create -config <file> -project <p> -name <n> [-days 30]
+ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
 `
 
 const defaultDatabase = "postgres:///ucg?host=/var/run/postgresql&user=ucg_server"
 
 type config struct {
-	Organisation string `json:"organisation"`
-	Listen       string `json:"listen"`
-	Cert         string `json:"cert"`
-	Key          string `json:"key"`
-	ClientCA     string `json:"client_ca"`
-	SigningKey   string `json:"signing_key"`
-	Policy       string `json:"policy"`
-	StateDir     string `json:"state_dir"`
-	Database     string `json:"database"` // address of a PostgreSQL database
+	Organisations   []string `json:"organisations"`
+	OrganisationDir string   `json:"organisation_dir"` // one folder for each: policy.json and grant-signing.key
+	Listen          string   `json:"listen"`
+	Cert            string   `json:"cert"`
+	Key             string   `json:"key"`
+	ClientCA        string   `json:"client_ca"`
+	StateDir        string   `json:"state_dir"`
+	Database        string   `json:"database"` // address of a PostgreSQL database
 }
 
 func main() {
@@ -75,6 +77,8 @@ func run(args []string) error {
 		return migrate(args[1:])
 	case len(args) >= 2 && args[0] == "organisation" && (args[1] == "add" || args[1] == "list"):
 		return organisation(args[1], args[2:])
+	case len(args) >= 2 && args[0] == "organisation" && args[1] == "init":
+		return organisationInit(args[2:])
 	case len(args) >= 1 && args[0] == "run":
 		return serve(args[1:])
 	case len(args) >= 2 && args[0] == "key" && (args[1] == "create" || args[1] == "revoke"):
@@ -101,8 +105,16 @@ func load(path string) (config, error) {
 	if c.Database == "" {
 		return c, fmt.Errorf("%s: \"database\" is missing. It is the address of a PostgreSQL database, for example %s", path, defaultDatabase)
 	}
+	if len(c.Organisations) == 0 {
+		return c, fmt.Errorf("%s: \"organisations\" is empty", path)
+	}
+	for i, o := range c.Organisations {
+		if !ids.ValidName(o) || slices.Contains(c.Organisations[:i], o) {
+			return c, fmt.Errorf("%s: organisation %q is not valid or is there twice", path, o)
+		}
+	}
 	base := filepath.Dir(path)
-	for _, p := range []*string{&c.Cert, &c.Key, &c.ClientCA, &c.SigningKey, &c.Policy, &c.StateDir} {
+	for _, p := range []*string{&c.Cert, &c.Key, &c.ClientCA, &c.OrganisationDir, &c.StateDir} {
 		if *p == "" {
 			return c, fmt.Errorf("%s: a path is missing", path)
 		}
@@ -113,13 +125,16 @@ func load(path string) (config, error) {
 	return c, nil
 }
 
+// keyFile has another name than before task 1.3. The older program ignores the
+// organisation of a key, and would accept the keys of every client as its own.
 func keyFile(c config) server.KeyFile {
-	return server.KeyFile{Path: filepath.Join(c.StateDir, "pipeline-keys.json")}
+	return server.KeyFile{Path: filepath.Join(c.StateDir, "organisation-keys.json")}
 }
 
 func key(action string, args []string) error {
 	fs := flag.NewFlagSet("key "+action, flag.ContinueOnError)
 	path := fs.String("config", "server.json", "configuration file")
+	org := fs.String("organisation", "", "organisation; not needed when the server has only one")
 	project := fs.String("project", "", "project")
 	name := fs.String("name", "", "name of the pipeline")
 	days := fs.Int("days", 30, "days until the key expires")
@@ -137,11 +152,17 @@ func key(action string, args []string) error {
 	if action == "revoke" {
 		return keyFile(c).Revoke(*id)
 	}
-	token, k, err := keyFile(c).Create(*project, *name, time.Duration(*days)*24*time.Hour)
+	if *org == "" && len(c.Organisations) == 1 {
+		*org = c.Organisations[0]
+	}
+	if !slices.Contains(c.Organisations, *org) {
+		return fmt.Errorf("-organisation must be one of: %s", strings.Join(c.Organisations, ", "))
+	}
+	token, k, err := keyFile(c).Create(*org, *project, *name, time.Duration(*days)*24*time.Hour)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "key %s for project %s, valid until %s. It is shown once; store it as a masked CI variable named UCG_KEY.\n", k.ID, k.Project, k.Expires.Format(time.DateOnly))
+	fmt.Fprintf(os.Stderr, "key %s for organisation %s, project %s, valid until %s. It is shown once; store it as a masked CI variable named UCG_KEY.\n", k.ID, k.Organisation, k.Project, k.Expires.Format(time.DateOnly))
 	fmt.Println(token)
 	return nil
 }
@@ -166,10 +187,10 @@ func migrate(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := store.Migrate(context.Background(), *owner, user, c.Organisation); err != nil {
+	if err := store.Migrate(context.Background(), *owner, user, c.Organisations[0]); err != nil {
 		return err
 	}
-	fmt.Printf("The database is ready for organisation %s. The server uses the database user %s.\n", c.Organisation, user)
+	fmt.Printf("The database is ready. The server uses the database user %s.\n", user)
 	return nil
 }
 
@@ -193,6 +214,19 @@ func organisation(action string, args []string) error {
 	return err
 }
 
+func readOrganisation(dir string) (server.Organisation, error) {
+	var o server.Organisation
+	doc, err := os.ReadFile(filepath.Join(dir, "policy.json"))
+	if err != nil {
+		return o, err
+	}
+	if o.Rules, err = policy.Load(doc); err != nil {
+		return o, err
+	}
+	o.SigningKey, err = pki.ReadPrivate(filepath.Join(dir, "grant-signing.key"))
+	return o, err
+}
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	path := fs.String("config", "server.json", "configuration file")
@@ -203,17 +237,13 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	doc, err := os.ReadFile(c.Policy)
-	if err != nil {
-		return err
-	}
-	rules, err := policy.Load(doc)
-	if err != nil {
-		return err
-	}
-	sign, err := pki.ReadPrivate(c.SigningKey)
-	if err != nil {
-		return err
+	organisations := map[string]server.Organisation{}
+	for _, name := range c.Organisations {
+		o, err := readOrganisation(filepath.Join(c.OrganisationDir, name))
+		if err != nil {
+			return fmt.Errorf("organisation %s: %w", name, err)
+		}
+		organisations[name] = o
 	}
 	if _, err := pki.ReadSecret(c.Key); err != nil {
 		return err
@@ -238,11 +268,24 @@ func serve(args []string) error {
 		return err
 	}
 	defer db.Close()
-	records, err := db.Organisation(context.Background(), c.Organisation)
-	if err != nil {
-		return err
+	usable := 0
+	for name, o := range organisations {
+		records, err := db.Organisation(context.Background(), name)
+		if errors.Is(err, store.ErrCorrupt) {
+			slog.Error(server.Refused, "organisation", name, "error", err)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		o.Store = records
+		organisations[name] = o
+		usable++
 	}
-	s, err := server.New(server.Config{Organisation: c.Organisation, Rules: rules, Keys: keyFile(c), SigningKey: sign, Store: records, Log: slog.Default()})
+	if usable == 0 {
+		return errors.New("no organisation has usable records")
+	}
+	s, err := server.New(server.Config{Organisations: organisations, Keys: keyFile(c), Log: slog.Default()})
 	if err != nil {
 		return err
 	}
@@ -289,23 +332,7 @@ func initialise(args []string) error {
 	if err != nil {
 		return err
 	}
-	gCert, gKey, err := ca.Gateway(*gw)
-	if err != nil {
-		return err
-	}
 	caKey, err := ca.KeyPEM()
-	if err != nil {
-		return err
-	}
-	pub, sign, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return err
-	}
-	signPEM, err := pki.PrivatePEM(sign)
-	if err != nil {
-		return err
-	}
-	pubPEM, err := pki.PublicPEM(pub)
 	if err != nil {
 		return err
 	}
@@ -313,36 +340,145 @@ func initialise(args []string) error {
 	if err != nil {
 		return err
 	}
-	js := func(v any) []byte {
-		b, _ := json.MarshalIndent(v, "", "  ")
-		return append(bytes.ReplaceAll(b, []byte(`\u0026`), []byte("&")), '\n') // for people who edit the file
+	orgFiles, gwFiles, err := organisationFiles(ca, *org, *gw, "https://"+names[0]+":"+port)
+	if err != nil {
+		return err
 	}
-	files := []struct {
-		name string
-		data []byte
-	}{
-		{"offline/ca.key", caKey},
-		{"server/ca.crt", ca.PEM}, {"server/server.crt", sCert}, {"server/server.key", sKey}, {"server/grant-signing.key", signPEM},
-		{"server/server.json", js(config{*org, *listen, "server.crt", "server.key", "ca.crt", "grant-signing.key", "policy.json", "state", *database})},
-		{"server/policy.json", js(policy.Rules{Environments: map[string]policy.Environment{"production": {Gateway: *gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})},
-		{"gateway/ca.crt", ca.PEM}, {"gateway/gateway.crt", gCert}, {"gateway/gateway.key", gKey}, {"gateway/grant-signing.pub", pubPEM},
-		{"gateway/gateway.json", js(map[string]any{"id": *gw, "organisation": *org, "server": "https://" + names[0] + ":" + port, "ca": "ca.crt", "cert": "gateway.crt", "key": "gateway.key",
-			"grant_keys": []string{"grant-signing.pub"}, "state_dir": "state", "artifact_dir": "artifacts", "secret_dir": "secrets", "commands": []any{}})},
+	if err := writeFiles(filepath.Join(*dir, "offline"), []file{{"ca.key", caKey}}); err != nil {
+		return err
 	}
-	for _, f := range files {
-		p := filepath.Join(*dir, f.name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(p, f.data, 0o600); err != nil {
-			return err
-		}
+	if err := writeFiles(filepath.Join(*dir, "server"), []file{
+		{"ca.crt", ca.PEM}, {"server.crt", sCert}, {"server.key", sKey},
+		{"server.json", js(config{Organisations: []string{*org}, OrganisationDir: "organisations", Listen: *listen, Cert: "server.crt", Key: "server.key", ClientCA: "ca.crt", StateDir: "state", Database: *database})},
+	}); err != nil {
+		return err
+	}
+	if err := os.Mkdir(filepath.Join(*dir, "server", "organisations"), 0o700); err != nil {
+		return err
+	}
+	if err := writeFiles(filepath.Join(*dir, "server", "organisations", *org), orgFiles); err != nil {
+		return err
+	}
+	if err := writeFiles(filepath.Join(*dir, "gateway"), gwFiles); err != nil {
+		return err
 	}
 	fmt.Printf(`Created %[1]s:
   offline/   the CA key. Move it to a safe place away from both machines.
   server/    everything the server needs
   gateway/   everything the gateway needs. Move it to its own machine or user.
-Next: list your projects in server/policy.json and register a deployment command in gateway/gateway.json.
-`, *dir)
+Next: list your projects in server/organisations/%[2]s/policy.json and register a deployment command in gateway/gateway.json.
+`, *dir, *org)
+	return nil
+}
+
+type file struct {
+	name string
+	data []byte
+}
+
+func js(v any) []byte {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return append(bytes.ReplaceAll(b, []byte(`\u0026`), []byte("&")), '\n') // for people who edit the file
+}
+
+// writeFiles makes a new folder with these files, or leaves nothing. It never
+// overwrites a folder.
+func writeFiles(dir string, files []file) error {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(dir, f.name), f.data, 0o600); err != nil {
+			return errors.Join(err, os.RemoveAll(dir))
+		}
+	}
+	return nil
+}
+
+// organisationFiles makes a signing key and a gateway identity, and the files that
+// the server and the gateway need for one organisation.
+func organisationFiles(ca *pki.CA, org, gw, address string) (serverFiles, gatewayFiles []file, err error) {
+	cert, key, err := ca.Gateway(org, gw)
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, sign, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	signPEM, err := pki.PrivatePEM(sign)
+	if err != nil {
+		return nil, nil, err
+	}
+	pubPEM, err := pki.PublicPEM(pub)
+	if err != nil {
+		return nil, nil, err
+	}
+	serverFiles = []file{
+		{"grant-signing.key", signPEM},
+		{"policy.json", js(policy.Rules{Environments: map[string]policy.Environment{"production": {Gateway: gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})},
+	}
+	gatewayFiles = []file{
+		{"ca.crt", ca.PEM}, {"gateway.crt", cert}, {"gateway.key", key}, {"grant-signing.pub", pubPEM},
+		{"gateway.json", js(map[string]any{"id": gw, "organisation": org, "server": address, "ca": "ca.crt", "cert": "gateway.crt", "key": "gateway.key",
+			"grant_keys": []string{"grant-signing.pub"}, "state_dir": "state", "artifact_dir": "artifacts", "secret_dir": "secrets", "commands": []any{}})},
+	}
+	return serverFiles, gatewayFiles, nil
+}
+
+func organisationInit(args []string) error {
+	fs := flag.NewFlagSet("organisation init", flag.ContinueOnError)
+	path := fs.String("config", "server.json", "configuration file")
+	name := fs.String("name", "", "name of the organisation")
+	gw := fs.String("gateway", "gateway-1", "gateway identity")
+	caKey := fs.String("ca-key", "", "the CA key, which is kept offline")
+	out := fs.String("out", "", "new folder for the gateway")
+	address := fs.String("server", "", "address of the server for the gateway, https://...")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	c, err := load(*path)
+	if err != nil {
+		return err
+	}
+	if *caKey == "" || *out == "" || !strings.HasPrefix(*address, "https://") {
+		return errors.New("-ca-key, -out and -server https://... are required")
+	}
+	key, err := pki.ReadSecret(*caKey)
+	if err != nil {
+		return err
+	}
+	cert, err := os.ReadFile(c.ClientCA)
+	if err != nil {
+		return err
+	}
+	ca, err := pki.LoadCA(cert, key)
+	if err != nil {
+		return err
+	}
+	orgFiles, gwFiles, err := organisationFiles(ca, *name, *gw, *address)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(c.OrganisationDir, *name)
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s exists already", dir)
+	}
+	if err := os.MkdirAll(c.OrganisationDir, 0o700); err != nil {
+		return err
+	}
+	if err := writeFiles(*out, gwFiles); err != nil {
+		return err
+	}
+	if err := writeFiles(dir, orgFiles); err != nil {
+		return errors.Join(err, os.RemoveAll(*out)) // made just now, by this command
+	}
+	fmt.Printf(`Created %s for the server and %s for the gateway. Next:
+  1. Move the gateway folder to the gateway's own machine or user.
+  2. List the projects in policy.json and register a deployment command in gateway.json.
+  3. Run "ucg-server organisation add", if the database does not have %[3]s yet.
+  4. Add "%[3]s" to "organisations" in %[4]s and restart the server.
+Put the CA key back in its safe place.
+`, dir, *out, *name, *path)
 	return nil
 }

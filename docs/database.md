@@ -23,8 +23,8 @@ same machine, use the socket: `postgres:///ucg?host=/var/run/postgresql&user=ucg
 certificate is required: `postgres://ucg_server@db.example.tn/ucg?sslmode=verify-full&sslrootcert=/path/ca.crt`.
 Do not write a password in the address. Use a password file: `&passfile=/path/pgpass`.
 
-Then prepare the database. This makes the tables, the organisation named in `server.json`, and the
-rights of the server user:
+Then prepare the database. This makes the tables, the first organisation listed in `server.json`, and
+the rights of the server user:
 
 ```sh
 ucg-server migrate -config server.json -owner "postgres:///ucg?host=/var/run/postgresql&user=ucg_owner"
@@ -41,10 +41,12 @@ Stop the server, run `ucg-server migrate` of the new version, and start it. Each
 completely or not at all. The server refuses to start if one is missing or was edited, or if the
 database was made by a newer version. **Make a backup before each
 upgrade.** There are no automatic steps back: to go back, stop the server, restore that backup and start
-the old version.
+the old version. Going back to a version before task 1.3 also needs the steps in
+[organisations.md](organisations.md).
 
 From the version with one organisation: keep its database user as the owner, create `ucg_server`, and
-change `"database"` to the new user. All records go to the organisation in `server.json`.
+change `"database"` to the new user. All records go to the first organisation listed in
+`server.json`.
 
 ## Several organisations
 
@@ -61,7 +63,7 @@ organisation has its own audit chain. A name cannot be changed later.
 server program, or a database administrator, can reach every organisation in that database. A client
 that needs more can have its own server and database.
 
-One running server still works for one organisation, the one in `server.json`.
+The files that a new organisation needs are described in [organisations.md](organisations.md).
 
 ## Backup and restore
 

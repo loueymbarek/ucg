@@ -43,7 +43,7 @@ go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 - The server needs a PostgreSQL database with two users. Create them and run `ucg-server migrate`
   first: see [docs/database.md](docs/database.md).
 - `data/offline` holds the CA key. Move it away from both machines.
-- `data/server/policy.json` lists environments and projects. New installations need
+- `data/server/organisations/my-company/policy.json` lists environments and projects. New installations need
   level 2, which arrives with OIDC. For a test, set `min_level` to 1.
 - `data/gateway/gateway.json` needs at least one registered command.
   See [examples/deploy](examples/deploy).
@@ -56,6 +56,8 @@ go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 
 Then copy an example for [GitLab CI](examples/gitlab-ci/.gitlab-ci.yml),
 [Jenkins](examples/jenkins/Jenkinsfile) or [any script](examples/plain-script/release.sh).
+
+One server can serve several organisations: see [docs/organisations.md](docs/organisations.md).
 
 **The gate only works if the pipeline has no other way in.** Remove production
 passwords from your CI variables and change them.

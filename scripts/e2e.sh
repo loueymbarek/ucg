@@ -26,12 +26,14 @@ ucg-server migrate -config "$i/server/server.json" -owner "$owner" >/dev/null
 ucg-server organisation add -owner "$owner" -name client-b
 [ "$(ucg-server organisation list -owner "$owner" | xargs)" = "client-b demo" ] || fail "organisations"
 jq --arg d "$owner" '.database=$d' "$i/server/server.json" > "$i/server/owner.json"
+ucg-server organisation init -config "$i/server/server.json" -name client-b -gateway site-1 -ca-key "$i/offline/ca.key" -out "$i/gateway-b" -server "https://localhost:$port" >/dev/null
+no "exists already" organisation init -config "$i/server/server.json" -name client-b -ca-key "$i/offline/ca.key" -out "$i/again" -server "https://localhost:$port"
+[ ! -e "$i/again" ] || fail "files left by a refused command"
+jq '.organisations+=["client-b"]' "$i/server/server.json" > "$work/s" && cat "$work/s" > "$i/server/server.json"
 no "own database user" run -config "$i/server/owner.json"
 echo "ok: two organisations, and the server refuses a powerful database user"
 [ ! -e "$i/gateway/grant-signing.key" ] && [ ! -e "$i/server/gateway.key" ] || fail "server and gateway share a secret"
 
-mkdir -p "$i/gateway/artifacts" "$i/gateway/secrets" "$work/prod"
-echo "s3cret" > "$i/gateway/secrets/prod"; chmod 600 "$i/gateway/secrets/prod"
 cat > "$work/deploy.sh" <<'S'
 #!/bin/sh
 set -eu
@@ -40,17 +42,26 @@ echo "password is $(cat "$UCG_CREDENTIAL_FILE")"
 install -m 644 "$1" "$2/app"
 S
 chmod 700 "$work/deploy.sh"
-cat > "$i/server/policy.json" <<J
+setup() { # organisation, gateway folder, production folder
+mkdir -p "$2/artifacts" "$2/secrets" "$3"
+echo "s3cret" > "$2/secrets/prod"; chmod 600 "$2/secrets/prod"
+cat > "$i/server/organisations/$1/policy.json" <<J
 {"environments":{"production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"}}}
 J
-jq --arg s "$work/deploy.sh" --arg p "$work/prod" '.commands=[{project:"payments",environment:"production",artifact:"file",repository:"app.tar",argv:[$s,"{artifact}",$p],credential:"prod",timeout_seconds:30}]' \
-  "$i/gateway/gateway.json" > "$work/g" && cat "$work/g" > "$i/gateway/gateway.json"
+jq --arg s "$work/deploy.sh" --arg p "$3" '.commands=[{project:"payments",environment:"production",artifact:"file",repository:"app.tar",argv:[$s,"{artifact}",$p],credential:"prod",timeout_seconds:30}]' \
+  "$2/gateway.json" > "$work/g" && cat "$work/g" > "$2/gateway.json"
+}
+setup demo "$i/gateway" "$work/prod"
+setup client-b "$i/gateway-b" "$work/prod-b"
 
-UCG_KEY=$(ucg-server key create -config "$i/server/server.json" -project payments -name script 2>/dev/null)
+UCG_KEY=$(ucg-server key create -config "$i/server/server.json" -organisation demo -project payments -name script 2>/dev/null)
+key_b=$(ucg-server key create -config "$i/server/server.json" -organisation client-b -project payments -name script 2>/dev/null)
+no "must be one of" key create -config "$i/server/server.json" -project payments -name script
 export UCG_KEY UCG_SERVER="https://localhost:$port" UCG_CA="$i/server/ca.crt"
 ucg-server run -config "$i/server/server.json" 2>"$work/server.log" & pids+=($!)
 for _ in $(seq 50); do curl -s --cacert "$UCG_CA" "$UCG_SERVER/healthz" >/dev/null && break; sleep 0.1; done
 ucg-gateway -config "$i/gateway/gateway.json" -every 200ms run 2>"$work/gateway.log" & pids+=($!)
+ucg-gateway -config "$i/gateway-b/gateway.json" -every 200ms run 2>"$work/gateway-b.log" & pids+=($!)
 
 echo "release 1" > "$i/gateway/artifacts/app.tar"
 art="file:app.tar@$(ucg digest "$i/gateway/artifacts/app.tar")"
@@ -58,6 +69,12 @@ art="file:app.tar@$(ucg digest "$i/gateway/artifacts/app.tar")"
 ucg release request -project payments -environment production -artifact "$art" || fail "valid release"
 [ "$(cat "$work/prod/app")" = "release 1" ] || fail "wrong content in production"
 echo "ok: valid release with the ucg command"
+
+cp "$i/gateway/artifacts/app.tar" "$i/gateway-b/artifacts/app.tar"
+[ ! -e "$work/prod-b/app" ] || fail "a release of demo reached client-b"
+UCG_KEY=$key_b ucg release request -project payments -environment production -artifact "$art" >/dev/null || fail "release of client-b"
+[ "$(cat "$work/prod-b/app")" = "release 1" ] || fail "wrong content at client-b"
+echo "ok: one server, two organisations with the same names, two productions"
 
 echo "release 1 + backdoor" > "$i/gateway/artifacts/app.tar"
 code=0; ucg release request -project payments -environment production -artifact "$art" 2>"$work/out" || code=$?
@@ -87,7 +104,7 @@ code=0; ucg release request -project payments -environment production -artifact 
 [ $code = 2 ] || fail "tag gave $code"
 echo "ok: unknown environment, bad key and tag refused"
 
-! grep -rq "s3cret" "$work/server.log" "$work/gateway.log" "$i/server" "$i/gateway/state" || fail "the production password leaked"
+! grep -rq "s3cret" "$work/server.log" "$work/gateway.log" "$work/gateway-b.log" "$i/server" "$i/gateway/state" "$i/gateway-b/state" || fail "the production password leaked"
 ! grep -rqF "$UCG_KEY" "$work/server.log" "$work/gateway.log" "$i/server" || fail "the pipeline key leaked"
 [ -z "$(find "$i/gateway/state" -name credential)" ] || fail "a credential copy was left behind"
 echo "ok: no password or key in any log or record"

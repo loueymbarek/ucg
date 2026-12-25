@@ -61,7 +61,8 @@ func (s *Secrets) Get(context.Context, string) ([]byte, error) {
 	return []byte(Secret), nil
 }
 
-// Lab is one installation.
+// Lab is one installation with two organisations. Everything here is for lab-org,
+// unless it says client-b.
 type Lab struct {
 	Dir        string
 	Artifacts  string
@@ -70,7 +71,8 @@ type Lab struct {
 	Web        *httptest.Server
 	Pool       *x509.CertPool
 	CA         *pki.CA
-	SignKey    ed25519.PrivateKey
+	SignKey    ed25519.PrivateKey // of organisation lab-org
+	SignKeyB   ed25519.PrivateKey // of organisation client-b
 	Keys       server.KeyFile
 	Key        string // pipeline key of project payments
 	Config     gateway.Config
@@ -100,6 +102,9 @@ func New(dir string) (l *Lab, err error) {
 	if err := store.Migrate(context.Background(), l.Database.Owner, storetest.ServerUser, "lab-org"); err != nil {
 		return nil, err
 	}
+	if err := store.AddOrganisation(context.Background(), l.Database.Owner, "client-b"); err != nil {
+		return nil, err
+	}
 	script := filepath.Join(dir, "deploy.sh")
 	if err := os.WriteFile(script, []byte(deployScript), 0o700); err != nil {
 		return nil, err
@@ -109,13 +114,16 @@ func New(dir string) (l *Lab, err error) {
 		return nil, err
 	}
 	l.SignKey = sign
+	if _, l.SignKeyB, err = ed25519.GenerateKey(rand.Reader); err != nil {
+		return nil, err
+	}
 	if l.CA, err = pki.NewCA("lab"); err != nil {
 		return nil, err
 	}
 	l.Pool = x509.NewCertPool()
 	l.Pool.AddCert(l.CA.Cert)
 	l.Keys = server.KeyFile{Path: filepath.Join(dir, "server", "keys.json")}
-	if l.Key, _, err = l.Keys.Create("payments", "lab", time.Hour); err != nil {
+	if l.Key, _, err = l.Keys.Create("lab-org", "payments", "lab", time.Hour); err != nil {
 		return nil, err
 	}
 	if err := l.StartServer(); err != nil {
@@ -129,7 +137,7 @@ func New(dir string) (l *Lab, err error) {
 	if l.Gateway, err = gateway.New(l.Config, []ed25519.PublicKey{pub}, l.Secrets, nil); err != nil {
 		return nil, err
 	}
-	l.Client, err = l.GatewayClient("gw-a")
+	l.Client, err = l.GatewayClient("lab-org", "gw-a")
 	return l, err
 }
 
@@ -148,11 +156,18 @@ func (l *Lab) StartServer() (err error) {
 			l.db.Close()
 		}
 	}()
-	records, err := l.db.Organisation(context.Background(), "lab-org")
-	if err != nil {
-		return err
+	organisations := map[string]server.Organisation{}
+	for name, key := range map[string]ed25519.PrivateKey{"lab-org": l.SignKey, "client-b": l.SignKeyB} {
+		o := server.Organisation{Rules: rules, SigningKey: key}
+		records, err := l.db.Organisation(context.Background(), name)
+		if err == nil {
+			o.Store = records
+		} else if !errors.Is(err, store.ErrCorrupt) {
+			return err
+		}
+		organisations[name] = o
 	}
-	if l.Server, err = server.New(server.Config{Organisation: "lab-org", Rules: rules, Keys: l.Keys, SigningKey: l.SignKey, Store: records}); err != nil {
+	if l.Server, err = server.New(server.Config{Organisations: organisations, Keys: l.Keys}); err != nil {
 		return err
 	}
 	cert, key, err := l.CA.Server("localhost", "127.0.0.1")
@@ -179,8 +194,8 @@ func (l *Lab) StopServer() { l.Web.Close(); l.db.Close() }
 func (l *Lab) Close() { l.Gateway.Close(); l.StopServer(); l.Database.Remove() }
 
 // GatewayClient creates a client with a new certificate for a gateway identity.
-func (l *Lab) GatewayClient(id string) (*gateway.Client, error) {
-	cert, key, err := l.CA.Gateway(id)
+func (l *Lab) GatewayClient(organisation, id string) (*gateway.Client, error) {
+	cert, key, err := l.CA.Gateway(organisation, id)
 	if err != nil {
 		return nil, err
 	}

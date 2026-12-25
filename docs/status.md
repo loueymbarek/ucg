@@ -12,10 +12,10 @@
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-034, 035, 036 policy | Partly: small built-in rules; OPA and signed policies still to come |
 | FR-009, 109, 150 audit record | Partly: append-only table with a hash chain; no export yet |
-| FR-001, 002 several organisations | Partly: separated in the database and tested; one server still serves one organisation (task 1.3) |
+| FR-001, 002 several organisations | Done and tested, in the database and through the API |
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
 | FR-130 one organisation at first, more later | Done in the database; `ucg-server organisation add` |
-| FR-008 organisation from the verified identity | Not started |
+| FR-008 organisation from the verified identity | Done and tested for pipeline keys and gateway certificates; people come with task 1.8 |
 | FR-003, 004, 005 people, sign-in, roles | Not started |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 
@@ -31,6 +31,10 @@
   the end of the chain at each change and the original request before each grant.
 - The server program chooses the organisation. Row-level security stops mistakes in the code, not an
   attacker who controls the whole server.
+- All organisations share one database connection. A very busy one can slow down the others; there
+  are no limits for each organisation yet.
+- A new or changed organisation or policy needs a restart of the server.
+- Gateway certificates are valid for one year, and there is no command yet that only renews one.
 - Pipeline keys are still in a file, not in the database.
 - A restored ledger is noticed if it lacks an entry the server has seen. A copy that
   lacks only the deployment in progress is not noticed. Always start a new epoch.

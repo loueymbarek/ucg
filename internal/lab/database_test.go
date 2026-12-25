@@ -131,14 +131,15 @@ func TestAbandonedRequests(t *testing.T) {
 	}
 }
 
-// post sends a release request with an idempotency key and returns code and body.
-func post(t *testing.T, l *Lab, idem, body string) (int, string) {
+// post sends a release request with a pipeline key and an idempotency key,
+// and returns code and body.
+func post(t *testing.T, l *Lab, key, idem, body string) (int, string) {
 	req, err := http.NewRequest("POST", l.Web.URL+"/api/v1/release-requests", strings.NewReader(body))
 	if err != nil {
 		t.Error(err)
 		return 0, ""
 	}
-	req.Header.Set("Authorization", "Bearer "+l.Key)
+	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Idempotency-Key", idem)
 	res, err := l.Web.Client().Do(req)
 	if err != nil {
@@ -156,7 +157,7 @@ func TestIdenticalRequestsAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	codes := make([]int, 20)
 	for i := range codes {
-		wg.Go(func() { codes[i], _ = post(t, l, "job-1", body) })
+		wg.Go(func() { codes[i], _ = post(t, l, l.Key, "job-1", body) })
 	}
 	wg.Wait()
 	made := 0
@@ -175,10 +176,10 @@ func TestIdenticalRequestsAtOnce(t *testing.T) {
 	if err := l.StartServer(); err != nil {
 		t.Fatal(err)
 	}
-	if c, _ := post(t, l, "job-1", body); c != 200 {
+	if c, _ := post(t, l, l.Key, "job-1", body); c != 200 {
 		t.Error("repeated after a restart:", c)
 	}
-	if c, b := post(t, l, "job-1", strings.Replace(body, `"1"`, `"2"`, 1)); c != 409 {
+	if c, b := post(t, l, l.Key, "job-1", strings.Replace(body, `"1"`, `"2"`, 1)); c != 409 {
 		t.Error("different request with the same key:", c, b)
 	}
 	if err := l.Gateway.Once(ctx, l.Client); err != nil {
@@ -191,13 +192,13 @@ func TestIdenticalRequestsAtOnce(t *testing.T) {
 func TestTextTheDatabaseCannotStore(t *testing.T) {
 	l, art := build(t)
 	body := `{"project":"payments","environment":"production","artifact":"` + art + `","params":{"replicas":"\u0000"}}`
-	if c, b := post(t, l, "job-\xff", body); c != 400 {
+	if c, b := post(t, l, l.Key, "job-\xff", body); c != 400 {
 		t.Error("idempotency key:", c, b)
 	}
 	if c, err := l.Call("GET", "/api/v1/release-requests/%00%ff", l.Key, nil, nil); err != nil || c != 404 {
 		t.Error("identifier:", c, err)
 	}
-	if c, b := post(t, l, "job-1", body); c != 201 {
+	if c, b := post(t, l, l.Key, "job-1", body); c != 201 {
 		t.Error("parameter:", c, b)
 	}
 	if err := l.Gateway.Once(ctx, l.Client); err != nil { // refused by the gateway's own list, and reported

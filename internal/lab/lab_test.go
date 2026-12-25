@@ -215,7 +215,7 @@ func TestRestoredLedger(t *testing.T) {
 func TestGatewayIdentity(t *testing.T) {
 	l, art := build(t)
 	g := grants(t, l, art)
-	b, err := l.GatewayClient("gw-b")
+	b, err := l.GatewayClient("lab-org", "gw-b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,15 +282,15 @@ func TestHostileParameters(t *testing.T) {
 
 func TestPipelineKeys(t *testing.T) {
 	l, art := build(t)
-	other, _, err := l.Keys.Create("website", "x", time.Hour)
+	other, _, err := l.Keys.Create("lab-org", "website", "x", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expired, _, err := l.Keys.Create("payments", "x", time.Nanosecond)
+	expired, _, err := l.Keys.Create("lab-org", "payments", "x", time.Nanosecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	revoked, k, err := l.Keys.Create("payments", "y", time.Hour)
+	revoked, k, err := l.Keys.Create("lab-org", "payments", "y", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

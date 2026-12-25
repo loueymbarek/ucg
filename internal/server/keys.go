@@ -19,14 +19,15 @@ import (
 	"guardian/internal/ids"
 )
 
-// PipelineKey identifies one pipeline without OIDC. It gives level L1.
+// PipelineKey identifies one pipeline of one organisation without OIDC. It gives level L1.
 type PipelineKey struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Project string    `json:"project"`
-	Hash    string    `json:"sha256"` // the key itself is never stored
-	Expires time.Time `json:"expires"`
-	Revoked bool      `json:"revoked,omitempty"`
+	Organisation string    `json:"organisation"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Project      string    `json:"project"`
+	Hash         string    `json:"sha256"` // the key itself is never stored
+	Expires      time.Time `json:"expires"`
+	Revoked      bool      `json:"revoked,omitempty"`
 }
 
 // KeyFile stores pipeline keys. It is read on every request, so revoking a key
@@ -83,9 +84,9 @@ func (k KeyFile) update(change func([]PipelineKey) ([]PipelineKey, error)) error
 }
 
 // Create makes a key and returns it. It can never be shown again.
-func (k KeyFile) Create(project, name string, life time.Duration) (string, PipelineKey, error) {
-	if !ids.ValidName(project) || !ids.ValidName(name) {
-		return "", PipelineKey{}, errors.New("project and name must use lower-case letters, digits and hyphens")
+func (k KeyFile) Create(organisation, project, name string, life time.Duration) (string, PipelineKey, error) {
+	if !ids.ValidName(organisation) || !ids.ValidName(project) || !ids.ValidName(name) {
+		return "", PipelineKey{}, errors.New("organisation, project and name must use lower-case letters, digits and hyphens")
 	}
 	if life <= 0 || life > 366*24*time.Hour {
 		return "", PipelineKey{}, errors.New("a key must expire within one year")
@@ -97,7 +98,7 @@ func (k KeyFile) Create(project, name string, life time.Duration) (string, Pipel
 	id := ids.New("")[:12]
 	token := keyPrefix + id + "_" + hex.EncodeToString(secret)
 	sum := sha256.Sum256([]byte(token))
-	pk := PipelineKey{ID: id, Name: name, Project: project, Hash: hex.EncodeToString(sum[:]), Expires: time.Now().Add(life).UTC().Truncate(time.Second)}
+	pk := PipelineKey{Organisation: organisation, ID: id, Name: name, Project: project, Hash: hex.EncodeToString(sum[:]), Expires: time.Now().Add(life).UTC().Truncate(time.Second)}
 	return token, pk, k.update(func(l []PipelineKey) ([]PipelineKey, error) { return append(l, pk), nil })
 }
 
@@ -114,7 +115,8 @@ func (k KeyFile) Revoke(id string) error {
 	})
 }
 
-// Check returns the key that token belongs to, if it is valid now.
+// Check returns the key that token belongs to, if it is valid now. A key without
+// an organisation was made before task 1.3 and is not valid.
 func (k KeyFile) Check(token string, now time.Time) (PipelineKey, bool, error) {
 	id, _, ok := strings.Cut(strings.TrimPrefix(token, keyPrefix), "_")
 	if !ok || !strings.HasPrefix(token, keyPrefix) {
@@ -128,7 +130,7 @@ func (k KeyFile) Check(token string, now time.Time) (PipelineKey, bool, error) {
 	got := hex.EncodeToString(sum[:])
 	for _, pk := range l {
 		if pk.ID == id && subtle.ConstantTimeCompare([]byte(pk.Hash), []byte(got)) == 1 {
-			return pk, !pk.Revoked && now.Before(pk.Expires), nil
+			return pk, pk.Organisation != "" && !pk.Revoked && now.Before(pk.Expires), nil
 		}
 	}
 	return PipelineKey{}, false, nil
