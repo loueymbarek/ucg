@@ -66,7 +66,7 @@ func (s *Server) readRelease(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound) || err == nil && !c.In(roles.ReadReleases, rel.Request.Project):
 		s.refuse(w, r, c, 404, "NOT_FOUND", "no such release request")
 	case err != nil:
-		s.notNow(w, c.o, err)
+		s.notNow(w, r, c.o, err)
 	default:
 		reply(w, 200, s.view(rel))
 	}
@@ -98,7 +98,7 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := c.o.Store.Releases(r.Context(), c.Grant, before, limit)
 	if err != nil {
-		s.notNow(w, c.o, err)
+		s.notNow(w, r, c.o, err)
 		return
 	}
 	views := make([]Release, len(list))
@@ -126,7 +126,7 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	list, next, err := c.o.Store.Events(r.Context(), before, limit)
 	if err != nil {
-		s.notNow(w, c.o, err)
+		s.notNow(w, r, c.o, err)
 		return
 	}
 	reply(w, 200, map[string]any{"events": append([]store.AuditEvent{}, list...), "next_before": next})
@@ -139,7 +139,7 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := c.o.Store.Members(r.Context(), c.Issuer)
 	if err != nil {
-		s.notNow(w, c.o, err)
+		s.notNow(w, r, c.o, err)
 		return
 	}
 	reply(w, 200, map[string]any{"members": append([]store.Member{}, list...)})
@@ -210,15 +210,15 @@ func (s *Server) changed(w http.ResponseWriter, r *http.Request, c caller, err e
 	case errors.Is(err, store.ErrNotFound):
 		fail(w, 404, "NOT_FOUND", "no such member")
 	case errors.Is(err, store.ErrUnsure):
-		s.log(c.o, "cannot change a member", err)
+		s.log(r.Context(), c.o, "cannot change a member", err)
 		fail(w, 503, "OUTCOME_UNKNOWN", "UCG may have saved this; read the members to find out")
 	default:
-		s.notNow(w, c.o, err)
+		s.notNow(w, r, c.o, err)
 	}
 	return false
 }
 
-func (s *Server) notNow(w http.ResponseWriter, o *organisation, err error) {
-	s.log(o, "cannot answer a person", err)
+func (s *Server) notNow(w http.ResponseWriter, r *http.Request, o *organisation, err error) {
+	s.log(r.Context(), o, "cannot answer a person", err)
 	fail(w, 503, "UNAVAILABLE", "UCG cannot do this now")
 }

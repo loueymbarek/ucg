@@ -8,7 +8,9 @@ decisions by OPA with signed policies (`docs/policy.md`), and passwords from a v
 starts with `s.may(...)`, and a new right goes into the table of `internal/roles` and its test. In `internal/server`, reach everything of an organisation through the
 `organisation` that `pipeline`, `gateway` or `person` returns. Read the body of a request before anything that
 waits for the database: otherwise an abandoned request is not noticed.
-**Next:** task 1.10 in `docs/plan/step-1.md`: real GitLab and Jenkins run the demo.
+Signing keys are encrypted (`docs/keys.md`, ADR-0028). A new address or error code also goes into
+`contracts/openapi.json`: the tests of `internal/lab` compare every answer with it.
+**Next:** ask the owner about task 1.9c. Then task 1.10 in `docs/plan/step-1.md`: real GitLab and Jenkins run the demo.
 **Open problems:** a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints
 much less. Tests need `UCG_TEST_DATABASE`; each test makes its own database.

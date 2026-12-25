@@ -23,6 +23,10 @@
 | FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). Rights come from roles |
 | FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals come in step 2 |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
+| SEC-014 signing keys | Encrypted with a passphrase, for the CA, policies and grants ([keys.md](keys.md)). No hardware module, and no command that replaces a key of a running server |
+| SEC-024 warning for a weak policy | Done, when signing and in the log of the start. It always warns now: evidence and approvals cannot be required yet |
+| Section 6.5 API contract | Done: `contracts/openapi.json`, compared with every answer in the tests. Not compared: which error codes belong to which address |
+| Section 10.4 checks on every change | Partly: formatting, tests, known weaknesses and secrets run on GitHub. Containers, their scan and an SBOM come with the first release |
 
 ## Known limits
 
@@ -30,7 +34,7 @@
   artifact in the gateway's registry folder until the key is revoked.
 - **No artifact signatures yet.** A compromised server could approve another file with
   the registered name if an attacker can also write to the artifact folder.
-- The gateway checks that a grant names a policy version, but not which version.
+- The gateway checks that a grant names a policy version, but not which version. FR-102 asks for that. Planned as task 1.9c.
 - The hash chain finds damage and simple edits. It does not stop an administrator who
   rewrites everything. The server checks all records when it starts. While it runs, it checks
   the end of the chain at each change and the original request before each grant.
@@ -60,6 +64,11 @@
 - A new or changed organisation or policy needs a restart of the server.
 - Gateway certificates are valid for one year, and there is no command yet that only renews one.
 - Pipeline keys are still in a file, not in the database.
+- The passphrase protects a stolen copy or backup of a signing key, not a server that an attacker controls. The keys of
+  the TLS certificates of the server and the gateways are not encrypted.
+- Reading the passphrase from a systemd credential was tested only with a folder that looks like one.
+- Commits have no sign-off line (section 10.5), and nobody waited one day before merging tasks 1.1 to 1.8.
+- The speed targets of section 9 were not measured.
 - A restored ledger is noticed if it lacks an entry the server has seen. A copy that
   lacks only the deployment in progress is not noticed. Always start a new epoch.
 - One server for each database, one database operation at a time, and no request rate limit.

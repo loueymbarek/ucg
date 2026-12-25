@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"guardian/internal/pki"
@@ -20,12 +21,12 @@ import (
 )
 
 // policyKeyFiles makes a key that signs policies: first the private file, then the public one.
-func policyKeyFiles() ([]file, error) {
+func policyKeyFiles(pass []byte) ([]file, error) {
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	keyPEM, err := pki.PrivatePEM(key)
+	keyPEM, err := pki.Encrypt(key, pass)
 	if err != nil {
 		return nil, err
 	}
@@ -36,13 +37,18 @@ func policyKeyFiles() ([]file, error) {
 func policyKey(args []string) error {
 	fs := flag.NewFlagSet("policy key", flag.ContinueOnError)
 	out := fs.String("out", "", "new folder, away from the server")
+	passFile := fs.String("passphrase-file", "", passphraseHelp)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *out == "" {
 		return errors.New("-out is required")
 	}
-	files, err := policyKeyFiles()
+	pass, err := passphrase(*passFile, "the new policy key", true)
+	if err != nil {
+		return err
+	}
+	files, err := policyKeyFiles(pass)
 	if err != nil {
 		return err
 	}
@@ -59,6 +65,7 @@ func policySign(args []string) error {
 	keyPath := fs.String("key", "", "policy-signing.key")
 	org := fs.String("organisation", "", "organisation that the policy is for")
 	out := fs.String("out", "", "signed file for the server; an older signed policy is replaced")
+	passFile := fs.String("passphrase-file", "", passphraseHelp)
 	days := fs.Int("days", 90, "days until the policy expires, at most 366")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -73,7 +80,11 @@ func policySign(args []string) error {
 	if err != nil {
 		return err
 	}
-	key, err := pki.ReadPrivate(*keyPath)
+	pass, err := passphrase(*passFile, *keyPath, false)
+	if err != nil {
+		return err
+	}
+	key, err := pki.ReadPrivate(*keyPath, pass)
 	if err != nil {
 		return err
 	}
@@ -90,7 +101,7 @@ func policySign(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := replace(*out, signed); err != nil {
+	if err := replace(*out, signed, nil); err != nil {
 		return err
 	}
 	fmt.Printf("Signed for %s, valid until %s:\n", *org, r.Expires.Format(time.DateOnly))
@@ -104,17 +115,29 @@ func policySign(args []string) error {
 		}
 		fmt.Println(printable(fmt.Sprintf("  %s: %s may deploy through %s with level L%d or higher%s", name, projects, e.Gateway, e.MinLevel, mode)))
 	}
+	for _, w := range r.Warnings() {
+		fmt.Println(printable("WARNING: weaker than recommended for production: " + w))
+	}
 	fmt.Println("Restart the server to use it.")
 	return nil
 }
 
-// replace writes a file completely or not at all.
-func replace(path string, data []byte) error {
+// replace writes a file completely or not at all. When root runs it, the file gets
+// this owner, or stays with the one it has.
+func replace(path string, data []byte, owner *syscall.Stat_t) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".new-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if st, err := os.Lstat(path); err == nil && owner == nil {
+		owner, _ = st.Sys().(*syscall.Stat_t)
+	}
+	if owner != nil && os.Geteuid() == 0 {
+		if err := tmp.Chown(int(owner.Uid), int(owner.Gid)); err != nil {
+			return errors.Join(err, tmp.Close())
+		}
+	}
 	_, err = tmp.Write(data)
 	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return err

@@ -74,9 +74,9 @@ func TestLoadCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, _ := a.KeyPEM()
-	other, _ := b.KeyPEM()
-	c, err := LoadCA(a.PEM, key)
+	key, _ := a.EncryptedKey([]byte(pass))
+	other, _ := b.EncryptedKey([]byte(pass))
+	c, err := LoadCA(a.PEM, key, []byte(pass))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,13 +84,21 @@ func TestLoadCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadCA(a.PEM, other); err == nil {
+	if _, err := LoadCA(a.PEM, other, []byte(pass)); err == nil {
 		t.Error("key of another CA accepted")
 	}
-	if _, err := LoadCA(leaf, leafKey); err == nil {
+	if _, err := LoadCA(a.PEM, key, []byte(pass+"x")); err == nil {
+		t.Error("wrong passphrase accepted")
+	}
+	if k, err := parsePrivate(leafKey); err != nil {
+		t.Fatal(err)
+	} else if leafKey, err = Encrypt(k, []byte(pass)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadCA(leaf, leafKey, []byte(pass)); err == nil {
 		t.Error("a gateway certificate was accepted as a CA")
 	}
-	if _, err := LoadCA(nil, key); err == nil {
+	if _, err := LoadCA(nil, key, []byte(pass)); err == nil {
 		t.Error("no certificate accepted")
 	}
 }

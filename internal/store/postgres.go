@@ -53,6 +53,7 @@ type event struct {
 	Refusal    *Refusal        `json:"refusal,omitempty"`
 	Person     *signed         `json:"person,omitempty"`
 	Member     *memberChange   `json:"member,omitempty"`
+	Number     string          `json:"correlation_id,omitempty"` // of a ledger_rollback; a Refusal has its own
 }
 
 // Postgres is one database. It does all its work on the one connection that holds
@@ -610,8 +611,8 @@ func (o *Organisation) SetPosition(ctx context.Context, gateway string, pos Posi
 	})
 }
 
-func (o *Organisation) AddRollback(ctx context.Context, gateway string, pos Position) error {
-	return o.tx(ctx, &event{Type: "ledger_rollback", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq}, func(context.Context, pgx.Tx, uint64) error { return nil })
+func (o *Organisation) AddRollback(ctx context.Context, gateway string, pos Position, number string) error {
+	return o.tx(ctx, &event{Type: "ledger_rollback", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq, Number: number}, func(context.Context, pgx.Tx, uint64) error { return nil })
 }
 
 // ---- checking

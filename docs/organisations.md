@@ -14,8 +14,8 @@ ucg-server organisation init -config server.json -name client-b -gateway site-1 
   -ca-key <offline>/ca.key -out gateway-client-b -server https://ucg.example.tn:8443
 ```
 
-Run `organisation init` on the administrator's machine with a copy of `server.json` and `ca.crt`, not on the
-server: it needs the CA key and makes the policy key. Then copy the organisation's folder to the server.
+Run `organisation init` on the administrator's machine with a copy of `server.json`, `ca.crt` and the server's
+passphrase file (`passphrase_file`), not on the server: it needs the CA key and makes the policy key. Then copy the organisation's folder to the server.
 
 1. Move the new gateway folder to the gateway's own machine or user. Put the CA key
    and the policy key in their safe place.

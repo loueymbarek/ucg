@@ -23,10 +23,11 @@ done
 admin="${UCG_TEST_DATABASE/ucg_test/$db}"; owner="${admin/user=ucg/user=ucg_test_owner}"
 go build -o "$work/bin/" ./cmd/ucg-server
 PATH="$work/bin:$PATH"; i="$work/install"
-ucg-server init -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
+echo "a passphrase for tests" > "$work/pass"; chmod 600 "$work/pass"; P=(-passphrase-file "$work/pass")
+ucg-server init "${P[@]}" -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
 ucg-server migrate -config "$i/server/server.json" -owner "$owner" >/dev/null
 ucg-server organisation add -owner "$owner" -name client-b
-ucg-server organisation init -config "$i/server/server.json" -name client-b -gateway site-1 -ca-key "$i/offline/ca.key" -out "$i/gateway-b" -server "https://localhost:$port" >/dev/null
+ucg-server organisation init "${P[@]}" -config "$i/server/server.json" -name client-b -gateway site-1 -ca-key "$i/offline/ca.key" -out "$i/gateway-b" -server "https://localhost:$port" >/dev/null
 # One CA of the company, for UCG and for Keycloak
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=company-ca -keyout "$work/ca.pem" -out "$work/company-ca.crt" 2>/dev/null
 # A normal certificate, because browsers do not accept the one of UCG
@@ -35,7 +36,7 @@ openssl x509 -req -in "$work/w.csr" -CA "$work/company-ca.crt" -CAkey "$work/ca.
 jq --arg a "https://localhost:$port" '.organisations+=["client-b"] | .public_address=$a | .cert="web.crt" | .key="web.key"' "$i/server/server.json" > "$work/s"; cat "$work/s" > "$i/server/server.json"
 for o in demo client-b; do
   echo '{"environments":{"production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"}}}' > "$i/offline/$o/policy.json"
-  ucg-server policy sign -policy "$i/offline/$o/policy.json" -key "$i/offline/$o/policy-signing.key" -organisation $o -out "$i/server/organisations/$o/policy.signed.json" >/dev/null
+  ucg-server policy sign "${P[@]}" -policy "$i/offline/$o/policy.json" -key "$i/offline/$o/policy-signing.key" -organisation $o -out "$i/server/organisations/$o/policy.signed.json" >/dev/null
 done
 
 # 2. Keycloak with a realm for each organisation

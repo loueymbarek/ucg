@@ -164,6 +164,9 @@ func (l *Lab) Rules(organisation, doc string) (*policy.Rules, error) {
 	return policy.Verify(file, organisation, l.PolicyKey.Public().(ed25519.PublicKey), time.Now())
 }
 
+// wrap looks at every answer of the server, in tests.
+var wrap func(http.Handler) http.Handler
+
 // StartServer opens the database and listens. Calling it after StopServer
 // restarts the server from what is in the database.
 func (l *Lab) StartServer() (err error) {
@@ -213,6 +216,9 @@ func (l *Lab) StartServer() (err error) {
 		return err
 	}
 	l.Web.Config.Handler = l.Server
+	if wrap != nil {
+		l.Web.Config.Handler = wrap(l.Server)
+	}
 	l.Web.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: l.Pool}
 	l.Web.StartTLS()
 	if l.Client != nil {

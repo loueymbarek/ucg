@@ -19,15 +19,16 @@ admin="${UCG_TEST_DATABASE/ucg_test/$db}"; owner="${admin/user=ucg/user=ucg_test
 go build -o "$work/bin/" ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 PATH="$work/bin:$PATH"
 i="$work/install"
-ucg-server init -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
+echo "a passphrase for tests" > "$work/pass"; chmod 600 "$work/pass"; P=(-passphrase-file "$work/pass")
+ucg-server init "${P[@]}" -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
 no() { if timeout 10 ucg-server "${@:2}" >/dev/null 2>"$work/out"; then fail "accepted: $1"; fi; grep -q "$1" "$work/out" || fail "$1: $(cat "$work/out")"; }
 no "migrate" run -config "$i/server/server.json"
 ucg-server migrate -config "$i/server/server.json" -owner "$owner" >/dev/null
 ucg-server organisation add -owner "$owner" -name client-b
 [ "$(ucg-server organisation list -owner "$owner" | xargs)" = "client-b demo" ] || fail "organisations"
 jq --arg d "$owner" '.database=$d' "$i/server/server.json" > "$i/server/owner.json"
-ucg-server organisation init -config "$i/server/server.json" -name client-b -gateway site-1 -ca-key "$i/offline/ca.key" -out "$i/gateway-b" -server "https://localhost:$port" >/dev/null
-no "exists already" organisation init -config "$i/server/server.json" -name client-b -ca-key "$i/offline/ca.key" -out "$i/again" -server "https://localhost:$port"
+ucg-server organisation init "${P[@]}" -config "$i/server/server.json" -name client-b -gateway site-1 -ca-key "$i/offline/ca.key" -out "$i/gateway-b" -server "https://localhost:$port" >/dev/null
+no "exists already" organisation init "${P[@]}" -config "$i/server/server.json" -name client-b -ca-key "$i/offline/ca.key" -out "$i/again" -server "https://localhost:$port"
 [ ! -e "$i/again" ] || fail "files left by a refused command"
 jq '.organisations+=["client-b"]' "$i/server/server.json" > "$work/s" && cat "$work/s" > "$i/server/server.json"
 no "own database user" run -config "$i/server/owner.json"
@@ -37,6 +38,11 @@ echo "ok: two organisations, and the server refuses a powerful database user"
 [ -z "$(find "$i/server" "$i/gateway" "$i/gateway-b" -name policy-signing.key)" ] || fail "the policy key is on the server or a gateway"
 no "valid policy" run -config "$i/server/server.json"
 echo "ok: nothing starts without a signed policy, and its key is only offline"
+[ "$(find "$i" -name '*signing.key' -o -name ca.key | xargs grep -L 'BEGIN UCG ENCRYPTED PRIVATE KEY')" = "" ] || fail "a signing key is not encrypted"
+[ ! -e "$i/server/passphrase" ] || fail "the passphrase is next to the key"
+mv "$i/server-passphrase" "$i/away"; no "no such file" run -config "$i/server/server.json"; mv "$i/away" "$i/server-passphrase"
+if setsid ucg-server policy key -out "$work/new" </dev/null 2>"$work/out"; then fail "no passphrase"; fi; grep -q "no terminal" "$work/out" || fail "passphrase: $(cat "$work/out")"
+echo "ok: signing keys are encrypted, and the server does not start without the passphrase"
 
 cat > "$work/deploy.sh" <<'S'
 #!/bin/sh
@@ -52,7 +58,7 @@ echo "s3cret" > "$2/secrets/prod"; chmod 600 "$2/secrets/prod"
 cat > "$i/offline/$1/policy.json" <<J
 {"environments":{"production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"}}}
 J
-ucg-server policy sign -policy "$i/offline/$1/policy.json" -key "$i/offline/$1/policy-signing.key" -organisation "$1" -out "$i/server/organisations/$1/policy.signed.json" >/dev/null
+ucg-server policy sign "${P[@]}" -policy "$i/offline/$1/policy.json" -key "$i/offline/$1/policy-signing.key" -organisation "$1" -out "$i/server/organisations/$1/policy.signed.json" >/dev/null
 jq --arg s "$work/deploy.sh" --arg p "$3" '.commands=[{project:"payments",environment:"production",artifact:"file",repository:"app.tar",argv:[$s,"{artifact}",$p],credential:"prod",timeout_seconds:30}]' \
   "$2/gateway.json" > "$work/g" && cat "$work/g" > "$2/gateway.json"
 }

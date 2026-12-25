@@ -39,11 +39,12 @@ chmod 700 "$work/$kind"
 admin="${UCG_TEST_DATABASE/ucg_test/$db}"; owner="${admin/user=ucg/user=ucg_test_owner}"
 go build -o "$work/bin/" ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 PATH="$work/bin:$PATH"; i="$work/install"; g="$i/gateway"
-ucg-server init -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
+echo "a passphrase for tests" > "$work/pass"; chmod 600 "$work/pass"; P=(-passphrase-file "$work/pass")
+ucg-server init "${P[@]}" -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
 ucg-server migrate -config "$i/server/server.json" -owner "$owner" >/dev/null
-ucg-server organisation init -config "$i/server/server.json" -name client-b -gateway site-1 -ca-key "$i/offline/ca.key" -out "$i/gateway-b" -server "https://localhost:$port" >/dev/null
+ucg-server organisation init "${P[@]}" -config "$i/server/server.json" -name client-b -gateway site-1 -ca-key "$i/offline/ca.key" -out "$i/gateway-b" -server "https://localhost:$port" >/dev/null
 echo '{"environments":{"production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"}}}' > "$i/offline/demo/policy.json"
-ucg-server policy sign -policy "$i/offline/demo/policy.json" -key "$i/offline/demo/policy-signing.key" -organisation demo -out "$i/server/organisations/demo/policy.signed.json" >/dev/null
+ucg-server policy sign "${P[@]}" -policy "$i/offline/demo/policy.json" -key "$i/offline/demo/policy-signing.key" -organisation demo -out "$i/server/organisations/demo/policy.signed.json" >/dev/null
 
 # 3. The vault, with a certificate of its own CA
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=vault-ca -keyout "$work/ca.pem" -out "$work/vault-ca.crt" 2>/dev/null

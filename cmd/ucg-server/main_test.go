@@ -19,6 +19,10 @@ import (
 	"guardian/internal/store/storetest"
 )
 
+const offlinePass = "a passphrase for tests"
+
+func init() { ask = func(string) ([]byte, error) { return []byte(offlinePass), nil } }
+
 // install makes an installation and returns a call of "organisation init" on it.
 func install(t *testing.T) (dir, orgs string, add func(name, out, caKey string) error) {
 	t.Helper()
@@ -53,7 +57,7 @@ func TestOrganisationInitRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pem, err := other.KeyPEM()
+	pem, err := other.EncryptedKey([]byte(offlinePass))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +160,7 @@ func TestOrganisationsInSettings(t *testing.T) {
 		`"organisations":["a","b"]`: true, `"organisations":[]`: false, `"organisations":["a","a"]`: false, `"organisations":["../a"]`: false, `"organisations":[""]`: false,
 		`"organisation":"a"`: false, // before task 1.3
 	} {
-		doc := `{` + list + `,"organisation_dir":"o","listen":"x","cert":"c","key":"k","client_ca":"ca","state_dir":"s","database":"postgres:///x"}`
+		doc := `{` + list + `,"organisation_dir":"o","listen":"x","cert":"c","key":"k","client_ca":"ca","state_dir":"s","passphrase_file":"p","database":"postgres:///x"}`
 		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +299,7 @@ func TestPolicySign(t *testing.T) {
 func TestMemberAddRefusals(t *testing.T) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "server.json")
-	doc := `{"organisations":["a"],"organisation_dir":"o","listen":"x","cert":"c","key":"k","client_ca":"ca","state_dir":"s","database":"postgres:///none?host=/nowhere"}`
+	doc := `{"organisations":["a"],"organisation_dir":"o","listen":"x","cert":"c","key":"k","client_ca":"ca","state_dir":"s","passphrase_file":"p","database":"postgres:///none?host=/nowhere"}`
 	if err := os.WriteFile(config, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -305,5 +309,83 @@ func TestMemberAddRefusals(t *testing.T) {
 		if err := run(append([]string{"member", "add", "-config", config}, args...)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Error(want, err)
 		}
+	}
+}
+
+// A signing key without encryption is refused, and "encrypt" repairs that.
+func TestEncrypt(t *testing.T) {
+	dir, orgs, _ := install(t)
+	pass := filepath.Join(dir, "server-passphrase", "passphrase")
+	key := filepath.Join(orgs, "my-organisation", "grant-signing.key")
+	secret, err := pki.ReadPassphrase(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := pki.ReadPrivate(key, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The three keys are encrypted, and the server's passphrase does not open the offline ones.
+	for _, p := range []string{key, filepath.Join(dir, "offline", "ca.key"), filepath.Join(dir, "offline", "my-organisation", "policy-signing.key")} {
+		b, err := os.ReadFile(p)
+		if err != nil || !strings.HasPrefix(string(b), "-----BEGIN UCG ENCRYPTED PRIVATE KEY-----") {
+			t.Error(p, err)
+		}
+		if _, err := pki.ReadPrivate(p, secret); (err == nil) != (p == key) {
+			t.Error(p, err)
+		}
+	}
+	plain, err := pki.PrivatePEM(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, plain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serve := func() error { return run([]string{"run", "-config", filepath.Join(dir, "server", "server.json")}) }
+	if err := serve(); err == nil || !strings.Contains(err.Error(), "not encrypted") {
+		t.Fatal(err)
+	}
+	if err := run([]string{"encrypt", "-key", key, "-passphrase-file", pass}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := pki.ReadPrivate(key, secret); err != nil || !again.Equal(private) {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(key); err != nil || st.Mode().Perm() != 0o600 {
+		t.Error(st.Mode(), err)
+	}
+	before, _ := os.ReadFile(key)
+	for name, args := range map[string][]string{"encrypted already": {"-key", key, "-passphrase-file", pass}, "-key is required": {}, "only ca.key": {"-key", filepath.Join(dir, "server", "ca.crt")}} {
+		if err := run(append([]string{"encrypt"}, args...)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Error(name, err)
+		}
+	}
+	if after, _ := os.ReadFile(key); string(after) != string(before) {
+		t.Error("a refused command changed the key")
+	}
+	// A wrong passphrase of the server is refused, and never shown.
+	if err := os.WriteFile(pass, []byte("another passphrase\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := serve(); err == nil || !strings.Contains(err.Error(), "passphrase is wrong") || strings.Contains(err.Error(), "another") {
+		t.Error(err)
+	}
+}
+
+func TestPassphraseIsAskedTwice(t *testing.T) {
+	old := ask
+	defer func() { ask = old }()
+	for name, answers := range map[string][]string{"differ": {offlinePass, offlinePass + "x"}, "characters": {"short", "short"}} {
+		ask = func(string) ([]byte, error) {
+			a := answers[0]
+			answers = answers[1:]
+			return []byte(a), nil
+		}
+		dir := filepath.Join(t.TempDir(), "data")
+		if err := run([]string{"init", "-dir", dir}); err == nil || !strings.Contains(err.Error(), name) {
+			t.Error(name, err)
+		}
+		absent(t, dir)
 	}
 }

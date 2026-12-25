@@ -32,6 +32,8 @@ administrator cannot change.
 - "not verified" after a name means: this was the user of the computer that ran the command.
 - For each key, gateway and person, 60 refusals are saved in one hour. The record says when more were not saved.
   Well-formed release requests have no limit. Revoke a key that floods the server.
+- An error answer has a `correlation_id`. Search for it in the server's log to find the cause. A recorded refusal
+  has the same number: "error number ...".
 - A request that is refused stays refused when the refusal cannot be saved. The server's log says so.
 - A release that no gateway collected in time has no last event. Its timeline ends with the decision.
 

@@ -48,6 +48,7 @@ ucg-server policy key -out <dir>       create a policy key, away from the server
 ucg-server policy sign -policy <file> -key <file> -organisation <n> -out <file> [-days 90]
                                        check a policy, show it and sign it
 ucg-server run -config <file>          run the server
+ucg-server encrypt -key <file>         encrypt a signing key of an earlier version
 ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
 ucg-server member add -config <file> [-organisation <o>] -owner <ID>
@@ -69,7 +70,8 @@ type config struct {
 	Key             string   `json:"key"`
 	ClientCA        string   `json:"client_ca"`
 	StateDir        string   `json:"state_dir"`
-	Database        string   `json:"database"` // address of a PostgreSQL database
+	PassphraseFile  string   `json:"passphrase_file"` // opens each grant-signing.key; keep it away from backups of the keys
+	Database        string   `json:"database"`        // address of a PostgreSQL database
 }
 
 func main() {
@@ -88,6 +90,8 @@ func run(args []string) error {
 		return policyKey(args[2:])
 	case len(args) >= 2 && args[0] == "policy" && args[1] == "sign":
 		return policySign(args[2:])
+	case len(args) >= 1 && args[0] == "encrypt":
+		return encrypt(args[1:])
 	case len(args) >= 1 && args[0] == "init":
 		return initialise(args[1:])
 	case len(args) >= 1 && args[0] == "migrate":
@@ -134,8 +138,11 @@ func load(path string) (config, error) {
 			return c, fmt.Errorf("%s: organisation %q is not valid or is there twice", path, o)
 		}
 	}
+	if c.PassphraseFile == "" {
+		return c, fmt.Errorf("%s: \"passphrase_file\" is missing. It is the file with the passphrase of the signing keys on the server; see docs/keys.md", path)
+	}
 	base := filepath.Dir(path)
-	for _, p := range []*string{&c.Cert, &c.Key, &c.ClientCA, &c.OrganisationDir, &c.StateDir} {
+	for _, p := range []*string{&c.Cert, &c.Key, &c.ClientCA, &c.OrganisationDir, &c.StateDir, &c.PassphraseFile} {
 		if *p == "" {
 			return c, fmt.Errorf("%s: a path is missing", path)
 		}
@@ -287,8 +294,8 @@ func organisation(action string, args []string) error {
 	return err
 }
 
-func readOrganisation(dir, name string) (o server.Organisation, err error) {
-	if o.SigningKey, err = pki.ReadPrivate(filepath.Join(dir, "grant-signing.key")); err != nil {
+func readOrganisation(dir, name string, pass []byte) (o server.Organisation, err error) {
+	if o.SigningKey, err = pki.ReadPrivate(filepath.Join(dir, "grant-signing.key"), pass); err != nil {
 		return o, err
 	}
 	o.Rules, o.Problem = readPolicy(dir, name)
@@ -320,9 +327,13 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	pass, err := pki.ReadPassphrase(c.PassphraseFile)
+	if err != nil {
+		return err
+	}
 	organisations := map[string]server.Organisation{}
 	for _, name := range c.Organisations {
-		o, err := readOrganisation(filepath.Join(c.OrganisationDir, name), name)
+		o, err := readOrganisation(filepath.Join(c.OrganisationDir, name), name, pass)
 		if err != nil {
 			return fmt.Errorf("organisation %s: %w", name, err)
 		}
@@ -407,12 +418,21 @@ func initialise(args []string) (err error) {
 	org := fs.String("organisation", "my-organisation", "organisation")
 	listen := fs.String("listen", "127.0.0.1:8443", "address to listen on")
 	database := fs.String("database", defaultDatabase, "address of the PostgreSQL database, with the server's own user")
+	passFile := fs.String("passphrase-file", "", passphraseHelp)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if !ids.ValidName(*gw) || !ids.ValidName(*org) {
 		return errors.New("gateway and organisation use lower-case letters, digits and hyphens")
 	}
+	if _, err := os.Lstat(*dir); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s exists already", *dir) // before asking for a passphrase
+	}
+	pass, err := passphrase(*passFile, "the CA key and the policy key, which stay offline", true)
+	if err != nil {
+		return err
+	}
+	serverPass := []byte(rand.Text() + rand.Text())
 	if err := os.Mkdir(*dir, 0o700); err != nil {
 		return err // never overwrite an installation
 	}
@@ -430,7 +450,7 @@ func initialise(args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	caKey, err := ca.KeyPEM()
+	caKey, err := ca.EncryptedKey(pass)
 	if err != nil {
 		return err
 	}
@@ -438,7 +458,7 @@ func initialise(args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	orgFiles, gwFiles, policyFiles, err := organisationFiles(ca, *org, *gw, "https://"+names[0]+":"+port)
+	orgFiles, gwFiles, policyFiles, err := organisationFiles(ca, *org, *gw, "https://"+names[0]+":"+port, pass, serverPass)
 	if err != nil {
 		return err
 	}
@@ -450,8 +470,11 @@ func initialise(args []string) (err error) {
 	}
 	if err := writeFiles(filepath.Join(*dir, "server"), []file{
 		{"ca.crt", ca.PEM}, {"server.crt", sCert}, {"server.key", sKey},
-		{"server.json", js(config{Organisations: []string{*org}, OrganisationDir: "organisations", Listen: *listen, Cert: "server.crt", Key: "server.key", ClientCA: "ca.crt", StateDir: "state", Database: *database})},
+		{"server.json", js(config{Organisations: []string{*org}, OrganisationDir: "organisations", Listen: *listen, Cert: "server.crt", Key: "server.key", ClientCA: "ca.crt", StateDir: "state", PassphraseFile: "../server-passphrase/passphrase", Database: *database})},
 	}); err != nil {
+		return err
+	}
+	if err := writeFiles(filepath.Join(*dir, "server-passphrase"), []file{{"passphrase", append(serverPass, '\n')}}); err != nil {
 		return err
 	}
 	if err := os.Mkdir(filepath.Join(*dir, "server", "organisations"), 0o700); err != nil {
@@ -465,7 +488,9 @@ func initialise(args []string) (err error) {
 	}
 	fmt.Printf(`Created %[1]s:
   offline/   the CA key, the policy and its key. Move it to a safe place away from both machines.
-  server/    everything the server needs
+  server/    everything the server needs, except:
+  server-passphrase/   the passphrase of the server's signing key. Keep it out of the backups of server/, and
+             put its new place in "passphrase_file" in server.json (docs/keys.md).
   gateway/   everything the gateway needs. Move it to its own machine or user.
 Next:
   1. List your projects in offline/%[2]s/policy.json and sign it:
@@ -501,8 +526,9 @@ func writeFiles(dir string, files []file) error {
 }
 
 // organisationFiles makes a signing key and a gateway identity, and the files that
-// the server, the gateway and the administrator need for one organisation.
-func organisationFiles(ca *pki.CA, org, gw, address string) (serverFiles, gatewayFiles, policyFiles []file, err error) {
+// the server, the gateway and the administrator need for one organisation. pass is
+// for the key that stays offline, serverPass for the one on the server.
+func organisationFiles(ca *pki.CA, org, gw, address string, pass, serverPass []byte) (serverFiles, gatewayFiles, policyFiles []file, err error) {
 	cert, key, err := ca.Gateway(org, gw)
 	if err != nil {
 		return nil, nil, nil, err
@@ -511,7 +537,7 @@ func organisationFiles(ca *pki.CA, org, gw, address string) (serverFiles, gatewa
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	signPEM, err := pki.PrivatePEM(sign)
+	signPEM, err := pki.Encrypt(sign, serverPass)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -519,7 +545,7 @@ func organisationFiles(ca *pki.CA, org, gw, address string) (serverFiles, gatewa
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if policyFiles, err = policyKeyFiles(); err != nil {
+	if policyFiles, err = policyKeyFiles(pass); err != nil {
 		return nil, nil, nil, err
 	}
 	policyFiles = append(policyFiles, file{"policy.json", js(policy.Rules{Environments: map[string]policy.Environment{"production": {Gateway: gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})})
@@ -543,6 +569,7 @@ func organisationInit(args []string) error {
 	caKey := fs.String("ca-key", "", "the CA key, which is kept offline")
 	out := fs.String("out", "", "new folder for the gateway")
 	address := fs.String("server", "", "address of the server for the gateway, https://...")
+	passFile := fs.String("passphrase-file", "", passphraseHelp)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -561,11 +588,19 @@ func organisationInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	ca, err := pki.LoadCA(cert, key)
+	serverPass, err := pki.ReadPassphrase(c.PassphraseFile)
 	if err != nil {
 		return err
 	}
-	orgFiles, gwFiles, policyFiles, err := organisationFiles(ca, *name, *gw, *address)
+	pass, err := passphrase(*passFile, "the CA key; the new policy key gets it too", false)
+	if err != nil {
+		return err
+	}
+	ca, err := pki.LoadCA(cert, key, pass)
+	if err != nil {
+		return err
+	}
+	orgFiles, gwFiles, policyFiles, err := organisationFiles(ca, *name, *gw, *address, pass, serverPass)
 	if err != nil {
 		return err
 	}

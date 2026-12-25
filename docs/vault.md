@@ -77,7 +77,7 @@ Its certificate works for up to one year, so a new certificate with the same nam
 1. Delete the role in the vault: `vault delete auth/cert/certs/ucg-demo-site-1`. This stops the thief there.
 2. Change the passwords that this gateway could read.
 3. Make a certificate with **a new name**. There is no single command for this yet. In a new folder on the
-   administrator's machine, with copies of `server.json`, `ca.crt` and `ca.key`, run `ucg-server organisation init` with
+   administrator's machine, with copies of `server.json`, `ca.crt`, `ca.key` and the server's passphrase file, run `ucg-server organisation init` with
    the same organisation and the new `-gateway` name. Use only the new `gateway.crt` and `gateway.key`, then delete the
    folder.
 4. Put the new name in `"id"` in `gateway.json`, in a new role and folder of the vault, and in the signed policy. After

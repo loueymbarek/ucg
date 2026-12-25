@@ -7,6 +7,9 @@ package policy
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -92,3 +95,25 @@ func Load(doc []byte) (*Rules, error) {
 
 // Version names the exact rules and document that were loaded.
 func (r *Rules) Version() string { return r.version }
+
+// recommended is the lowest level for production (SEC-024).
+const recommended = 3
+
+// Warnings says for each environment how it is weaker than UCG recommends:
+// level L3, required evidence and at least one human approval.
+func (r *Rules) Warnings() (list []string) {
+	for _, name := range slices.Sorted(maps.Keys(r.Environments)) {
+		e := r.Environments[name]
+		var weak []string
+		if e.MinLevel < recommended {
+			weak = append(weak, fmt.Sprintf("it accepts level L%d, and L%d is recommended", e.MinLevel, recommended))
+		}
+		if e.Mode == "observe" {
+			weak = append(weak, "observe mode accepts every level")
+		}
+		// A policy cannot require these two yet.
+		weak = append(weak, "no security evidence is required", "no human approval is required")
+		list = append(list, name+": "+strings.Join(weak, "; "))
+	}
+	return list
+}

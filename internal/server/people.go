@@ -147,16 +147,16 @@ func (s *Server) signIn(cfg Config) (err error) {
 			cfg.Log.Warn("sign-in.json has no acr_values or amr_values: UCG does not check that people use a second factor", "organisation", name)
 		}
 	}
-	s.mux.HandleFunc("GET /{$}", s.home)
-	s.mux.HandleFunc("GET /auth/login/{organisation}", s.login)
-	s.mux.HandleFunc("GET /auth/callback/{organisation}", s.callback)
-	s.mux.HandleFunc("POST /auth/logout", s.logout)
-	s.mux.HandleFunc("GET /api/v1/me", s.me)
-	s.mux.HandleFunc("GET /api/v1/release-requests", s.listReleases)
-	s.mux.HandleFunc("GET /api/v1/audit", s.listEvents)
-	s.mux.HandleFunc("GET /api/v1/members", s.listMembers)
-	s.mux.HandleFunc("PUT /api/v1/members/{subject}", s.setMember)
-	s.mux.HandleFunc("DELETE /api/v1/members/{subject}", s.removeMember)
+	s.handle("GET /{$}", s.home)
+	s.handle("GET /auth/login/{organisation}", s.login)
+	s.handle("GET /auth/callback/{organisation}", s.callback)
+	s.handle("POST /auth/logout", s.logout)
+	s.handle("GET /api/v1/me", s.me)
+	s.handle("GET /api/v1/release-requests", s.listReleases)
+	s.handle("GET /api/v1/audit", s.listEvents)
+	s.handle("GET /api/v1/members", s.listMembers)
+	s.handle("PUT /api/v1/members/{subject}", s.setMember)
+	s.handle("DELETE /api/v1/members/{subject}", s.removeMember)
 	return nil
 }
 
@@ -183,7 +183,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if o.Store == nil {
-		s.log(o, "cannot sign in", store.ErrCorrupt)
+		s.log(r.Context(), o, "cannot sign in", store.ErrCorrupt)
 		s.noSignIn(w)
 		return
 	}
@@ -194,7 +194,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		sealed, err = s.flows.seal(f)
 	}
 	if err != nil {
-		s.log(o, "cannot sign in", err)
+		s.log(r.Context(), o, "cannot sign in", err)
 		s.noSignIn(w)
 		return
 	}
@@ -215,21 +215,21 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	setCookie(w, flowCookie, "", 0)
 	o := s.organisations[f.Organisation]
 	if !ok || o == nil || o.provider == nil || o.Store == nil {
-		s.cfg.Log.Warn("sign-in refused: it did not begin in this browser, or it took too long")
+		s.cfg.Log.Warn("sign-in refused: it did not begin in this browser, or it took too long", "correlation_id", number(r.Context()))
 		s.notSignedIn(w, "This sign-in did not begin in this browser, or it took too long")
 		return
 	}
 	// Each provider sends people to its own address. An answer at another one was
 	// made by a provider that is not the one where this sign-in began.
 	if r.PathValue("organisation") != o.name {
-		s.cfg.Log.Warn("sign-in refused: the answer came to the address of another organisation", "organisation", o.name)
+		s.cfg.Log.Warn("sign-in refused: the answer came to the address of another organisation", "organisation", o.name, "correlation_id", number(r.Context()))
 		s.notSignedIn(w, "The answer does not belong to this sign-in")
 		return
 	}
 	refuse := func(why, subject string) {
-		s.cfg.Log.Warn("sign-in refused", "organisation", o.name, "person", subject, "reason", why)
-		if err := o.Store.AddRefusal(r.Context(), store.Refusal{Issuer: o.SignIn.Issuer, Person: subject, Detail: why}); err != nil {
-			s.log(o, "cannot record a refused sign-in", err)
+		s.cfg.Log.Warn("sign-in refused", "organisation", o.name, "person", subject, "reason", why, "correlation_id", number(r.Context()))
+		if err := o.Store.AddRefusal(r.Context(), store.Refusal{Issuer: o.SignIn.Issuer, Person: subject, Detail: why, Number: number(r.Context())}); err != nil {
+			s.log(r.Context(), o, "cannot record a refused sign-in", err)
 		}
 		s.notSignedIn(w, "The sign-in was refused: "+why)
 	}
@@ -240,7 +240,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.flows.once(f, s.now()) {
 		// Only in the log: anybody can repeat an answer without end.
-		s.cfg.Log.Warn("sign-in refused: this answer was already used, or there are too many sign-ins now", "organisation", o.name)
+		s.cfg.Log.Warn("sign-in refused: this answer was already used, or there are too many sign-ins now", "organisation", o.name, "correlation_id", number(r.Context()))
 		s.notSignedIn(w, "This answer was already used, or there are too many sign-ins now")
 		return
 	}
@@ -251,7 +251,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		refuse(no.Reason, no.Subject)
 		return
 	case err != nil:
-		s.log(o, "cannot sign in", err)
+		s.log(r.Context(), o, "cannot sign in", err)
 		s.noSignIn(w)
 		return
 	}
@@ -262,7 +262,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil && !errors.Is(err, errNobody) && !errors.Is(err, store.ErrNotFound) &&
 		!errors.Is(err, errRecords) && !errors.Is(err, store.ErrCorrupt) { // such a session is useless anyway
-		s.log(o, "cannot end the session before", err)
+		s.log(r.Context(), o, "cannot end the session before", err)
 		s.noSignIn(w)
 		return
 	}
@@ -270,7 +270,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	err = o.Store.AddSession(r.Context(), store.Session{Hash: hashCookie(value), Issuer: who.Issuer, Subject: who.Subject, Name: who.Name, Created: now}, now.Add(-sessionLife), now.Add(-sessionIdle))
 	if err != nil {
 		// Without its audit event there is no session.
-		s.log(o, "cannot record a sign-in", err)
+		s.log(r.Context(), o, "cannot record a sign-in", err)
 		s.noSignIn(w)
 		return
 	}
@@ -315,7 +315,7 @@ func (s *Server) session(r *http.Request) (store.Session, *organisation, error) 
 		return store.Session{}, nil, errNobody
 	}
 	if err != nil {
-		s.log(o, "cannot check who is signed in", err)
+		s.log(r.Context(), o, "cannot check who is signed in", err)
 	}
 	return who, o, err
 }
@@ -347,7 +347,7 @@ func (s *Server) role(r *http.Request) (store.Session, *organisation, roles.Gran
 		return who, o, roles.Grant{}, nil
 	}
 	if err != nil {
-		s.log(o, "cannot read a role", err)
+		s.log(r.Context(), o, "cannot read a role", err)
 	}
 	return who, o, m.Grant, err
 }
@@ -388,7 +388,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		if err = o.Store.EndSession(r.Context(), who); errors.Is(err, store.ErrNotFound) {
 			err = errNobody // signed out in another window
 		} else if err != nil {
-			s.log(o, "cannot sign out", err)
+			s.log(r.Context(), o, "cannot sign out", err)
 		}
 	}
 	switch {
@@ -417,6 +417,9 @@ var pages = template.Must(template.New("page").Parse(`<!DOCTYPE html>
 `))
 
 func show(w http.ResponseWriter, code int, p page) {
+	if a, ok := w.(*answer); ok && code >= 400 && code != 401 {
+		p.ID = a.number
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")

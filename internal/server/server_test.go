@@ -40,7 +40,7 @@ func TestUnsureIsNotCalledUnauthorized(t *testing.T) {
 	s := &Server{cfg: Config{Log: slog.New(slog.DiscardHandler)}}
 	for want, err := range map[string]error{"OUTCOME_UNKNOWN": fmt.Errorf("x: %w", store.ErrUnsure), "UNAVAILABLE": errors.New("x")} {
 		w := httptest.NewRecorder()
-		s.unavailable(w, &organisation{}, err)
+		s.unavailable(w, httptest.NewRequest("GET", "/", nil), &organisation{}, err)
 		if b := w.Body.String(); w.Code != 503 || !strings.Contains(b, want) || strings.Contains(b, "nothing was authorized") != (want == "UNAVAILABLE") {
 			t.Error(want, w.Code, b)
 		}
@@ -67,7 +67,7 @@ func TestLogNamesTheDamagedOrganisation(t *testing.T) {
 	var log strings.Builder
 	s := &Server{cfg: Config{Log: slog.New(slog.NewTextHandler(&log, nil))}}
 	w := httptest.NewRecorder()
-	s.unavailable(w, &organisation{name: "client-b"}, fmt.Errorf("%w: event 3", store.ErrCorrupt))
+	s.unavailable(w, httptest.NewRequest("GET", "/", nil), &organisation{name: "client-b"}, fmt.Errorf("%w: event 3", store.ErrCorrupt))
 	if !strings.Contains(log.String(), Refused) || !strings.Contains(log.String(), "organisation=client-b") {
 		t.Error(log.String())
 	}

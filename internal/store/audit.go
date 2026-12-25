@@ -64,7 +64,11 @@ type Refusal struct {
 	Person  string `json:"person,omitempty"` // at the issuer; empty when it is not known who it was
 	Code    string `json:"code,omitempty"`
 	Detail  string `json:"detail,omitempty"`
+	Number  string `json:"correlation_id,omitempty"` // in the error answer and in the log
 }
+
+// same is the refusal without its number, which is always new.
+func (r Refusal) same() Refusal { r.Number = ""; return r }
 
 func (r Refusal) actor() string {
 	if r.KeyID != "" {
@@ -168,7 +172,7 @@ func (a *admin) note(ev event, at time.Time) bool {
 		w.n++
 		a.windows[ev.Refusal.actor()] = w
 		if ev.Type == "refused" && ev.Refusal.Gateway != "" {
-			a.seen[*ev.Refusal] = true
+			a.seen[ev.Refusal.same()] = true
 		}
 	}
 	return true
@@ -242,7 +246,7 @@ func (o *Organisation) AddRefusal(ctx context.Context, r Refusal) error {
 	return o.change(ctx, func() (*event, error) {
 		w := o.admin.window(r, stamp())
 		switch {
-		case o.admin.seen[r] || w.n > maxRefusals:
+		case o.admin.seen[r.same()] || w.n > maxRefusals:
 			return nil, nil
 		case w.n == maxRefusals:
 			return &event{Type: "refusals_limited", Refusal: &Refusal{KeyID: r.KeyID, Gateway: r.Gateway, Issuer: r.Issuer, Person: r.Person}}, nil
@@ -356,7 +360,16 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		}
 		return "person " + subject
 	}
-	one := func(l AuditEvent) []AuditEvent { return []AuditEvent{l} }
+	one := func(l AuditEvent) []AuditEvent {
+		number := ev.Number
+		if ev.Refusal != nil {
+			number = ev.Refusal.Number
+		}
+		if number != "" {
+			l.Detail += ", error number " + number
+		}
+		return []AuditEvent{l}
+	}
 	switch ev.Type {
 	case "requested":
 		r, q := ev.Release, ev.Release.Request

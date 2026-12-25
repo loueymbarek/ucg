@@ -94,6 +94,7 @@ type organisation struct {
 type Server struct {
 	cfg           Config
 	mux           *http.ServeMux
+	routes        []string
 	organisations map[string]*organisation
 	wait          time.Duration
 	flows         *flows
@@ -140,22 +141,68 @@ func New(cfg Config) (*Server, error) {
 		}
 		if o.Rules == nil {
 			cfg.Log.Error(PolicyRefused, "organisation", name, "error", o.Problem)
-		} else if o.Engine == nil {
-			o.Engine = o.Rules
+		} else {
+			for _, weak := range o.Rules.Warnings() {
+				cfg.Log.Warn("the policy is weaker than recommended for production", "organisation", name, "environment", weak)
+			}
+			if o.Engine == nil {
+				o.Engine = o.Rules
+			}
 		}
 		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1)}
 	}
-	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]string{"status": "ok"}) })
-	s.mux.HandleFunc("POST /api/v1/release-requests", s.create)
-	s.mux.HandleFunc("GET /api/v1/release-requests/{id}", s.read)
-	s.mux.HandleFunc("GET /api/v1/gateways/{gateway}/ledger", s.position)
-	s.mux.HandleFunc("GET /api/v1/gateways/{gateway}/grants", s.collect)
-	s.mux.HandleFunc("POST /api/v1/gateways/{gateway}/results", s.result)
+	s.handle("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]string{"status": "ok"}) })
+	s.handle("POST /api/v1/release-requests", s.create)
+	s.handle("GET /api/v1/release-requests/{id}", s.read)
+	s.handle("GET /api/v1/gateways/{gateway}/ledger", s.position)
+	s.handle("GET /api/v1/gateways/{gateway}/grants", s.collect)
+	s.handle("POST /api/v1/gateways/{gateway}/results", s.result)
 	return s, s.signIn(cfg)
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+func (s *Server) handle(pattern string, f http.HandlerFunc) {
+	s.routes = append(s.routes, pattern)
+	s.mux.HandleFunc(pattern, f)
+}
+
+// Routes lists the addresses of the server.
+func (s *Server) Routes() []string { return slices.Clone(s.routes) }
+
+// answer carries the number of a request and remembers how it was answered.
+type answer struct {
+	http.ResponseWriter
+	number, code string
+	reason       string
+	status       int
+}
+
+func (a *answer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+	a.ResponseWriter.WriteHeader(status)
+}
+
+func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
+
+type numberKey struct{}
+
+// number returns the number of the request, which is in its error answer, in the
+// log and in the audit record.
+func number(ctx context.Context) string {
+	n, _ := ctx.Value(numberKey{}).(string)
+	return n
+}
+
+func (s *Server) ServeHTTP(plain http.ResponseWriter, r *http.Request) {
+	w := &answer{ResponseWriter: plain, number: ids.New("")}
+	r = r.WithContext(context.WithValue(r.Context(), numberKey{}, w.number))
+	defer func() {
+		if w.status >= 400 {
+			s.cfg.Log.Warn("error answer", "correlation_id", w.number, "status", w.status, "code", w.code, "reason", short(w.reason), "method", short(r.Method), "path", short(r.URL.Path))
+		}
+	}()
+	r.Body = http.MaxBytesReader(plain, r.Body, maxBody)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	s.mux.ServeHTTP(w, r)
@@ -175,19 +222,19 @@ func (s *Server) lock(o *organisation, w http.ResponseWriter, r *http.Request) b
 	case <-r.Context().Done():
 	case <-limit.C:
 	}
-	s.unavailable(w, o, errors.New("a request waited too long or its sender left"))
+	s.unavailable(w, r, o, errors.New("a request waited too long or its sender left"))
 	return false
 }
 
 func (o *organisation) unlock() { <-o.turn }
 
 // usable answers for an organisation whose records cannot be used.
-func (s *Server) usable(w http.ResponseWriter, o *organisation) bool {
+func (s *Server) usable(w http.ResponseWriter, r *http.Request, o *organisation) bool {
 	if o.Store == nil {
-		s.unavailable(w, o, fmt.Errorf("%w: see the log of the start", store.ErrCorrupt))
+		s.unavailable(w, r, o, fmt.Errorf("%w: see the log of the start", store.ErrCorrupt))
 	}
 	if o.Store != nil && o.Rules == nil {
-		s.unavailable(w, o, fmt.Errorf("no valid policy: %w", o.Problem))
+		s.unavailable(w, r, o, fmt.Errorf("no valid policy: %w", o.Problem))
 	}
 	return o.Store != nil && o.Rules != nil
 }
@@ -241,11 +288,11 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, o *organisation, 
 	case err == nil:
 		return true
 	case errors.Is(err, store.ErrKey):
-		s.log(o, "PIPELINE KEY REFUSED: the key file was edited, or an old copy came back", err, "key", k.ID)
+		s.log(r.Context(), o, "PIPELINE KEY REFUSED: the key file was edited, or an old copy came back", err, "key", k.ID)
 		fail(w, 401, "UNAUTHENTICATED", "a valid pipeline key is required")
 	default:
 		// Even when it is unsure whether the key was recorded, the request was not made.
-		s.log(o, "cannot record a pipeline key", err)
+		s.log(r.Context(), o, "cannot record a pipeline key", err)
 		fail(w, 503, "UNAVAILABLE", "UCG cannot record its decision now; nothing was authorized")
 	}
 	return false
@@ -257,12 +304,12 @@ func (s *Server) pipeline(w http.ResponseWriter, r *http.Request) (PipelineKey, 
 	if ok {
 		k, valid, err := s.cfg.Keys.Check(token, s.cfg.Now())
 		if err != nil {
-			s.cfg.Log.Error("cannot read pipeline keys", "error", err)
+			s.cfg.Log.Error("cannot read pipeline keys", "error", err, "correlation_id", number(r.Context()))
 			fail(w, 503, "UNAVAILABLE", "UCG cannot check pipeline keys now; nothing was authorized")
 			return k, nil, false
 		}
 		if o := s.organisations[k.Organisation]; valid && o != nil {
-			if !s.usable(w, o) {
+			if !s.usable(w, r, o) {
 				return k, nil, false
 			}
 			return k, o, true
@@ -345,7 +392,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if idem != "" {
 		old, err := o.Store.Repeated(r.Context(), key.ID, idem)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.unavailable(w, o, err)
+			s.unavailable(w, r, o, err)
 			return
 		}
 		if err == nil {
@@ -362,7 +409,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if o.Rules.Expired(rel.Created) {
 		rel.Decision = o.Rules.Denied()
 	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level}); err != nil {
-		s.log(o, "POLICY ERROR: the request is denied", err, "id", rel.ID)
+		s.log(r.Context(), o, "POLICY ERROR: the request is denied", err, "id", rel.ID)
 		rel.Decision.Allow, rel.Decision.WouldDeny = false, false
 	}
 	if rel.Decision.Allow {
@@ -373,7 +420,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := o.Store.AddRelease(r.Context(), &rel); err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	s.cfg.Log.Info("release request", "organisation", o.name, "id", rel.ID, "project", q.Project, "environment", q.Environment, "artifact", q.Artifact, "status", rel.Status, "reasons", rel.Decision.Reasons)
@@ -399,7 +446,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	reply(w, 200, s.view(rel))
@@ -416,11 +463,11 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) (string, *organ
 	}
 	if o := s.organisations[name]; o != nil {
 		if o.Rules == nil {
-			return "", nil, s.usable(w, o) // false: without a policy nobody knows the gateways
+			return "", nil, s.usable(w, r, o) // false: without a policy nobody knows the gateways
 		}
 		for _, e := range o.Rules.Environments {
 			if e.Gateway == id {
-				return id, o, s.usable(w, o)
+				return id, o, s.usable(w, r, o)
 			}
 		}
 	}
@@ -437,7 +484,7 @@ func (s *Server) position(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := o.Store.Position(r.Context(), id)
 	if err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	reply(w, 200, p)
@@ -462,27 +509,27 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 	defer o.unlock()
 	last, err := o.Store.Position(r.Context(), id)
 	if err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	pos := store.Position{Epoch: epoch, Seq: seq, Head: head}
 	if last.Epoch == epoch && (seq < last.Seq || (seq == last.Seq && head != last.Head)) {
 		// An older copy of the ledger has forgotten which grants were used.
-		err := o.Store.AddRollback(r.Context(), id, pos)
-		s.cfg.Log.Error("gateway ledger went back in time", "organisation", o.name, "gateway", id, "had", last.Seq, "has", seq, "record_error", err)
+		err := o.Store.AddRollback(r.Context(), id, pos, number(r.Context()))
+		s.cfg.Log.Error("gateway ledger went back in time", "organisation", o.name, "gateway", id, "had", last.Seq, "has", seq, "record_error", err, "correlation_id", number(r.Context()))
 		fail(w, 409, "LEDGER_ROLLBACK", "the gateway ledger is older than before; start a new epoch")
 		return
 	}
 	if last != pos {
 		if err := o.Store.SetPosition(r.Context(), id, pos); err != nil {
-			s.unavailable(w, o, err)
+			s.unavailable(w, r, o, err)
 			return
 		}
 	}
 	now := s.now()
 	open, err := o.Store.Open(r.Context(), id, now.Add(-pendingLife), now)
 	if err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	out := []grant.Envelope{}
@@ -490,7 +537,7 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		g := rel.Grant
 		if s.view(rel).Status == store.StatusPending && !o.Rules.Expired(now) {
 			if g, err = s.issue(r.Context(), o, rel, id, epoch, now); err != nil {
-				s.unavailable(w, o, err)
+				s.unavailable(w, r, o, err)
 				return
 			}
 		}
@@ -540,7 +587,10 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&res); err != nil || len(res.Reason) > 1000 {
-		fail(w, 400, "INVALID_REQUEST", "the result is not valid")
+		if err == nil {
+			err = errors.New("the reason is too long")
+		}
+		fail(w, 400, "INVALID_REQUEST", "the result is not valid: "+err.Error())
 		return
 	}
 	if !slices.Contains([]string{"SUCCEEDED", "FAILED", "UNKNOWN", stateRefused}, res.State) {
@@ -564,7 +614,7 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	if res.State == stateRefused {
@@ -582,7 +632,7 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := o.Store.AddResult(r.Context(), id, res); err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	s.cfg.Log.Info("deployment result", "organisation", o.name, "id", rel.ID, "state", res.State, "reason", res.Reason)
@@ -591,8 +641,8 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 
 // ---- helpers
 
-func (s *Server) unavailable(w http.ResponseWriter, o *organisation, err error) {
-	s.log(o, "cannot continue", err)
+func (s *Server) unavailable(w http.ResponseWriter, r *http.Request, o *organisation, err error) {
+	s.log(r.Context(), o, "cannot continue", err)
 	if errors.Is(err, store.ErrUnsure) {
 		fail(w, 503, "OUTCOME_UNKNOWN", "UCG may have recorded this; send it again with the same Idempotency-Key to find out")
 		return
@@ -607,7 +657,11 @@ func reply(w http.ResponseWriter, code int, v any) {
 }
 
 func fail(w http.ResponseWriter, code int, name, msg string) {
-	reply(w, code, map[string]any{"error": map[string]string{"code": name, "message": msg, "correlation_id": ids.New("")}})
+	var number string
+	if a, ok := w.(*answer); ok {
+		number, a.code, a.reason = a.number, name, msg
+	}
+	reply(w, code, map[string]any{"error": map[string]string{"code": name, "message": msg, "correlation_id": number}})
 }
 
 // stateRefused is reported for a grant that the gateway refused and that does
@@ -616,7 +670,7 @@ const stateRefused = "REFUSED"
 
 func (s *Server) recordRefusal(w http.ResponseWriter, r *http.Request, o *organisation, refusal store.Refusal) {
 	if err := o.Store.AddRefusal(r.Context(), refusal); err != nil {
-		s.unavailable(w, o, err)
+		s.unavailable(w, r, o, err)
 		return
 	}
 	s.cfg.Log.Warn("a gateway refused a grant", "organisation", o.name, "gateway", refusal.Gateway, "id", refusal.Release, "reason", refusal.Detail)
@@ -626,17 +680,18 @@ func (s *Server) recordRefusal(w http.ResponseWriter, r *http.Request, o *organi
 // refused records a request that is refused anyway. If that fails, the request
 // is still refused.
 func (s *Server) refused(ctx context.Context, o *organisation, r store.Refusal) {
-	s.cfg.Log.Warn("request refused", "organisation", o.name, "key", r.KeyID, "gateway", r.Gateway, "person", r.Person, "code", r.Code, "detail", r.Detail)
+	s.cfg.Log.Warn("request refused", "organisation", o.name, "key", r.KeyID, "gateway", r.Gateway, "person", r.Person, "code", r.Code, "detail", r.Detail, "correlation_id", number(ctx))
+	r.Number = number(ctx)
 	if err := o.Store.AddRefusal(ctx, r); err != nil {
-		s.log(o, "cannot record a refused request", err)
+		s.log(ctx, o, "cannot record a refused request", err)
 	}
 }
 
-func (s *Server) log(o *organisation, msg string, err error, more ...any) {
+func (s *Server) log(ctx context.Context, o *organisation, msg string, err error, more ...any) {
 	if errors.Is(err, store.ErrCorrupt) {
 		msg = Refused
 	}
-	s.cfg.Log.Error(msg, append([]any{"organisation", o.name, "error", err}, more...)...)
+	s.cfg.Log.Error(msg, append([]any{"organisation", o.name, "error", err, "correlation_id", number(ctx)}, more...)...)
 }
 
 // recordKey makes sure that the audit record has the key as it is in the file.
@@ -671,7 +726,7 @@ func (s *Server) RecordKeys(ctx context.Context) {
 	for _, k := range list {
 		if o := s.organisations[k.Organisation]; o != nil && o.Store != nil {
 			if err := s.recordKey(ctx, o, k); err != nil {
-				s.log(o, "cannot record a pipeline key", err, "key", k.ID)
+				s.log(ctx, o, "cannot record a pipeline key", err, "key", k.ID)
 			}
 		}
 	}

@@ -58,8 +58,8 @@ func NewCA(name string) (*CA, error) {
 	return &CA{cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, nil
 }
 
-// LoadCA reads a certificate authority that NewCA made.
-func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
+// LoadCA reads a certificate authority that NewCA made, with its encrypted key.
+func LoadCA(certPEM, keyFile, passphrase []byte) (*CA, error) {
 	c, _ := pem.Decode(certPEM)
 	if c == nil {
 		return nil, errors.New("the CA certificate is not a PEM file")
@@ -68,7 +68,7 @@ func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := parsePrivate(keyPEM)
+	key, err := decrypt(keyFile, passphrase)
 	if err != nil {
 		return nil, fmt.Errorf("the CA key %w", err)
 	}
@@ -78,8 +78,8 @@ func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
 	return &CA{cert, key, certPEM}, nil
 }
 
-// KeyPEM returns the CA key. It should be kept offline.
-func (c *CA) KeyPEM() ([]byte, error) { return PrivatePEM(c.key) }
+// EncryptedKey returns the CA key. It should be kept offline.
+func (c *CA) EncryptedKey(passphrase []byte) ([]byte, error) { return Encrypt(c.key, passphrase) }
 
 func (c *CA) issue(t *x509.Certificate) (certPEM, keyPEM []byte, err error) {
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -170,13 +170,34 @@ func ReadSecret(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// ReadPrivate loads an Ed25519 private key.
-func ReadPrivate(path string) (ed25519.PrivateKey, error) {
+// ReadPrivate loads an encrypted signing key. A key without encryption is refused.
+func ReadPrivate(path string, passphrase []byte) (ed25519.PrivateKey, error) {
+	return readKey(path, func(b []byte) (ed25519.PrivateKey, error) { return decrypt(b, passphrase) })
+}
+
+// EncryptFile returns the encrypted form of a key file of an earlier version. It
+// was opened again before this returns.
+func EncryptFile(plain, passphrase []byte) ([]byte, error) {
+	key, err := parsePrivate(plain)
+	if err != nil {
+		return nil, err
+	}
+	b, err := Encrypt(key, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	if again, err := decrypt(b, passphrase); err != nil || !again.Equal(key) {
+		return nil, errors.Join(errors.New("cannot be read back after it was encrypted; nothing was changed"), err)
+	}
+	return b, nil
+}
+
+func readKey(path string, parse func([]byte) (ed25519.PrivateKey, error)) (ed25519.PrivateKey, error) {
 	b, err := ReadSecret(path)
 	if err != nil {
 		return nil, err
 	}
-	key, err := parsePrivate(b)
+	key, err := parse(b)
 	if err != nil {
 		return nil, fmt.Errorf("%s %w", path, err)
 	}
@@ -184,11 +205,18 @@ func ReadPrivate(path string) (ed25519.PrivateKey, error) {
 }
 
 func parsePrivate(b []byte) (ed25519.PrivateKey, error) {
-	blk, _ := pem.Decode(b)
+	blk := onlyBlock(b)
 	if blk == nil {
-		return nil, errors.New("is not a PEM file")
+		return nil, errNotOneKey
 	}
-	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+	if blk.Type == encryptedType {
+		return nil, errors.New("is encrypted already")
+	}
+	return parsePKCS8(blk.Bytes)
+}
+
+func parsePKCS8(der []byte) (ed25519.PrivateKey, error) {
+	k, err := x509.ParsePKCS8PrivateKey(der)
 	if err != nil {
 		return nil, errors.New("is not a private key")
 	}

@@ -1,0 +1,1569 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Universal CI/CD Security Guardian",
+  "version": "1",
+  "description": "Every answer in the tests of internal/lab is compared with this file. A request with an unknown field is refused. Clients must accept new error codes."
+ },
+ "paths": {
+  "/healthz": {
+   "get": {
+    "summary": "The server runs",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "It runs",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "status"
+         ],
+         "properties": {
+          "status": {
+           "type": "string"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/release-requests": {
+   "post": {
+    "summary": "Ask for a release",
+    "security": [
+     {
+      "pipelineKey": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "At most 100 characters. The same key and the same request give the same release"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ReleaseRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "A new release, allowed or denied",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Release"
+        }
+       }
+      }
+     },
+     "200": {
+      "description": "The release that was made before with this Idempotency-Key",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Release"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It conflicts with what is recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The request is too large",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "get": {
+    "summary": "List the newest releases of the person's projects",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     },
+     {
+      "name": "before",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only releases older than this one"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Newest first",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "releases"
+         ],
+         "properties": {
+          "releases": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Release"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/release-requests/{id}": {
+   "get": {
+    "summary": "Read a release",
+    "security": [
+     {
+      "pipelineKey": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The release",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Release"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/gateways/{gateway}/ledger": {
+   "get": {
+    "summary": "The ledger position that this gateway showed last",
+    "security": [
+     {
+      "gatewayCertificate": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "gateway",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The position",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Position"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/gateways/{gateway}/grants": {
+   "get": {
+    "summary": "Collect the grants of this gateway",
+    "security": [
+     {
+      "gatewayCertificate": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "gateway",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "UCG-Ledger-Epoch",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Epoch of the ledger"
+     },
+     {
+      "name": "UCG-Ledger-Seq",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Number of the last entry"
+     },
+     {
+      "name": "UCG-Ledger-Head",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Hash of the last entry"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Signed grants",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "grants"
+         ],
+         "properties": {
+          "grants": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Envelope"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It conflicts with what is recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/gateways/{gateway}/results": {
+   "post": {
+    "summary": "Report what happened with a grant",
+    "security": [
+     {
+      "gatewayCertificate": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "gateway",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Result"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "status"
+         ],
+         "properties": {
+          "status": {
+           "type": "string"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It conflicts with what is recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/me": {
+   "get": {
+    "summary": "Who is signed in",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The person",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Me"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/members": {
+   "get": {
+    "summary": "List the members",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "All people with a role",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "members"
+         ],
+         "properties": {
+          "members": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Member"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/members/{subject}": {
+   "put": {
+    "summary": "Give a person a role instead of the one before",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "subject",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The person's fixed ID at the identity provider"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Role"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The member",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Member"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It conflicts with what is recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The request is too large",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "Take the role away and end the sessions of the person",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "subject",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Removed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "status"
+         ],
+         "properties": {
+          "status": {
+           "type": "string"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It conflicts with what is recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/audit": {
+   "get": {
+    "summary": "Read the audit record",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     },
+     {
+      "name": "before",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only events before this number"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Oldest first. next_before leads to the older events; 0: there are none",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "events",
+          "next_before"
+         ],
+         "properties": {
+          "events": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/AuditEvent"
+           }
+          },
+          "next_before": {
+           "type": "integer"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/": {
+   "get": {
+    "summary": "Page: who is signed in",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Signed in",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Not signed in",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Not possible now",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/login/{organisation}": {
+   "get": {
+    "summary": "Begin to sign in",
+    "security": [],
+    "responses": {
+     "302": {
+      "description": "To the identity provider"
+     },
+     "404": {
+      "description": "No sign-in here",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Not possible now",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "organisation",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/auth/callback/{organisation}": {
+   "get": {
+    "summary": "Answer of the identity provider",
+    "security": [],
+    "responses": {
+     "303": {
+      "description": "Signed in"
+     },
+     "403": {
+      "description": "Refused",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Not possible now",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "organisation",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/auth/logout": {
+   "post": {
+    "summary": "Sign out",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Signed out",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Another website sent this",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Not possible now",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "pipelineKey": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "A registered pipeline key"
+   },
+   "gatewayCertificate": {
+    "type": "mutualTLS",
+    "description": "The certificate of that gateway"
+   },
+   "session": {
+    "type": "apiKey",
+    "in": "cookie",
+    "name": "__Host-ucg_session",
+    "description": "The session of a person who signed in"
+   }
+  },
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "required": [
+     "error"
+    ],
+    "properties": {
+     "error": {
+      "type": "object",
+      "required": [
+       "code",
+       "message",
+       "correlation_id"
+      ],
+      "properties": {
+       "code": {
+        "type": "string",
+        "enum": [
+         "GATEWAY_IDENTITY",
+         "IDEMPOTENCY_CONFLICT",
+         "INVALID_REQUEST",
+         "LAST_OWNER",
+         "LEDGER_ROLLBACK",
+         "NOT_ALLOWED",
+         "NOT_FOUND",
+         "OTHER_WEBSITE",
+         "OUTCOME_UNKNOWN",
+         "RESULT_CONFLICT",
+         "TOO_LARGE",
+         "UNAUTHENTICATED",
+         "UNAVAILABLE",
+         "WRONG_PROJECT"
+        ]
+       },
+       "message": {
+        "type": "string"
+       },
+       "correlation_id": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$",
+        "description": "Also in the server's log, and in the audit record when the refusal is recorded"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "additionalProperties": false
+   },
+   "ReleaseRequest": {
+    "type": "object",
+    "required": [
+     "project",
+     "environment",
+     "artifact"
+    ],
+    "properties": {
+     "project": {
+      "type": "string"
+     },
+     "environment": {
+      "type": "string"
+     },
+     "artifact": {
+      "type": "string",
+      "description": "Always with a sha256 digest"
+     },
+     "commit": {
+      "type": "string"
+     },
+     "run_id": {
+      "type": "string"
+     },
+     "params": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     }
+    },
+    "additionalProperties": false
+   },
+   "Decision": {
+    "type": "object",
+    "required": [
+     "allow",
+     "policy_version"
+    ],
+    "properties": {
+     "allow": {
+      "type": "boolean"
+     },
+     "policy_version": {
+      "type": "string"
+     },
+     "reasons": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "reason_codes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "obligations": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "would_deny": {
+      "type": "boolean",
+      "description": "Observe mode: enforce mode would deny it"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Release": {
+    "type": "object",
+    "required": [
+     "id",
+     "pipeline_key_id",
+     "assurance_level",
+     "request",
+     "decision",
+     "created",
+     "status"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "pipeline_key_id": {
+      "type": "string"
+     },
+     "assurance_level": {
+      "type": "integer"
+     },
+     "request": {
+      "$ref": "#/components/schemas/ReleaseRequest"
+     },
+     "decision": {
+      "$ref": "#/components/schemas/Decision"
+     },
+     "created": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "denied",
+       "pending",
+       "deploying",
+       "succeeded",
+       "failed",
+       "unknown",
+       "expired"
+      ]
+     },
+     "gateway": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Role": {
+    "type": "object",
+    "description": "Either projects or all_projects",
+    "required": [
+     "role"
+    ],
+    "properties": {
+     "role": {
+      "type": "string",
+      "enum": [
+       "tenant-owner",
+       "security-admin",
+       "security-analyst",
+       "platform-engineer",
+       "developer",
+       "auditor",
+       "billing-viewer"
+      ]
+     },
+     "projects": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "all_projects": {
+      "type": "boolean"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Member": {
+    "type": "object",
+    "required": [
+     "issuer",
+     "subject",
+     "role"
+    ],
+    "properties": {
+     "issuer": {
+      "type": "string"
+     },
+     "subject": {
+      "type": "string"
+     },
+     "role": {
+      "type": "string",
+      "enum": [
+       "tenant-owner",
+       "security-admin",
+       "security-analyst",
+       "platform-engineer",
+       "developer",
+       "auditor",
+       "billing-viewer"
+      ]
+     },
+     "projects": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "all_projects": {
+      "type": "boolean"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Me": {
+    "type": "object",
+    "required": [
+     "organisation",
+     "issuer",
+     "subject",
+     "signed_in_at",
+     "session_ends_at",
+     "role"
+    ],
+    "properties": {
+     "organisation": {
+      "type": "string"
+     },
+     "issuer": {
+      "type": "string"
+     },
+     "subject": {
+      "type": "string"
+     },
+     "signed_in_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "session_ends_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "role": {
+      "type": "string",
+      "enum": [
+       "",
+       "tenant-owner",
+       "security-admin",
+       "security-analyst",
+       "platform-engineer",
+       "developer",
+       "auditor",
+       "billing-viewer"
+      ]
+     },
+     "name": {
+      "type": "string"
+     },
+     "projects": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "all_projects": {
+      "type": "boolean"
+     }
+    },
+    "additionalProperties": false
+   },
+   "AuditEvent": {
+    "type": "object",
+    "description": "Text from pipelines and gateways can be in it: show it only as text",
+    "required": [
+     "seq",
+     "time",
+     "actor",
+     "action",
+     "target",
+     "detail"
+    ],
+    "properties": {
+     "seq": {
+      "type": "integer"
+     },
+     "time": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "actor": {
+      "type": "string"
+     },
+     "action": {
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "detail": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Position": {
+    "type": "object",
+    "required": [
+     "epoch",
+     "seq",
+     "head"
+    ],
+    "properties": {
+     "epoch": {
+      "type": "string"
+     },
+     "seq": {
+      "type": "integer"
+     },
+     "head": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Envelope": {
+    "type": "object",
+    "required": [
+     "payload_type",
+     "payload",
+     "key_id",
+     "signature"
+    ],
+    "properties": {
+     "payload_type": {
+      "type": "string"
+     },
+     "payload": {
+      "type": "string",
+      "description": "The grant, in base64"
+     },
+     "key_id": {
+      "type": "string"
+     },
+     "signature": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Result": {
+    "type": "object",
+    "required": [
+     "request_id",
+     "grant_id",
+     "state"
+    ],
+    "properties": {
+     "request_id": {
+      "type": "string"
+     },
+     "grant_id": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "SUCCEEDED",
+       "FAILED",
+       "UNKNOWN",
+       "REFUSED"
+      ]
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   }
+  }
+ }
+}
