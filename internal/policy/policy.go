@@ -87,6 +87,9 @@ func Load(doc []byte) (*Rules, error) {
 	return &r, nil
 }
 
+// Version names the exact document that was loaded.
+func (r *Rules) Version() string { return r.version }
+
 // Decide applies the rules. Unknown environments and projects are refused in
 // every mode; observe mode only relaxes the assurance level.
 func (r *Rules) Decide(in Input) Decision {

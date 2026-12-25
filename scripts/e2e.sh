@@ -15,7 +15,7 @@ for u in ucg_test_owner ucg_test_server; do
   "${sql[@]}" "do \$\$ begin create role $u login; exception when duplicate_object or unique_violation then null; end \$\$"
 done
 "${sql[@]}" "create database $db owner ucg_test_owner"
-admin="${UCG_TEST_DATABASE/ucg_test/$db}"; owner="${admin/user=ucg/user=ucg_test_owner}"
+admin="${UCG_TEST_DATABASE/ucg_test/$db}"; owner="${admin/user=ucg/user=ucg_test_owner}"; admin_sql=(psql "$admin" -Atqc)
 go build -o "$work/bin/" ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 PATH="$work/bin:$PATH"
 i="$work/install"
@@ -92,6 +92,12 @@ for _ in $(seq 50); do s=$(curl -sS --cacert "$UCG_CA" -H "Authorization: Bearer
 [ "$s" = succeeded ] && [ "$(cat "$work/prod/app")" = "release 2" ] || fail "curl release is $s"
 echo "ok: valid release with plain curl, and a repeated request deploys once"
 
+ucg-server audit timeline -config "$i/server/server.json" -organisation demo -id "$id" > "$work/timeline"
+for w in "requested" "allowed" "grant issued" "deployment succeeded"; do [ "$(grep -c "  $w  " "$work/timeline")" = 1 ] || fail "timeline: $w: $(cat "$work/timeline")"; done
+no "not found" audit timeline -config "$i/server/server.json" -organisation client-b -id "$id"
+ucg-server audit verify -config "$i/server/server.json" -organisation demo | grep -q "no damage found" || fail "audit verify"
+echo "ok: timeline of a release, for its own organisation only, while the server runs"
+
 cp "$i/gateway/artifacts/app.tar" "$work/app.tar"
 [ "$(examples/plain-script/release.sh payments production "$work/app.tar")" = deployed ] || fail "plain script example"
 echo "ok: the plain script example works"
@@ -113,6 +119,10 @@ kill "${pids[0]}"; wait "${pids[0]}" 2>/dev/null || true
 code=0; ucg release request -project payments -environment production -artifact "$art" 2>/dev/null >&2 || code=$?
 [ $code = 20 ] || fail "server down gave $code"
 echo "ok: server down, nothing authorized, exit code 20"
+"${admin_sql[@]}" "alter table ucg.audit_events disable trigger all; update ucg.audit_events set data = replace(data::text, 'payments', 'website')::json where tenant_id = 'demo' and data->>'type' = 'requested'; alter table ucg.audit_events enable trigger all"
+no "damaged, edited" audit timeline -config "$i/server/server.json" -organisation demo -id "$id"
+no "damaged, edited" audit verify -config "$i/server/server.json" -organisation demo
+echo "ok: an edited audit record shows no timeline"
 touch "$i/server/state/audit.jsonl"
 no "not imported" run -config "$i/server/server.json"
 echo "ok: records of an earlier version are not silently ignored"

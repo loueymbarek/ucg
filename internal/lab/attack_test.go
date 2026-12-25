@@ -3,16 +3,23 @@
 package lab
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"guardian/internal/gateway"
 	"guardian/internal/ledger"
 	"guardian/internal/policy"
 	"guardian/internal/server"
+	"guardian/internal/store"
 	"guardian/internal/store/storetest"
 )
 
@@ -204,5 +211,143 @@ func TestAttackSwappedOrganisationFolders(t *testing.T) {
 	deployments(t, l, 0)
 	if b.deployments() != 0 || l.Secrets.Reads.Load() != 0 {
 		t.Fatal(b.deployments(), l.Secrets.Reads.Load())
+	}
+}
+
+// editKeys changes the key file the way a person with an editor can.
+func editKeys(t *testing.T, l *Lab, change func([]map[string]any) []map[string]any) {
+	t.Helper()
+	b, err := os.ReadFile(l.Keys.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(b, &list); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = json.Marshal(change(list)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(l.Keys.Path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An entry that lost its id must not make the server write what it calls damage at the next start.
+func TestAttackKeyEntryWithoutID(t *testing.T) {
+	l, _ := build(t)
+	editKeys(t, l, func(list []map[string]any) []map[string]any {
+		c := map[string]any{}
+		for k, v := range list[0] {
+			c[k] = v
+		}
+		delete(c, "id")
+		return append(list, c)
+	})
+	l.Server.RecordKeys(ctx)
+	l.StopServer()
+	if err := l.StartServer(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Audit(ctx, l.Database.Server, "lab-org", ""); err != nil {
+		t.Error("the record is damaged:", err)
+	}
+	if code, b := post(t, l, l.Key, "", `{}`); code == 503 {
+		t.Error("the organisation is refused after a restart:", b)
+	}
+}
+
+// docs/audit.md: the server refuses a key whose entry in the key file was edited.
+func TestAttackKeyMovedToOtherOrganisation(t *testing.T) {
+	l, art := build(t)
+	release(t, l, "production", art, "succeeded") // the key is recorded for lab-org
+	editKeys(t, l, func(list []map[string]any) []map[string]any {
+		list[0]["organisation"] = "client-b"
+		return list
+	})
+	body := server.ReleaseRequest{Project: "payments", Environment: "production", Artifact: art}
+	if code, err := l.Call("POST", api, l.Key, body, nil); err != nil || code != 401 {
+		t.Error("a key moved to another organisation was accepted:", code, err)
+	}
+	l.StopServer()
+	if err := l.StartServer(); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := l.Call("POST", api, l.Key, body, nil); err != nil || code != 401 {
+		t.Error("accepted after a restart:", code, err)
+	}
+}
+
+// AT-009, FR-009: the record shows each refused attempt of a valid key.
+func TestAttackInvalidAttemptsAreRecorded(t *testing.T) {
+	l, art := build(t)
+	for name, body := range map[string]string{
+		"another operation": `{"project":"payments","environment":"production","artifact":"` + art + `","operation":"delete"}`,
+		"not JSON":          `x`, "too large": `{"project":"` + strings.Repeat("a", 200<<10) + `"}`,
+		"unpinned artifact": `{"project":"payments","environment":"production","artifact":"registry/app:latest"}`,
+	} {
+		before := len(find(audit(t, l, "lab-org", ""), "refused"))
+		if code, _ := post(t, l, l.Key, "", body); code != 400 && code != 413 {
+			t.Fatal(name, code)
+		}
+		if len(find(audit(t, l, "lab-org", ""), "refused")) == before {
+			t.Error("not in the audit record:", name)
+		}
+	}
+}
+
+// Many first uses of a new key together with RecordKeys and a revocation, then
+// strange text of a gateway, then a restart.
+func TestAttackKeyRaceAndStrangeText(t *testing.T) {
+	l, art := build(t)
+	key, k, err := l.Keys.Create("lab-org", "payments", "race", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			switch {
+			case i == 15:
+				if err := l.Keys.Revoke(k.ID); err != nil {
+					t.Error(err)
+				}
+				l.Server.RecordKeys(context.Background())
+			case i%10 == 0:
+				l.Server.RecordKeys(context.Background())
+			default:
+				post(t, l, key, "", `{"project":"other","environment":"production","artifact":"`+art+`"}`)
+			}
+		})
+	}
+	wg.Wait()
+	l.Server.RecordKeys(ctx)
+	for _, reason := range []string{"a\x00b", "a\xffb", "</\u2028>\x1b[2J", strings.Repeat("e", 1000)} {
+		if err := l.Client.Report(ctx, "", "", gateway.Refused, reason); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, ids := range [][2]string{{"rel_x", ""}, {"", "gr_x"}, {"rel_\x00", "gr_x"}} {
+		if err := l.Client.Report(ctx, ids[0], ids[1], gateway.Refused, "x"); err == nil {
+			t.Error("accepted", ids)
+		}
+	}
+	l.StopServer()
+	if err := l.StartServer(); err != nil {
+		t.Fatal(err)
+	}
+	created, revoked := 0, 0
+	for _, e := range audit(t, l, "lab-org", "") {
+		if strings.HasSuffix(e.Target, k.ID) {
+			switch e.Action {
+			case "key created":
+				created++
+			case "key revoked":
+				revoked++
+			}
+		}
+	}
+	if created != 1 || revoked != 1 {
+		t.Error("created", created, "revoked", revoked)
 	}
 }

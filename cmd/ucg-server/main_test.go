@@ -3,13 +3,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"guardian/internal/pki"
+	"guardian/internal/store"
+	"guardian/internal/store/storetest"
 )
 
 // install makes an installation and returns a call of "organisation init" on it.
@@ -147,5 +153,70 @@ func TestOrganisationsInSettings(t *testing.T) {
 func TestOlderVersionDoesNotReadTheKeys(t *testing.T) {
 	if name := filepath.Base(keyFile(config{StateDir: "s"}).Path); name == "pipeline-keys.json" {
 		t.Fatal("after going back, the key of one client would work for another")
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	if got := printable("a\x1b[2J\n\tb\u202ec é"); got != "a\uFFFD[2J\uFFFD\uFFFDb\uFFFDc é" {
+		t.Errorf("%q", got)
+	}
+}
+
+// The real command shows text of a gateway without control characters or new lines.
+func TestAttackTimelineOutput(t *testing.T) {
+	ctx := context.Background()
+	db, err := storetest.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Remove)
+	dir, _, _ := install(t)
+	config := filepath.Join(dir, "server", "server.json")
+	b, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c map[string]any
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	c["database"] = db.Server
+	if b, err = json.Marshal(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx, db.Owner, storetest.ServerUser, "my-organisation"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.Open(ctx, db.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	o, err := p.Organisation(ctx, "my-organisation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evil := "x\n2026-01-01T00:00:00Z\tserver\tgrant issued\r\x1b[2J\u009b2J\u2028\u202e\x00\a"
+	if err := o.AddRefusal(ctx, store.Refusal{Gateway: "gw-a", Release: "rel_x", GrantID: evil, Detail: evil}); err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	err = run([]string{"audit", "timeline", "-config", config, "-id", "rel_x"})
+	os.Stdout = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(out), "\n") != 2 || strings.ContainsAny(string(out), "\r\t\x1b\u009b\u2028\u202e\x00\a") {
+		t.Errorf("%q", out)
 	}
 }

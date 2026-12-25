@@ -80,12 +80,13 @@ type Lab struct {
 	Client     *gateway.Client
 	Secrets    *Secrets
 	Database   storetest.Database
+	Policy     string // of both organisations, read by StartServer
 	db         *store.Postgres
 }
 
 // New builds a lab in dir.
 func New(dir string) (l *Lab, err error) {
-	l = &Lab{Dir: dir, Artifacts: filepath.Join(dir, "registry"), Production: filepath.Join(dir, "production"), Secrets: &Secrets{}}
+	l = &Lab{Dir: dir, Artifacts: filepath.Join(dir, "registry"), Production: filepath.Join(dir, "production"), Secrets: &Secrets{}, Policy: Policy}
 	for _, d := range []string{l.Artifacts, l.Production, filepath.Join(dir, "server")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
@@ -144,7 +145,7 @@ func New(dir string) (l *Lab, err error) {
 // StartServer opens the database and listens. Calling it after StopServer
 // restarts the server from what is in the database.
 func (l *Lab) StartServer() (err error) {
-	rules, err := policy.Load([]byte(Policy))
+	rules, err := policy.Load([]byte(l.Policy))
 	if err != nil {
 		return err
 	}

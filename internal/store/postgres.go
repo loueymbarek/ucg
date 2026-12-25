@@ -32,20 +32,24 @@ const setTenant = "select set_config('ucg.tenant', $1, true)"
 
 // event is one audit record. The other tables can be rebuilt from the events.
 type event struct {
-	Type     string          `json:"type"` // organisation_added, requested, granted, result, gateway, ledger_rollback
-	Release  *Release        `json:"release,omitempty"`
-	Idem     string          `json:"idempotency_key,omitempty"`
-	BodyHash string          `json:"body_sha256,omitempty"`
-	ID       string          `json:"id,omitempty"`
-	GrantID  string          `json:"grant_id,omitempty"`
-	Envelope *grant.Envelope `json:"envelope,omitempty"`
-	Expires  *time.Time      `json:"expires,omitempty"`
-	Result   *Result         `json:"result,omitempty"`
-	Gateway  string          `json:"gateway,omitempty"`
-	Epoch    string          `json:"epoch,omitempty"`
-	Seq      uint64          `json:"seq,omitempty"`
-	Head     string          `json:"head,omitempty"`
-	Tenant   string          `json:"organisation,omitempty"`
+	Type       string          `json:"type"` // see apply
+	Release    *Release        `json:"release,omitempty"`
+	Idem       string          `json:"idempotency_key,omitempty"`
+	BodyHash   string          `json:"body_sha256,omitempty"`
+	ID         string          `json:"id,omitempty"`
+	GrantID    string          `json:"grant_id,omitempty"`
+	Envelope   *grant.Envelope `json:"envelope,omitempty"`
+	Expires    *time.Time      `json:"expires,omitempty"`
+	Result     *Result         `json:"result,omitempty"`
+	Gateway    string          `json:"gateway,omitempty"`
+	Epoch      string          `json:"epoch,omitempty"`
+	Seq        uint64          `json:"seq,omitempty"`
+	Head       string          `json:"head,omitempty"`
+	Tenant     string          `json:"organisation,omitempty"`
+	Key        *Key            `json:"key,omitempty"`
+	Revocation *revocation     `json:"revocation,omitempty"`
+	Policy     string          `json:"policy,omitempty"`
+	Refusal    *Refusal        `json:"refusal,omitempty"`
 }
 
 // Postgres is one database. It does all its work on the one connection that holds
@@ -70,6 +74,7 @@ type Organisation struct {
 	head    string         //
 	unsure  *journal.Entry // saved or not: the connection was lost during commit
 	fail    error
+	admin   admin
 }
 
 var _ Store = (*Organisation)(nil)
@@ -100,18 +105,23 @@ func (p *Postgres) Organisation(ctx context.Context, name string) (*Organisation
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var known bool
-	if err := tx.QueryRow(ctx, "select exists (select from organisations where id = $1)", name).Scan(&known); err != nil {
-		return nil, err
-	}
-	if !known {
-		return nil, fmt.Errorf("%q: %w", name, ErrNoOrganisation)
-	}
-	if err := o.verify(ctx, tx); err != nil {
+	if err := o.check(ctx, tx, nil); err != nil {
 		return nil, err
 	}
 	o.checked = p.opened
 	return o, nil
+}
+
+// check verifies every record of the organisation, if it is known, and gives each event to see.
+func (o *Organisation) check(ctx context.Context, tx pgx.Tx, see func(journal.Entry, event)) error {
+	var known bool
+	if err := tx.QueryRow(ctx, "select exists (select from organisations where id = $1)", o.id).Scan(&known); err != nil {
+		return err
+	}
+	if !known {
+		return fmt.Errorf("%q: %w", o.id, ErrNoOrganisation)
+	}
+	return o.verify(ctx, tx, see)
 }
 
 func parse(address string) (*pgx.ConnConfig, error) {
@@ -157,21 +167,27 @@ func (p *Postgres) connect(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	done, err := applied(ctx, c)
-	if err == nil {
-		var want []migration
-		if want, err = known(migrations); err == nil && !slices.Equal(done, want) {
-			err = fmt.Errorf("%w: run ucg-server migrate, or use the version of ucg-server that made it", ErrMigration)
-		}
-	}
-	if err == nil {
-		err = restricted(ctx, c)
-	}
-	if err != nil {
+	if err := usable(ctx, c); err != nil {
 		closeConn(c)
 		return nil, err
 	}
 	return c, nil
+}
+
+// usable checks that the program, the database and its user fit together.
+func usable(ctx context.Context, c *pgx.Conn) error {
+	done, err := applied(ctx, c)
+	if err != nil {
+		return err
+	}
+	want, err := known(migrations)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(done, want) {
+		return fmt.Errorf("%w: run ucg-server migrate, or use the version of ucg-server that made it", ErrMigration)
+	}
+	return restricted(ctx, c)
 }
 
 // lock connects and makes sure that nobody else changes the database.
@@ -299,6 +315,11 @@ func (o *Organisation) resume(ctx context.Context, tx pgx.Tx) error {
 	switch u := o.unsure; {
 	case seq == o.seq && head == o.head:
 	case u != nil && seq == u.Seq && head == u.Hash:
+		// It was saved, so remember it like any other event.
+		if ev, err := decode(*u); err != nil || !o.admin.note(ev, u.Time) {
+			o.fail = fmt.Errorf("%w: event %d", ErrCorrupt, u.Seq)
+			return o.fail
+		}
 		o.seq, o.head = seq, head
 	default:
 		o.fail = fmt.Errorf("%w: it does not end with the last event of this server", ErrCorrupt)
@@ -330,6 +351,12 @@ func insert(ctx context.Context, tx pgx.Tx, tenant string, e journal.Entry) erro
 // because that would close the connection. With an event, the event is saved in
 // the same transaction, before do runs.
 func (o *Organisation) tx(ctx context.Context, ev *event, do func(context.Context, pgx.Tx, uint64) error) error {
+	return o.change(ctx, func() (*event, error) { return ev, nil }, do)
+}
+
+// change is like tx, but decide chooses the event when everything before it is
+// known, also the result of an unsure commit.
+func (o *Organisation) change(ctx context.Context, decide func() (*event, error), do func(context.Context, pgx.Tx, uint64) error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.timeout)
 	defer cancel()
 	o.mu.Lock()
@@ -345,14 +372,23 @@ func (o *Organisation) tx(ctx context.Context, ev *event, do func(context.Contex
 		return err
 	}
 	var next journal.Entry
+	var ev *event
 	err = func() error {
 		if o.checked != o.opened {
 			if err := o.resume(ctx, tx); err != nil {
 				return err
 			}
 		}
+		var err error
+		if ev, err = decide(); err != nil {
+			return err
+		}
 		if ev == nil {
 			return do(ctx, tx, 0)
+		}
+		if !o.admin.possible(*ev) {
+			// The next start would call this event damage.
+			return fmt.Errorf("the event %s is not possible now", ev.Type)
 		}
 		data, err := json.Marshal(ev)
 		if err != nil {
@@ -388,6 +424,7 @@ func (o *Organisation) tx(ctx context.Context, ev *event, do func(context.Contex
 	}
 	if ev != nil {
 		o.seq, o.head = next.Seq, next.Hash
+		o.admin.note(*ev, next.Time)
 	}
 	return nil
 }
@@ -577,8 +614,9 @@ func same(a, b any) bool {
 // verify checks the hash chain, rebuilds the other tables from the events and
 // compares them. It finds damage and simple edits, not an attacker who rewrites
 // every table.
-func (o *Organisation) verify(ctx context.Context, tx pgx.Tx) error {
+func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.Entry, event)) error {
 	named := false
+	o.admin = newAdmin()
 	want, positions := map[string]*Release{}, map[string]Position{}
 	rows, err := tx.Query(ctx, entries+"order by seq")
 	if err != nil {
@@ -590,12 +628,15 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		var ev event
+		ev, err := decode(e)
 		// A chain that was copied from another organisation names that one.
-		if !e.Follows(o.seq, o.head) || json.Unmarshal(e.Data, &ev) != nil || !apply(ev, want, positions) || ev.Type == "organisation_added" && ev.Tenant != o.id {
+		if !e.Follows(o.seq, o.head) || err != nil || !apply(ev, want, positions) || !o.admin.note(ev, e.Time) || ev.Type == "organisation_added" && ev.Tenant != o.id {
 			return fmt.Errorf("%w: audit event %d", ErrCorrupt, o.seq+1)
 		}
 		o.seq, o.head = e.Seq, e.Hash
+		if see != nil {
+			see(e, ev)
+		}
 		named = named || ev.Type == "organisation_added"
 	}
 	if err := rows.Err(); err != nil {
@@ -670,7 +711,7 @@ func apply(ev event, releases map[string]*Release, positions map[string]Position
 		r.Status, r.Reason = strings.ToLower(ev.Result.State), ev.Result.Reason
 	case "gateway":
 		positions[ev.Gateway] = Position{ev.Epoch, ev.Seq, ev.Head}
-	case "ledger_rollback", "organisation_added":
+	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited":
 	default:
 		return false
 	}

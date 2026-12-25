@@ -11,7 +11,9 @@
 | FR-133, 135 any pipeline, registered key | Done and tested with `ucg` and with `curl` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-034, 035, 036 policy | Partly: small built-in rules; OPA and signed policies still to come |
-| FR-009, 109, 150 audit record | Partly: append-only table with a hash chain; no export yet |
+| FR-009 audit record | Done for everything that exists: keys, policy, requests, grants, results and refusals; people come with task 1.8 |
+| FR-109 timeline of a release | Done with `ucg-server audit timeline`; approvals and detections join when they exist |
+| FR-150 export of the audit record | Not started; `ucg-server audit verify` checks it |
 | FR-001, 002 several organisations | Done and tested, in the database and through the API |
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
 | FR-130 one organisation at first, more later | Done in the database; `ucg-server organisation add` |
@@ -31,6 +33,11 @@
   the end of the chain at each change and the original request before each grant.
 - The server program chooses the organisation. Row-level security stops mistakes in the code, not an
   attacker who controls the whole server.
+- The audit record names who made a pipeline key by the user of the computer. That is a claim, not a
+  proof, until people sign in (task 1.8).
+- A valid key can make the audit record grow without limit with well-formed requests.
+- Calls without a valid key or certificate, and calls of a gateway that is not in the policy, are only
+  in the server's log.
 - All organisations share one database connection. A very busy one can slow down the others; there
   are no limits for each organisation yet.
 - A new or changed organisation or policy needs a restart of the server.

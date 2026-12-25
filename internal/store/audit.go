@@ -1,0 +1,357 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"guardian/internal/journal"
+)
+
+// maxRefusals is how many refusals of one pipeline key or gateway are saved in
+// one hour, so that nobody hides the real events between them. It does not
+// limit well-formed release requests, which are all saved.
+const maxRefusals = 60
+
+// ErrKey means that a pipeline key is not the one that was recorded.
+var ErrKey = errors.New("the pipeline key differs from the audit record, or was revoked before")
+
+// Key is what the audit record keeps about a pipeline key.
+type Key struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Project   string    `json:"project"`
+	Hash      string    `json:"sha256"`
+	Expires   time.Time `json:"expires"`
+	Created   time.Time `json:"created,omitzero"`
+	By        string    `json:"created_by,omitempty"` // a claim: nobody signs in yet
+	Revoked   bool      `json:"-"`
+	RevokedAt time.Time `json:"-"`
+	RevokedBy string    `json:"-"`
+}
+
+type revocation struct {
+	KeyID string    `json:"key_id"`
+	At    time.Time `json:"at,omitzero"`
+	By    string    `json:"by,omitempty"`
+}
+
+// Refusal is something that a pipeline key or a gateway tried and that was
+// refused, or a grant that a gateway refused.
+type Refusal struct {
+	KeyID   string `json:"key_id,omitempty"`
+	Gateway string `json:"gateway,omitempty"`
+	Release string `json:"release,omitempty"`
+	GrantID string `json:"grant_id,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+func (r Refusal) actor() string {
+	if r.KeyID != "" {
+		return "key " + r.KeyID
+	}
+	return "gateway " + r.Gateway
+}
+
+type window struct {
+	hour int64
+	n    int
+}
+
+// admin is what the server must remember from the audit events, so that it
+// records each thing once.
+type admin struct {
+	keys    map[string]Key
+	policy  string
+	seen    map[Refusal]bool // grants that a gateway refused
+	windows map[string]window
+}
+
+func newAdmin() admin {
+	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}}
+}
+
+func (a *admin) window(r Refusal, at time.Time) window {
+	w := a.windows[r.actor()]
+	if hour := at.Unix() / 3600; w.hour != hour {
+		w = window{hour: hour}
+	}
+	return w
+}
+
+// possible reports whether an event can come after the ones before it.
+func (a *admin) possible(ev event) bool {
+	switch ev.Type {
+	case "key_created":
+		return ev.Key != nil && ev.Key.ID != "" && a.keys[ev.Key.ID].ID == ""
+	case "key_revoked":
+		return ev.Revocation != nil && a.keys[ev.Revocation.KeyID].ID != "" && !a.keys[ev.Revocation.KeyID].Revoked
+	case "policy":
+		return ev.Policy != ""
+	case "refused", "refusals_limited":
+		return ev.Refusal != nil
+	}
+	return true
+}
+
+// note remembers an event. It reports false when the event is impossible.
+func (a *admin) note(ev event, at time.Time) bool {
+	if !a.possible(ev) {
+		return false
+	}
+	switch ev.Type {
+	case "key_created":
+		k := *ev.Key
+		k.Revoked = false // that is an event of its own
+		a.keys[k.ID] = k
+	case "key_revoked":
+		k := a.keys[ev.Revocation.KeyID]
+		k.Revoked = true
+		a.keys[k.ID] = k
+	case "policy":
+		a.policy = ev.Policy
+	case "refused", "refusals_limited":
+		w := a.window(*ev.Refusal, at)
+		w.n++
+		a.windows[ev.Refusal.actor()] = w
+		if ev.Type == "refused" && ev.Refusal.Gateway != "" {
+			a.seen[*ev.Refusal] = true
+		}
+	}
+	return true
+}
+
+func nothing(context.Context, pgx.Tx, uint64) error { return nil }
+
+// RecordKey makes sure that the audit record has a pipeline key, and its
+// revocation. It returns ErrKey for a key that was edited or that came back.
+func (o *Organisation) RecordKey(ctx context.Context, k Key) error {
+	if k.ID == "" {
+		return ErrKey
+	}
+	err := o.change(ctx, func() (*event, error) {
+		old, there := o.admin.keys[k.ID]
+		if !there {
+			return &event{Type: "key_created", Key: &k}, nil
+		}
+		if !same(old, k) && !k.Revoked { // a revocation always counts
+			return nil, ErrKey
+		}
+		return nil, nil
+	}, nothing)
+	if err != nil {
+		return err
+	}
+	return o.change(ctx, func() (*event, error) {
+		if revoked := o.admin.keys[k.ID].Revoked; revoked && !k.Revoked {
+			return nil, ErrKey
+		} else if revoked == k.Revoked {
+			return nil, nil
+		}
+		return &event{Type: "key_revoked", Revocation: &revocation{k.ID, k.RevokedAt, k.RevokedBy}}, nil
+	}, nothing)
+}
+
+// HasKey reports whether the audit record has a key with this ID.
+func (o *Organisation) HasKey(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, there := o.admin.keys[id]
+	return there
+}
+
+// SetPolicy records the policy version that decides from now on, if it is another one.
+func (o *Organisation) SetPolicy(ctx context.Context, version string) error {
+	if version == "" {
+		return errors.New("the policy has no version")
+	}
+	return o.change(ctx, func() (*event, error) {
+		if o.admin.policy == version {
+			return nil, nil
+		}
+		return &event{Type: "policy", Policy: version}, nil
+	}, nothing)
+}
+
+// AddRefusal records a refusal. The same refused grant is recorded once, and
+// each key or gateway has a limit for one hour.
+func (o *Organisation) AddRefusal(ctx context.Context, r Refusal) error {
+	return o.change(ctx, func() (*event, error) {
+		w := o.admin.window(r, stamp())
+		switch {
+		case o.admin.seen[r] || w.n > maxRefusals:
+			return nil, nil
+		case w.n == maxRefusals:
+			return &event{Type: "refusals_limited", Refusal: &Refusal{KeyID: r.KeyID, Gateway: r.Gateway}}, nil
+		}
+		return &event{Type: "refused", Refusal: &r}, nil
+	}, nothing)
+}
+
+// ---- reading
+
+// AuditEvent is one line for a person. The texts can come from a pipeline or a
+// gateway: make them harmless before showing them.
+type AuditEvent struct {
+	Seq    uint64
+	Time   time.Time
+	Actor  string
+	Action string
+	Target string
+	Detail string
+}
+
+// Chain is the checked audit record of an organisation. Compare it with a copy
+// kept elsewhere to find a record that was rewritten completely.
+type Chain struct {
+	Events uint64
+	Head   string
+}
+
+// Audit checks all records of an organisation, and returns the events of one
+// release, or all events when release is empty. It returns nothing when a check
+// fails. It takes no lock, so the server can keep running.
+func Audit(ctx context.Context, address, organisation, release string) (Chain, []AuditEvent, error) {
+	cfg, err := parse(address)
+	if err != nil {
+		return Chain{}, nil, err
+	}
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return Chain{}, nil, fmt.Errorf("cannot connect to the database: %w", err)
+	}
+	defer closeConn(c)
+	if err := usable(ctx, c); err != nil {
+		return Chain{}, nil, err
+	}
+	// All tables must be from the same moment, because the server can be writing.
+	tx, err := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Chain{}, nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, setTenant, organisation); err != nil {
+		return Chain{}, nil, err
+	}
+	o := &Organisation{id: organisation}
+	var list []AuditEvent
+	gateways := map[string]string{}
+	if err := o.check(ctx, tx, func(e journal.Entry, ev event) {
+		if ev.Type == "requested" {
+			gateways[ev.Release.ID] = ev.Release.Gateway
+		}
+		if release == "" || ev.release() == release {
+			list = append(list, o.lines(e, ev, gateways)...)
+		}
+	}); err != nil {
+		return Chain{}, nil, err
+	}
+	if release != "" && len(list) == 0 {
+		return Chain{}, nil, ErrNotFound
+	}
+	return Chain{o.seq, o.head}, list, nil
+}
+
+// release returns the release that an event is about.
+func (ev event) release() string {
+	switch {
+	case ev.Release != nil:
+		return ev.Release.ID
+	case ev.Result != nil:
+		return ev.Result.RequestID
+	case ev.Refusal != nil:
+		return ev.Refusal.Release
+	}
+	return ev.ID
+}
+
+func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]string) []AuditEvent {
+	line := func(actor, action, target string, detail ...string) AuditEvent {
+		return AuditEvent{e.Seq, e.Time.UTC(), actor, action, target, strings.Join(detail, ", ")}
+	}
+	person := func(name string) string {
+		if name == "" {
+			return "unknown"
+		}
+		return name + " (not verified)"
+	}
+	pipeline := func(id string) string {
+		if k, there := o.admin.keys[id]; there {
+			return "pipeline key " + id + " (" + k.Name + ")"
+		}
+		return "pipeline key " + id
+	}
+	one := func(l AuditEvent) []AuditEvent { return []AuditEvent{l} }
+	switch ev.Type {
+	case "requested":
+		r, q := ev.Release, ev.Release.Request
+		detail := []string{"project " + q.Project, "environment " + q.Environment, "artifact " + q.Artifact}
+		if q.Commit != "" {
+			detail = append(detail, "commit "+q.Commit)
+		}
+		if q.RunID != "" {
+			detail = append(detail, "run "+q.RunID)
+		}
+		decision := "denied"
+		if r.Decision.Allow {
+			decision = "allowed"
+		}
+		reasons := append([]string{fmt.Sprintf("assurance level L%d", r.Level)}, r.Decision.Reasons...)
+		if r.Decision.WouldDeny {
+			reasons = append(reasons, "observe mode: enforce mode would deny it")
+		}
+		return []AuditEvent{line(pipeline(r.KeyID), "requested", "release "+r.ID, detail...), line("policy "+r.Decision.Version, decision, "release "+r.ID, reasons...)}
+	case "granted":
+		return one(line("server", "grant issued", "grant "+ev.GrantID, "for gateway "+gateways[ev.ID], "valid until "+ev.Expires.UTC().Format(time.RFC3339)))
+	case "result":
+		return one(line("gateway "+ev.Gateway, "deployment "+strings.ToLower(ev.Result.State), "release "+ev.Result.RequestID, ev.Result.Reason))
+	case "refused":
+		r := ev.Refusal
+		actor, target, detail := "gateway "+r.Gateway, "grant "+r.GrantID, r.Detail
+		if r.GrantID == "" {
+			target = "a grant without a valid signature"
+		}
+		if r.Code != "" && r.KeyID == "" {
+			if r.GrantID == "" {
+				target = "an unknown grant"
+			}
+			return one(line(actor, "report refused", target, r.Code+": "+r.Detail))
+		}
+		if r.KeyID != "" {
+			actor, detail = pipeline(r.KeyID), r.Code+": "+r.Detail
+			if target = "release " + r.Release; r.Release == "" {
+				target = "a new release"
+			}
+		}
+		return one(line(actor, "refused", target, detail))
+	case "refusals_limited":
+		actor := "gateway " + ev.Refusal.Gateway
+		if ev.Refusal.KeyID != "" {
+			actor = pipeline(ev.Refusal.KeyID)
+		}
+		return one(line(actor, "more refusals, not saved", "until the next hour", fmt.Sprintf("the limit is %d in one hour", maxRefusals)))
+	case "key_created":
+		k := ev.Key
+		return one(line(person(k.By), "key created", "pipeline key "+k.ID, "name "+k.Name, "project "+k.Project, "expires "+k.Expires.UTC().Format(time.RFC3339)))
+	case "key_revoked":
+		return one(line(person(ev.Revocation.By), "key revoked", "pipeline key "+ev.Revocation.KeyID))
+	case "policy":
+		return one(line("server", "policy in use", "policy "+ev.Policy))
+	case "gateway":
+		return one(line("gateway "+ev.Gateway, "ledger position", fmt.Sprintf("ledger %s, entry %d", ev.Epoch, ev.Seq)))
+	case "ledger_rollback":
+		return one(line("gateway "+ev.Gateway, "refused", fmt.Sprintf("ledger %s, entry %d", ev.Epoch, ev.Seq), "the ledger went back in time"))
+	case "organisation_added":
+		return one(line("database owner", "organisation added", "organisation "+ev.Tenant))
+	}
+	return nil
+}
+
+// decode reads the event of an entry.
+func decode(e journal.Entry) (ev event, err error) { return ev, json.Unmarshal(e.Data, &ev) }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -27,7 +28,11 @@ type PipelineKey struct {
 	Project      string    `json:"project"`
 	Hash         string    `json:"sha256"` // the key itself is never stored
 	Expires      time.Time `json:"expires"`
+	Created      time.Time `json:"created,omitzero"`
+	CreatedBy    string    `json:"created_by,omitempty"` // the user of the computer, a claim
 	Revoked      bool      `json:"revoked,omitempty"`
+	RevokedAt    time.Time `json:"revoked_at,omitzero"`
+	RevokedBy    string    `json:"revoked_by,omitempty"`
 }
 
 // KeyFile stores pipeline keys. It is read on every request, so revoking a key
@@ -83,6 +88,15 @@ func (k KeyFile) update(change func([]PipelineKey) ([]PipelineKey, error)) error
 	return os.Rename(tmp.Name(), k.Path)
 }
 
+// person is the user of the computer that runs the command.
+func person() string {
+	u, err := user.Current()
+	if err != nil {
+		return fmt.Sprint("user number ", os.Getuid())
+	}
+	return u.Username
+}
+
 // Create makes a key and returns it. It can never be shown again.
 func (k KeyFile) Create(organisation, project, name string, life time.Duration) (string, PipelineKey, error) {
 	if !ids.ValidName(organisation) || !ids.ValidName(project) || !ids.ValidName(name) {
@@ -98,7 +112,8 @@ func (k KeyFile) Create(organisation, project, name string, life time.Duration) 
 	id := ids.New("")[:12]
 	token := keyPrefix + id + "_" + hex.EncodeToString(secret)
 	sum := sha256.Sum256([]byte(token))
-	pk := PipelineKey{Organisation: organisation, ID: id, Name: name, Project: project, Hash: hex.EncodeToString(sum[:]), Expires: time.Now().Add(life).UTC().Truncate(time.Second)}
+	pk := PipelineKey{Organisation: organisation, ID: id, Name: name, Project: project, Hash: hex.EncodeToString(sum[:]), Expires: time.Now().Add(life).UTC().Truncate(time.Second),
+		Created: time.Now().UTC().Truncate(time.Second), CreatedBy: person()}
 	return token, pk, k.update(func(l []PipelineKey) ([]PipelineKey, error) { return append(l, pk), nil })
 }
 
@@ -107,7 +122,9 @@ func (k KeyFile) Revoke(id string) error {
 	return k.update(func(l []PipelineKey) ([]PipelineKey, error) {
 		for i := range l {
 			if l[i].ID == id {
-				l[i].Revoked = true
+				if !l[i].Revoked {
+					l[i].Revoked, l[i].RevokedAt, l[i].RevokedBy = true, time.Now().UTC().Truncate(time.Second), person()
+				}
 				return l, nil
 			}
 		}

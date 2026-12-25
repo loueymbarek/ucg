@@ -113,4 +113,10 @@ type Store interface {
 	SetPosition(ctx context.Context, gateway string, p Position) error
 	// AddRollback records that a gateway showed an old ledger.
 	AddRollback(ctx context.Context, gateway string, p Position) error
+
+	// RecordKey, SetPolicy and AddRefusal only write to the audit record.
+	RecordKey(ctx context.Context, k Key) error
+	HasKey(id string) bool
+	SetPolicy(ctx context.Context, version string) error
+	AddRefusal(ctx context.Context, r Refusal) error
 }

@@ -16,8 +16,10 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -83,6 +85,7 @@ type Server struct {
 	mux           *http.ServeMux
 	organisations map[string]*organisation
 	wait          time.Duration
+	recorded      sync.Map // key ID to the PipelineKey that the audit record has
 }
 
 // New returns a ready server.
@@ -108,6 +111,12 @@ func New(cfg Config) (*Server, error) {
 		keys[string(o.SigningKey)] = name
 		if o.Engine == nil {
 			o.Engine = o.Rules
+		}
+		// Nothing is decided by a policy that is not in the audit record.
+		if o.Store != nil {
+			if err := o.Store.SetPolicy(context.Background(), o.Rules.Version()); err != nil {
+				return nil, fmt.Errorf("server: cannot record the policy of organisation %s: %w", name, err)
+			}
 		}
 		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1)}
 	}
@@ -172,6 +181,24 @@ func (s *Server) view(r *Release) Release {
 
 // ---- pipeline API
 
+// admit makes sure that the audit record has the key. Call it after the body was
+// read: only then does the server notice that a waiting sender has left.
+func (s *Server) admit(w http.ResponseWriter, r *http.Request, o *organisation, k PipelineKey) bool {
+	err := s.recordKey(r.Context(), o, k)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrKey):
+		s.log(o, "PIPELINE KEY REFUSED: the key file was edited, or an old copy came back", err, "key", k.ID)
+		fail(w, 401, "UNAUTHENTICATED", "a valid pipeline key is required")
+	default:
+		// Even when it is unsure whether the key was recorded, the request was not made.
+		s.log(o, "cannot record a pipeline key", err)
+		fail(w, 503, "UNAVAILABLE", "UCG cannot record its decision now; nothing was authorized")
+	}
+	return false
+}
+
 // pipeline returns the verified key and its organisation.
 func (s *Server) pipeline(w http.ResponseWriter, r *http.Request) (PipelineKey, *organisation, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -183,7 +210,10 @@ func (s *Server) pipeline(w http.ResponseWriter, r *http.Request) (PipelineKey, 
 			return k, nil, false
 		}
 		if o := s.organisations[k.Organisation]; valid && o != nil {
-			return k, o, s.usable(w, o)
+			if !s.usable(w, o) {
+				return k, nil, false
+			}
+			return k, o, true
 		}
 	}
 	fail(w, 401, "UNAUTHENTICATED", "a valid pipeline key is required")
@@ -221,29 +251,36 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		fail(w, 413, "TOO_LARGE", "the request is too large")
+	body, tooLarge := io.ReadAll(r.Body)
+	if !s.admit(w, r, o, key) {
+		return
+	}
+	refuse := func(status int, code, msg, release, detail string) {
+		s.refused(r.Context(), o, store.Refusal{KeyID: key.ID, Release: release, Code: code, Detail: short(detail)})
+		fail(w, status, code, msg)
+	}
+	if tooLarge != nil {
+		refuse(413, "TOO_LARGE", "the request is too large", "", "the request is too large, or was cut off")
 		return
 	}
 	var q ReleaseRequest
 	dec := json.NewDecoder(strings.NewReader(string(body)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&q); err != nil {
-		fail(w, 400, "INVALID_REQUEST", "the request is not valid JSON for a release request: "+err.Error())
+		refuse(400, "INVALID_REQUEST", "the request is not valid JSON for a release request: "+err.Error(), "", err.Error())
 		return
 	}
 	if err := check(q); err != nil {
-		fail(w, 400, "INVALID_REQUEST", err.Error())
+		refuse(400, "INVALID_REQUEST", err.Error(), "", fmt.Sprintf("%s; project %s, environment %s, artifact %s", err, short(q.Project), short(q.Environment), short(q.Artifact)))
 		return
 	}
 	if q.Project != key.Project {
-		fail(w, 403, "WRONG_PROJECT", "this key belongs to another project")
+		refuse(403, "WRONG_PROJECT", "this key belongs to another project", "", fmt.Sprintf("project %s, environment %s, artifact %s", q.Project, q.Environment, q.Artifact))
 		return
 	}
 	idem := r.Header.Get("Idempotency-Key")
 	if len(idem) > 100 || !utf8.ValidString(idem) {
-		fail(w, 400, "INVALID_REQUEST", "Idempotency-Key is too long or not text")
+		refuse(400, "INVALID_REQUEST", "Idempotency-Key is too long or not text", "", "Idempotency-Key is too long or not text")
 		return
 	}
 	sum := sha256.Sum256(body)
@@ -261,7 +298,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			if old.BodyHash != hash {
-				fail(w, 409, "IDEMPOTENCY_CONFLICT", "this Idempotency-Key was used for a different request")
+				refuse(409, "IDEMPOTENCY_CONFLICT", "this Idempotency-Key was used for a different request", old.ID, fmt.Sprintf("environment %s, artifact %s", q.Environment, q.Artifact))
 				return
 			}
 			reply(w, 200, s.view(old))
@@ -287,11 +324,15 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 	key, o, ok := s.pipeline(w, r)
-	if !ok {
+	if !ok || !s.admit(w, r, o, key) {
 		return
 	}
 	rel, err := o.Store.Release(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) || err == nil && rel.Request.Project != key.Project {
+	other := err == nil && rel.Request.Project != key.Project
+	if other {
+		s.refused(r.Context(), o, store.Refusal{KeyID: key.ID, Release: rel.ID, Code: "OTHER_PROJECT_RELEASE", Detail: "asked to read a release of another project"})
+	}
+	if errors.Is(err, store.ErrNotFound) || other {
 		fail(w, 404, "NOT_FOUND", "no such release request")
 		return
 	}
@@ -433,21 +474,32 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST", "the result is not valid")
 		return
 	}
-	if res.State != "SUCCEEDED" && res.State != "FAILED" && res.State != "UNKNOWN" {
-		fail(w, 400, "INVALID_REQUEST", "state must be SUCCEEDED, FAILED or UNKNOWN")
+	if !slices.Contains([]string{"SUCCEEDED", "FAILED", "UNKNOWN", stateRefused}, res.State) {
+		fail(w, 400, "INVALID_REQUEST", "state must be SUCCEEDED, FAILED, UNKNOWN or REFUSED")
 		return
 	}
 	if !s.lock(o, w, r) {
 		return
 	}
 	defer o.unlock()
+	refusal := store.Refusal{Gateway: id, Release: res.RequestID, GrantID: res.GrantID, Detail: res.Reason}
+	if res.State == stateRefused && res.RequestID == "" && res.GrantID == "" {
+		s.recordRefusal(w, r, o, refusal) // the signature was wrong, so nothing in the grant is believed
+		return
+	}
 	rel, err := o.Store.Release(r.Context(), res.RequestID)
 	if errors.Is(err, store.ErrNotFound) || err == nil && (rel.Gateway != id || rel.Grant == nil || rel.Grant.ID != res.GrantID) {
+		// Release stays empty: this gateway must not write in the timeline of another one.
+		s.refused(r.Context(), o, store.Refusal{Gateway: id, Code: "UNKNOWN_GRANT", Detail: short(fmt.Sprintf("reported %s for release %s, grant %s: %s", res.State, short(res.RequestID), short(res.GrantID), res.Reason))})
 		fail(w, 404, "NOT_FOUND", "no such grant for this gateway")
 		return
 	}
 	if err != nil {
 		s.unavailable(w, o, err)
+		return
+	}
+	if res.State == stateRefused {
+		s.recordRefusal(w, r, o, refusal)
 		return
 	}
 	state := strings.ToLower(res.State)
@@ -456,6 +508,7 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 			reply(w, 200, map[string]string{"status": rel.Status}) // the same report again
 			return
 		}
+		s.refused(r.Context(), o, store.Refusal{Gateway: id, Release: rel.ID, GrantID: res.GrantID, Code: "RESULT_CONFLICT", Detail: short(fmt.Sprintf("reported %s, but %s is recorded: %s", res.State, rel.Status, res.Reason))})
 		fail(w, 409, "RESULT_CONFLICT", "a different result is already recorded")
 		return
 	}
@@ -470,11 +523,7 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 // ---- helpers
 
 func (s *Server) unavailable(w http.ResponseWriter, o *organisation, err error) {
-	msg := "cannot continue"
-	if errors.Is(err, store.ErrCorrupt) {
-		msg = Refused
-	}
-	s.cfg.Log.Error(msg, "organisation", o.name, "error", err)
+	s.log(o, "cannot continue", err)
 	if errors.Is(err, store.ErrUnsure) {
 		fail(w, 503, "OUTCOME_UNKNOWN", "UCG may have recorded this; send it again with the same Idempotency-Key to find out")
 		return
@@ -490,4 +539,92 @@ func reply(w http.ResponseWriter, code int, v any) {
 
 func fail(w http.ResponseWriter, code int, name, msg string) {
 	reply(w, code, map[string]any{"error": map[string]string{"code": name, "message": msg, "correlation_id": ids.New("")}})
+}
+
+// stateRefused is reported for a grant that the gateway refused and that does
+// not end its release: it was used before, or its signature is wrong.
+const stateRefused = "REFUSED"
+
+func (s *Server) recordRefusal(w http.ResponseWriter, r *http.Request, o *organisation, refusal store.Refusal) {
+	if err := o.Store.AddRefusal(r.Context(), refusal); err != nil {
+		s.unavailable(w, o, err)
+		return
+	}
+	s.cfg.Log.Warn("a gateway refused a grant", "organisation", o.name, "gateway", refusal.Gateway, "id", refusal.Release, "reason", refusal.Detail)
+	reply(w, 200, map[string]string{"status": "recorded"})
+}
+
+// refused records a request that is refused anyway. If that fails, the request
+// is still refused.
+func (s *Server) refused(ctx context.Context, o *organisation, r store.Refusal) {
+	s.cfg.Log.Warn("request refused", "organisation", o.name, "key", r.KeyID, "gateway", r.Gateway, "code", r.Code, "detail", r.Detail)
+	if err := o.Store.AddRefusal(ctx, r); err != nil {
+		s.log(o, "cannot record a refused request", err)
+	}
+}
+
+func (s *Server) log(o *organisation, msg string, err error, more ...any) {
+	if errors.Is(err, store.ErrCorrupt) {
+		msg = Refused
+	}
+	s.cfg.Log.Error(msg, append([]any{"organisation", o.name, "error", err}, more...)...)
+}
+
+// recordKey makes sure that the audit record has the key as it is in the file.
+func (s *Server) recordKey(ctx context.Context, o *organisation, k PipelineKey) error {
+	if old, ok := s.recorded.Load(k.ID); ok && old == k {
+		return nil
+	}
+	for _, other := range s.organisations {
+		if other != o && other.Store != nil && other.Store.HasKey(k.ID) {
+			if k.Revoked {
+				o = other // the revocation belongs where the key was recorded
+				break
+			}
+			return fmt.Errorf("%w: it belongs to organisation %s", store.ErrKey, other.name)
+		}
+	}
+	err := o.Store.RecordKey(ctx, store.Key{ID: k.ID, Name: k.Name, Project: k.Project, Hash: k.Hash, Expires: k.Expires, Created: k.Created, By: k.CreatedBy, Revoked: k.Revoked, RevokedAt: k.RevokedAt, RevokedBy: k.RevokedBy})
+	if err == nil {
+		s.recorded.Store(k.ID, k)
+	}
+	return err
+}
+
+// RecordKeys writes new and revoked pipeline keys to the audit record. A new
+// key is also recorded before its first use, and a revoked one stops at once.
+func (s *Server) RecordKeys(ctx context.Context) {
+	list, err := s.cfg.Keys.load()
+	if err != nil {
+		s.cfg.Log.Error("cannot read pipeline keys", "error", err)
+		return
+	}
+	for _, k := range list {
+		if o := s.organisations[k.Organisation]; o != nil && o.Store != nil {
+			if err := s.recordKey(ctx, o, k); err != nil {
+				s.log(o, "cannot record a pipeline key", err, "key", k.ID)
+			}
+		}
+	}
+}
+
+// WatchKeys repeats RecordKeys until ctx ends.
+func (s *Server) WatchKeys(ctx context.Context, every time.Duration) {
+	for {
+		s.RecordKeys(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+// short limits text of a caller in the audit record.
+func short(s string) string {
+	const most = 500
+	if r := []rune(s); len(r) > most {
+		return string(r[:most]) + "..."
+	}
+	return s
 }

@@ -5,6 +5,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -158,15 +159,39 @@ func (g *Gateway) Once(ctx context.Context, c *Client) error {
 			return ctx.Err()
 		}
 		o := g.Process(work, e)
-		// A replayed grant already has its outcome in the ledger. Any other refusal is
-		// reported, so that the pipeline does not wait for nothing.
-		if o.Refused != nil && !errors.Is(o.Refused, ledger.ErrUsed) && o.Grant.ID != "" {
+		// A replayed grant already has its outcome in the ledger, and a forged one has no
+		// release: they are only recorded. Any other refusal ends the release, so that the pipeline does not wait for nothing.
+		if o.Refused != nil && (errors.Is(o.Refused, ledger.ErrUsed) || o.Grant.ID == "") {
+			if err := g.ReportRefusal(work, c, e, o); err != nil {
+				return err
+			}
+		} else if o.Refused != nil {
 			if err := c.Report(work, o.Grant.RequestID, o.Grant.ID, ledger.Failed, "refused by the gateway: "+o.Refused.Error()); err != nil {
 				return err
 			}
 		}
 	}
 	return g.report(work, c)
+}
+
+// Refused is reported for a grant that must not change its release.
+const Refused ledger.State = "REFUSED"
+
+// ReportRefusal tells the server about a replayed grant, or one without a valid
+// signature, for the audit record.
+func (g *Gateway) ReportRefusal(ctx context.Context, c *Client, e grant.Envelope, o Outcome) error {
+	reason := o.Refused.Error()
+	if o.Grant.ID == "" {
+		reason += fmt.Sprintf(" (content sha256:%x)", sha256.Sum256(e.Payload))
+	}
+	err := c.Report(ctx, o.Grant.RequestID, o.Grant.ID, Refused, reason)
+	var api *apiError
+	if errors.As(err, &api) && api.status < 500 {
+		// For example a server that is older than this gateway. It must not stop deployments.
+		g.log.Error("the server did not record a refused grant", "grant", o.Grant.ID, "reason", reason, "error", err)
+		return nil
+	}
+	return err
 }
 
 func (g *Gateway) report(ctx context.Context, c *Client) error {

@@ -1,0 +1,262 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"guardian/internal/store/storetest"
+)
+
+func sampleKey(id string) Key {
+	return Key{ID: id, Name: "ci", Project: "payments", Hash: "h", Expires: now.Add(time.Hour), Created: now, By: "anna"}
+}
+
+func audit(t *testing.T, db storetest.Database, org, release string) []AuditEvent {
+	t.Helper()
+	_, list, err := Audit(ctx, db.Server, org, release)
+	must(t, err)
+	return list
+}
+
+func count(list []AuditEvent, action string) (n int) {
+	for _, e := range list {
+		if e.Action == action {
+			n++
+		}
+	}
+	return n
+}
+
+func TestKeysAreRecordedOnce(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	k := sampleKey("k1")
+	for range 2 {
+		must(t, p.RecordKey(ctx, k))
+	}
+	for name, change := range map[string]func(*Key){
+		"project": func(k *Key) { k.Project = "other" }, "hash": func(k *Key) { k.Hash = "x" }, "expiry": func(k *Key) { k.Expires = k.Expires.Add(time.Hour) }, "name": func(k *Key) { k.Name = "x" },
+	} {
+		other := k
+		change(&other)
+		if err := p.RecordKey(ctx, other); !errors.Is(err, ErrKey) {
+			t.Error("edited", name, err)
+		}
+	}
+	revoked := k
+	revoked.Revoked, revoked.RevokedBy = true, "bob"
+	for range 2 {
+		must(t, p.RecordKey(ctx, revoked))
+	}
+	if err := p.RecordKey(ctx, k); !errors.Is(err, ErrKey) {
+		t.Error("a revoked key came back:", err)
+	}
+	must(t, p.Close())
+	p = open(t, db)
+	if err := p.RecordKey(ctx, k); !errors.Is(err, ErrKey) {
+		t.Error("a revoked key came back after a restart:", err)
+	}
+	k2 := sampleKey("k2") // made and revoked before the server saw it
+	k2.Revoked = true
+	must(t, p.RecordKey(ctx, k2))
+	list := audit(t, db, "org-a", "")
+	if count(list, "key created") != 2 || count(list, "key revoked") != 2 {
+		t.Fatal(list)
+	}
+	for _, e := range list {
+		if e.Action == "key created" && (e.Actor != "anna (not verified)" || !strings.Contains(e.Target, "k") || time.Since(e.Time) > time.Minute) {
+			t.Error(e)
+		}
+	}
+}
+
+func TestPolicyIsRecordedWhenItChanges(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	must(t, p.SetPolicy(ctx, "v1"))
+	must(t, p.SetPolicy(ctx, "v1"))
+	must(t, p.Close())
+	p = open(t, db)
+	for _, v := range []string{"v1", "v2", "v1"} {
+		must(t, p.SetPolicy(ctx, v))
+	}
+	if n := count(audit(t, db, "org-a", ""), "policy in use"); n != 3 {
+		t.Fatal(n)
+	}
+	if err := p.SetPolicy(ctx, ""); err == nil {
+		t.Fatal("no version accepted")
+	}
+}
+
+// A lost answer must not lead to the same event twice: the next start would call that damage.
+func TestUnsureAuditEvents(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		db := database(t)
+		p := open(t, db)
+		for name, do := range map[string]func() error{
+			"key":     func() error { return p.RecordKey(ctx, sampleKey("k1")) },
+			"policy":  func() error { return p.SetPolicy(ctx, "v1") },
+			"refusal": func() error { return p.AddRefusal(ctx, Refusal{Gateway: "gw-a", GrantID: "g", Detail: "used"}) },
+		} {
+			p.commit = func(ctx context.Context, tx pgx.Tx) error {
+				if saved {
+					must(t, tx.Commit(ctx))
+				}
+				return errors.New("lost")
+			}
+			if err := do(); !errors.Is(err, ErrUnsure) {
+				t.Fatal(name, err)
+			}
+			p.commit = commit
+			must(t, do())
+			must(t, do())
+		}
+		must(t, p.Close())
+		open(t, db)
+		list := audit(t, db, "org-a", "")
+		if count(list, "key created") != 1 || count(list, "policy in use") != 1 || count(list, "refused") != 1 {
+			t.Error("saved:", saved, list)
+		}
+	}
+}
+
+func TestRefusalsHaveALimit(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	add := func(from, to int, r Refusal) {
+		for i := from; i < to; i++ {
+			r.Detail = fmt.Sprint(i)
+			must(t, p.AddRefusal(ctx, r))
+		}
+	}
+	add(0, maxRefusals-1, Refusal{KeyID: "k1", Code: "WRONG_PROJECT"})
+	must(t, p.Close())
+	p = open(t, db) // a restart does not start the count again
+	add(maxRefusals, maxRefusals+10, Refusal{KeyID: "k1", Code: "WRONG_PROJECT"})
+	add(0, 2, Refusal{KeyID: "k2", Code: "WRONG_PROJECT"})
+	add(0, 2, Refusal{Gateway: "k1"}) // a gateway with the name of a key
+	list := audit(t, db, "org-a", "")
+	if time.Now().Truncate(time.Hour) != list[0].Time.Local().Truncate(time.Hour) {
+		t.Skip("a new hour began")
+	}
+	if count(list, "refused") != maxRefusals+4 || count(list, "more refusals, not saved") != 1 {
+		t.Fatal(count(list, "refused"), count(list, "more refusals, not saved"))
+	}
+	// In the next hour they are saved again.
+	w := p.admin.windows["key k1"]
+	w.hour--
+	p.admin.windows["key k1"] = w
+	add(100, 101, Refusal{KeyID: "k1"})
+	if n := count(audit(t, db, "org-a", ""), "refused"); n != maxRefusals+5 {
+		t.Fatal(n)
+	}
+}
+
+func TestTimeline(t *testing.T) {
+	db, a, b := two(t)
+	must(t, a.RecordKey(ctx, sampleKey("k1")))
+	fill(t, a)
+	must(t, a.AddRefusal(ctx, Refusal{Gateway: "gw-a", Release: "r1", GrantID: "g1", Detail: "grant was already used"}))
+	must(t, b.AddRelease(ctx, sample("b1")))
+	// The server is still running and holds its lock.
+	var got []string
+	for _, e := range audit(t, db, "org-a", "r1") {
+		got = append(got, e.Actor+": "+e.Action+" "+e.Target)
+	}
+	want := []string{"pipeline key k1 (ci): requested release r1", "policy v: allowed release r1", "server: grant issued grant g1", "gateway gw-a: deployment failed release r1", "gateway gw-a: refused grant g1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s", strings.Join(got, "\n"))
+	}
+	for _, x := range [][2]string{{"org-a", "b1"}, {"org-b", "r1"}, {"org-a", "nothing"}} {
+		if _, list, err := Audit(ctx, db.Server, x[0], x[1]); !errors.Is(err, ErrNotFound) || len(list) != 0 {
+			t.Error(x, list, err)
+		}
+	}
+	if _, _, err := Audit(ctx, db.Server, "org-x", ""); !errors.Is(err, ErrNoOrganisation) {
+		t.Error(err)
+	}
+	if _, _, err := Audit(ctx, db.Admin, "org-a", ""); !errors.Is(err, ErrPowerful) {
+		t.Error(err)
+	}
+}
+
+// First part of AT-034.
+func TestAuditRefusesABrokenChain(t *testing.T) {
+	for name, sql := range map[string]string{
+		"changed":   `update ucg.audit_events set data = replace(data::text, 'anna', 'eve')::json where data::text like '%"type":"key_created"%'`,
+		"missing":   `delete from ucg.audit_events where data::text like '%"type":"policy"%'`,
+		"reordered": "update ucg.audit_events set seq = -seq where seq in (2, 3); update ucg.audit_events set seq = 5 + seq where seq < 0",
+		"release":   "update ucg.releases set status = 'succeeded' where id = 'r1'",
+	} {
+		db := database(t)
+		p := open(t, db)
+		must(t, p.RecordKey(ctx, sampleKey("k1")))
+		must(t, p.SetPolicy(ctx, "v1"))
+		fill(t, p)
+		must(t, storetest.Exec(db.Admin, "alter table ucg.audit_events disable trigger all; alter table ucg.audit_events drop constraint audit_events_seq_check; "+sql+"; alter table ucg.audit_events enable trigger all"))
+		if _, list, err := Audit(ctx, db.Server, "org-a", "r1"); !errors.Is(err, ErrCorrupt) || list != nil {
+			t.Error(name, list, err)
+		}
+	}
+}
+
+// Reading while the server writes must not look like damage.
+func TestAuditWhileTheServerWrites(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	done := make(chan error)
+	go func() {
+		for i := range 150 {
+			id := fmt.Sprint("r", i)
+			if err := errors.Join(p.AddRelease(ctx, sample(id)), p.AddGrant(ctx, sample(id), sampleGrant("g"+id))); err != nil {
+				done <- err
+				return
+			}
+		}
+		close(done)
+	}()
+	for {
+		select {
+		case err := <-done:
+			must(t, err)
+			return
+		default:
+			audit(t, db, "org-a", "")
+		}
+	}
+}
+
+// The database of task 1.3 needs one more migration, and keeps its records.
+func TestUpgradeToCompleteAudit(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	fill(t, p)
+	must(t, p.Close())
+	must(t, storetest.Exec(db.Admin, "delete from ucg.schema_migrations where version = 3"))
+	if _, err := start(db); !errors.Is(err, ErrMigration) {
+		t.Fatal(err)
+	}
+	must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"))
+	must(t, open(t, db).RecordKey(ctx, sampleKey("k1")))
+}
+
+// An event that the next start would call damage is never written.
+func TestImpossibleEventIsNotSaved(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	must(t, p.RecordKey(ctx, sampleKey("k1")))
+	k := sampleKey("k1")
+	for _, ev := range []event{{Type: "key_created", Key: &k}, {Type: "key_created", Key: &Key{}}, {Type: "key_created"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "k2"}}, {Type: "policy"}, {Type: "refused"}} {
+		if err := p.tx(ctx, &ev, nothing); err == nil {
+			t.Errorf("saved: %+v", ev)
+		}
+	}
+	must(t, p.Close())
+	open(t, db)
+}

@@ -22,6 +22,8 @@ ucg-server organisation init -config server.json -name client-b -gateway site-1 
 The new files belong to the user who ran the command, and only that user can read them. Give the
 organisation's folder to the server's user if it is another one.
 
+See its records with the commands in [audit.md](audit.md).
+
 ## Damaged records
 
 If the records of one organisation were damaged or edited, the server writes `ORGANISATION REFUSED` to

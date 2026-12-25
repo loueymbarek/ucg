@@ -23,7 +23,9 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"guardian/internal/ids"
 	"guardian/internal/pki"
@@ -44,6 +46,10 @@ ucg-server organisation init -config <file> -name <n> -gateway <id> -ca-key <fil
 ucg-server run -config <file>          run the server
 ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
+ucg-server audit timeline -config <file> [-organisation <o>] -id <release>
+                                       show who asked for a release and what happened
+ucg-server audit verify -config <file> [-organisation <o>]
+                                       check all records of an organisation
 `
 
 const defaultDatabase = "postgres:///ucg?host=/var/run/postgresql&user=ucg_server"
@@ -83,6 +89,8 @@ func run(args []string) error {
 		return serve(args[1:])
 	case len(args) >= 2 && args[0] == "key" && (args[1] == "create" || args[1] == "revoke"):
 		return key(args[1], args[2:])
+	case len(args) >= 2 && args[0] == "audit" && (args[1] == "timeline" || args[1] == "verify"):
+		return audit(args[1], args[2:])
 	}
 	fmt.Fprint(os.Stderr, usage)
 	return flag.ErrHelp
@@ -131,6 +139,61 @@ func keyFile(c config) server.KeyFile {
 	return server.KeyFile{Path: filepath.Join(c.StateDir, "organisation-keys.json")}
 }
 
+// choose fills in the only organisation, or checks the given one.
+func choose(c config, org *string) error {
+	if *org == "" && len(c.Organisations) == 1 {
+		*org = c.Organisations[0]
+	}
+	if !slices.Contains(c.Organisations, *org) {
+		return fmt.Errorf("-organisation must be one of: %s", strings.Join(c.Organisations, ", "))
+	}
+	return nil
+}
+
+func audit(action string, args []string) error {
+	fs := flag.NewFlagSet("audit "+action, flag.ContinueOnError)
+	path := fs.String("config", "server.json", "configuration file")
+	org := fs.String("organisation", "", "organisation; not needed when the server has only one")
+	id := fs.String("id", "", "release, rel_...")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	c, err := load(*path)
+	if err != nil {
+		return err
+	}
+	if err := choose(c, org); err != nil {
+		return err
+	}
+	if (action == "timeline") != (*id != "") {
+		return errors.New("-id is needed for a timeline, and only there")
+	}
+	chain, list, err := store.Audit(context.Background(), c.Database, *org, *id)
+	if err != nil {
+		return err
+	}
+	if action == "timeline" {
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "TIME\tWHO\tWHAT\tTARGET\tDETAIL")
+		for _, e := range list {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Time.Format(time.RFC3339), printable(e.Actor), e.Action, printable(e.Target), printable(e.Detail))
+		}
+		return w.Flush()
+	}
+	fmt.Printf("%s: %d events, no damage found. Last hash: %s\nCompare them with an earlier note kept outside this database.\n", *org, chain.Events, chain.Head)
+	return nil
+}
+
+// printable makes text of a pipeline harmless for a terminal.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return unicode.ReplacementChar
+	}, s)
+}
+
 func key(action string, args []string) error {
 	fs := flag.NewFlagSet("key "+action, flag.ContinueOnError)
 	path := fs.String("config", "server.json", "configuration file")
@@ -152,11 +215,8 @@ func key(action string, args []string) error {
 	if action == "revoke" {
 		return keyFile(c).Revoke(*id)
 	}
-	if *org == "" && len(c.Organisations) == 1 {
-		*org = c.Organisations[0]
-	}
-	if !slices.Contains(c.Organisations, *org) {
-		return fmt.Errorf("-organisation must be one of: %s", strings.Join(c.Organisations, ", "))
+	if err := choose(c, org); err != nil {
+		return err
 	}
 	token, k, err := keyFile(c).Create(*org, *project, *name, time.Duration(*days)*24*time.Hour)
 	if err != nil {
@@ -293,6 +353,8 @@ func serve(args []string) error {
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	s.RecordKeys(ctx)
+	go s.WatchKeys(ctx, 5*time.Second)
 	done := make(chan error, 1)
 	go func() { done <- h.ListenAndServeTLS("", "") }()
 	slog.Info("server started", "address", c.Listen)
