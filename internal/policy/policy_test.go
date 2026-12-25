@@ -1,6 +1,9 @@
 package policy
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestDecide(t *testing.T) {
 	r, err := Load([]byte(`{"environments":{"production":{"gateway":"g","projects":["pay"],"min_level":2,"mode":"enforce"},"trial":{"gateway":"g","projects":["pay"],"min_level":2,"mode":"observe"}}}`))
@@ -18,8 +21,8 @@ func TestDecide(t *testing.T) {
 		{Input{"other", "trial", 4}, false, false},
 		{Input{"pay", "nowhere", 4}, false, false},
 	} {
-		d := r.Decide(c.in)
-		if d.Allow != c.allow || d.WouldDeny != c.would || d.Version == "" || (!d.Allow && len(d.Reasons) == 0) {
+		d, err := r.Decide(context.Background(), c.in)
+		if err != nil || d.Allow != c.allow || d.WouldDeny != c.would || d.Version == "" || (!d.Allow && len(d.Reasons) == 0) {
 			t.Errorf("%+v: %+v", c.in, d)
 		}
 	}
@@ -32,7 +35,8 @@ func TestLoadRefusesMistakes(t *testing.T) {
 		`{"environments":{"p":{"gateway":"g","projects":[],"mode":"enforce"}}}`,
 		`{"environments":{"p":{"gateway":"g","projects":[],"min_level":1}}}`,
 		`{"environments":{"p":{"projects":[],"min_level":1,"mode":"enforce"}}}`,
-		`{"environments":{"p":{"gateway":"g","projects":[],"min_level":1,"mode":"enforce"}}} {}`} {
+		`{"environments":{"p":{"gateway":"g","projects":[],"min_level":1,"mode":"enforce"}}} {}`,
+		`{"environments":{"p":{"gateway":"g","projects":[],"min_level":4,"mode":"enforce"}},"environmentſ":{"p":{"gateway":"g","projects":[],"min_level":1,"mode":"enforce"}}}`} {
 		if _, err := Load([]byte(s)); err == nil {
 			t.Errorf("accepted %s", s)
 		}

@@ -1,17 +1,20 @@
 // Package policy decides whether a release request may proceed.
 //
-// Engine is the seam where OPA/Rego plugs in (ADR-0006). Rules is a small
-// built-in engine used until then.
+// The rules are written in Rego (release.rego) and evaluated by OPA inside the
+// server (ADR-0006, ADR-0023). policy.json gives them their data.
 package policy
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/open-policy-agent/opa/v1/rego"
 
 	"guardian/internal/ids"
 )
@@ -25,15 +28,17 @@ type Input struct {
 
 // Decision is the result, with reasons in plain language.
 type Decision struct {
-	Allow     bool     `json:"allow"`
-	Reasons   []string `json:"reasons,omitempty"`
-	WouldDeny bool     `json:"would_deny,omitempty"` // observe mode only
-	Version   string   `json:"policy_version"`
+	Allow       bool     `json:"allow"`
+	Reasons     []string `json:"reasons,omitempty"`
+	ReasonCodes []string `json:"reason_codes,omitempty"` // one for each reason; they do not change
+	Obligations []string `json:"obligations,omitempty"`  // what must also be done; none exist yet
+	WouldDeny   bool     `json:"would_deny,omitempty"`   // observe mode only
+	Version     string   `json:"policy_version"`
 }
 
-// Engine evaluates a request.
+// Engine evaluates a request. With an error, the decision is a denial.
 type Engine interface {
-	Decide(Input) Decision
+	Decide(context.Context, Input) (Decision, error)
 }
 
 // Environment is one deployment target and its rules.
@@ -44,15 +49,63 @@ type Environment struct {
 	Mode     string   `json:"mode"` // enforce or observe
 }
 
-// Rules is the built-in engine.
+// Rules is the policy of one organisation.
 type Rules struct {
 	Environments map[string]Environment `json:"environments"`
 	version      string
+	query        *rego.PreparedEvalQuery
+	limit        time.Duration
+}
+
+// repeated refuses an object that has the same name twice. Go would silently use
+// the last one, and a person who reads the file may believe the first. Letter
+// case is ignored, as Go does.
+func repeated(dec *json.Decoder) error {
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	open, _ := t.(json.Delim)
+	names := map[string]bool{}
+	for (open == '{' || open == '[') && dec.More() {
+		if open == '{' {
+			t, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := t.(string)
+			if names[fold(name)] {
+				return fmt.Errorf("%q is there twice", name)
+			}
+			names[fold(name)] = true
+		}
+		if err := repeated(dec); err != nil {
+			return err
+		}
+	}
+	if open == '{' || open == '[' {
+		_, err = dec.Token() // the end
+	}
+	return err
+}
+
+// fold gives names that Go treats as the same field the same text.
+func fold(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for n := unicode.SimpleFold(r); n != r; n = unicode.SimpleFold(n) {
+			least = min(least, n)
+		}
+		return least
+	}, s)
 }
 
 // Load parses and checks a policy document. Unknown fields are errors, so a
 // typing mistake can never silently weaken a rule.
 func Load(doc []byte) (*Rules, error) {
+	if err := repeated(json.NewDecoder(bytes.NewReader(doc))); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
 	var r Rules
 	dec := json.NewDecoder(bytes.NewReader(doc))
 	dec.DisallowUnknownFields()
@@ -82,32 +135,9 @@ func Load(doc []byte) (*Rules, error) {
 			}
 		}
 	}
-	sum := sha256.Sum256(doc)
-	r.version = "sha256:" + hex.EncodeToString(sum[:])
-	return &r, nil
+	r.version = version(releaseRego, doc)
+	return &r, r.prepare(releaseRego)
 }
 
-// Version names the exact document that was loaded.
+// Version names the exact rules and document that were loaded.
 func (r *Rules) Version() string { return r.version }
-
-// Decide applies the rules. Unknown environments and projects are refused in
-// every mode; observe mode only relaxes the assurance level.
-func (r *Rules) Decide(in Input) Decision {
-	d := Decision{Version: r.version}
-	env, ok := r.Environments[in.Environment]
-	if !ok {
-		d.Reasons = []string{"environment is not defined in the policy"}
-		return d
-	}
-	if !slices.Contains(env.Projects, in.Project) {
-		d.Reasons = []string{"project is not allowed in this environment"}
-		return d
-	}
-	if in.Level < env.MinLevel {
-		d.Reasons = []string{fmt.Sprintf("this environment needs assurance level L%d, the request has L%d", env.MinLevel, in.Level)}
-		d.Allow, d.WouldDeny = env.Mode == "observe", env.Mode == "observe"
-		return d
-	}
-	d.Allow = true
-	return d
-}

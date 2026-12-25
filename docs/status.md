@@ -10,7 +10,8 @@
 | FR-143, SEC-021, SEC-022 registered commands | Done and tested |
 | FR-133, 135 any pipeline, registered key | Done and tested with `ucg` and with `curl` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
-| FR-034, 035, 036 policy | Partly: small built-in rules; OPA and signed policies still to come |
+| FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and obligations; no obligation exists yet ([policy.md](policy.md)) |
+| FR-035, 036 signed policies | Not started; the policy is a file that only the server's administrator can change |
 | FR-009 audit record | Done for everything that exists: keys, policy, requests, grants, results and refusals; people come with task 1.8 |
 | FR-109 timeline of a release | Done with `ucg-server audit timeline`; approvals and detections join when they exist |
 | FR-150 export of the audit record | Not started; `ucg-server audit verify` checks it |
@@ -40,6 +41,9 @@
   in the server's log.
 - All organisations share one database connection. A very busy one can slow down the others; there
   are no limits for each organisation yet.
+- The Rego rules are built into the server. A client can change `policy.json`, not the rules.
+- A release that was already allowed is not decided again when the policy changes. It can still be
+  deployed for up to about 20 minutes.
 - A new or changed organisation or policy needs a restart of the server.
 - Gateway certificates are valid for one year, and there is no command yet that only renews one.
 - Pipeline keys are still in a file, not in the database.

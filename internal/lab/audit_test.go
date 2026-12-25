@@ -3,6 +3,7 @@
 package lab
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"guardian/internal/gateway"
 	"guardian/internal/grant"
+	"guardian/internal/policy"
 	"guardian/internal/server"
 	"guardian/internal/store"
 	"guardian/internal/store/storetest"
@@ -336,5 +338,26 @@ func TestRefusedReportsAreRecorded(t *testing.T) {
 	}
 	if r, err := l.Status(id); err != nil || r.Status != "succeeded" {
 		t.Error(r.Status, err)
+	}
+}
+
+// A broken policy engine denies, even if it says "allow" together with its error.
+type brokenEngine struct{}
+
+func (brokenEngine) Decide(context.Context, policy.Input) (policy.Decision, error) {
+	return policy.Decision{Allow: true, WouldDeny: true, Version: "v", Reasons: []string{"broken"}}, errors.New("broken")
+}
+
+func TestBrokenPolicyDeniesAndIsRecorded(t *testing.T) {
+	l, art := build(t)
+	l.Engine = brokenEngine{}
+	l.StopServer()
+	if err := l.StartServer(); err != nil {
+		t.Fatal(err)
+	}
+	r := release(t, l, "production", art, "denied")
+	deployments(t, l, 0)
+	if got := audit(t, l, "lab-org", r.ID); len(find(got, "denied")) != 1 || len(find(got, "allowed")) != 0 {
+		t.Error(got)
 	}
 }

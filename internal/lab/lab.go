@@ -80,7 +80,8 @@ type Lab struct {
 	Client     *gateway.Client
 	Secrets    *Secrets
 	Database   storetest.Database
-	Policy     string // of both organisations, read by StartServer
+	Policy     string        // of both organisations, read by StartServer
+	Engine     policy.Engine // instead of the policy, only for tests
 	db         *store.Postgres
 }
 
@@ -159,7 +160,7 @@ func (l *Lab) StartServer() (err error) {
 	}()
 	organisations := map[string]server.Organisation{}
 	for name, key := range map[string]ed25519.PrivateKey{"lab-org": l.SignKey, "client-b": l.SignKeyB} {
-		o := server.Organisation{Rules: rules, SigningKey: key}
+		o := server.Organisation{Rules: rules, Engine: l.Engine, SigningKey: key}
 		records, err := l.db.Organisation(context.Background(), name)
 		if err == nil {
 			o.Store = records

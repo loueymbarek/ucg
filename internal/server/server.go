@@ -306,7 +306,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rel := Release{ID: ids.New("rel_"), KeyID: key.ID, Level: 1, Request: q, Created: s.now(), Status: store.StatusDenied, IdempotencyKey: idem, BodyHash: hash}
-	rel.Decision = o.Engine.Decide(policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level})
+	var err error
+	if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level}); err != nil {
+		s.log(o, "POLICY ERROR: the request is denied", err, "id", rel.ID)
+		rel.Decision.Allow, rel.Decision.WouldDeny = false, false
+	}
 	if rel.Decision.Allow {
 		rel.Status, rel.Gateway = store.StatusPending, o.Rules.Environments[q.Environment].Gateway
 		if rel.Gateway == "" || rel.Decision.Version == "" {

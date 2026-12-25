@@ -15,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"crypto/ed25519"
+	"fmt"
 	"guardian/internal/gateway"
 	"guardian/internal/ledger"
 	"guardian/internal/policy"
 	"guardian/internal/server"
 	"guardian/internal/store"
 	"guardian/internal/store/storetest"
+	"reflect"
 )
 
 // as sends a request with the certificate of a gateway and, if given, a pipeline key.
@@ -350,4 +353,124 @@ func TestAttackKeyRaceAndStrangeText(t *testing.T) {
 	if created != 1 || revoked != 1 {
 		t.Error("created", created, "revoked", revoked)
 	}
+}
+
+// send calls a server without a network. The pipeline API needs no certificate.
+func send(t *testing.T, h http.Handler, method, path, key, idem, body string) (int, server.Release) {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Idempotency-Key", idem)
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	var r server.Release
+	if err := json.Unmarshal(res.Body.Bytes(), &r); err != nil {
+		t.Error(err)
+	}
+	return res.Code, r
+}
+
+// Two organisations with opposite policies, 20 requests at once: every decision
+// comes from the own policy, and answer, status and audit timeline agree.
+func TestAttackTwoPoliciesAtOnce(t *testing.T) {
+	l, art := build(t)
+	keyB, _, err := l.Keys.Create("client-b", "payments", "b", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.StopServer() // only one server can use the database
+	db, err := store.Open(ctx, l.Database.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Close()
+		if err := l.StartServer(); err != nil { // for Close
+			t.Error(err)
+		}
+	})
+	organisations := map[string]server.Organisation{}
+	for name, c := range map[string]struct {
+		level int
+		mode  string
+		key   ed25519.PrivateKey
+	}{"lab-org": {2, "enforce", l.SignKey}, "client-b": {1, "enforce", l.SignKeyB}} {
+		rules, err := policy.Load(fmt.Appendf(nil, `{"environments":{"production":{"gateway":"gw-a","projects":["payments"],"min_level":%d,"mode":"%s"},"trial":{"gateway":"gw-a","projects":["payments"],"min_level":2,"mode":"observe"}}}`, c.level, c.mode))
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, err := db.Organisation(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		organisations[name] = server.Organisation{Rules: rules, SigningKey: c.key, Store: records}
+	}
+	s, err := server.New(server.Config{Organisations: organisations, Keys: l.Keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ids := map[string]bool{}
+	for i := range 20 {
+		wg.Go(func() {
+			org, key := "lab-org", l.Key
+			if i%2 == 1 {
+				org, key = "client-b", keyB
+			}
+			env := []string{"production", "trial"}[i/2%2]
+			code, r := send(t, s, "POST", "/api/v1/release-requests", key, fmt.Sprint("job-", i),
+				`{"project":"payments","environment":"`+env+`","artifact":"`+art+`"}`)
+			status, action, reasons := store.StatusPending, "allowed", 0
+			if org == "lab-org" && env == "production" {
+				status, action, reasons = store.StatusDenied, "denied", 1
+			}
+			would := env == "trial"
+			if would {
+				reasons = 1 // recorded as allowed, with a note
+			}
+			d := r.Decision
+			if code != 201 || r.Status != status || d.WouldDeny != would || len(d.ReasonCodes) != reasons || d.Version != organisations[org].Rules.Version() {
+				t.Error(org, env, code, r.Status, d)
+			}
+			_, again := send(t, s, "GET", "/api/v1/release-requests/"+r.ID, key, "", "")
+			if again.Status != r.Status || !reflect.DeepEqual(again.Decision, d) {
+				t.Error("status differs:", again.Decision, d)
+			}
+			list := audit(t, l, org, r.ID)
+			if len(find(list, action)) != 1 || len(find(list, "requested")) != 1 || len(list) != 2 {
+				t.Error(org, env, "audit:", list)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			ids[r.ID] = true
+		})
+	}
+	wg.Wait()
+	if len(ids) != 20 {
+		t.Error(len(ids), "releases")
+	}
+}
+
+// After a restart with a stricter policy, an old Idempotency-Key still shows the
+// recorded decision, and a new request is decided by the new policy.
+func TestAttackStricterPolicyAfterRestart(t *testing.T) {
+	l, art := build(t)
+	body := `{"project":"payments","environment":"production","artifact":"` + art + `"}`
+	_, first := send(t, l.Server, "POST", "/api/v1/release-requests", l.Key, "old", body)
+	l.StopServer()
+	l.Policy = strings.Replace(Policy, `"min_level":1`, `"min_level":2`, 1)
+	if err := l.StartServer(); err != nil {
+		t.Fatal(err)
+	}
+	code, old := send(t, l.Server, "POST", "/api/v1/release-requests", l.Key, "old", body)
+	if code != 200 || old.ID != first.ID || !reflect.DeepEqual(old.Decision, first.Decision) {
+		t.Error(code, old.Decision, first.Decision)
+	}
+	_, fresh := send(t, l.Server, "POST", "/api/v1/release-requests", l.Key, "new", body)
+	if fresh.Status != store.StatusDenied || fresh.Decision.Version == first.Decision.Version {
+		t.Error(fresh.Status, fresh.Decision)
+	}
+	// Recorded behaviour, from before task 1.5: the pending release is not decided again.
+	g, err := l.Client.Grants(ctx, l.Gateway.Ledger())
+	t.Log("grants for the release that was pending before the restart:", len(g), err)
 }

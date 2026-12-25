@@ -1,0 +1,257 @@
+package policy
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// before is the engine that decided until task 1.5. OPA must agree with it.
+func before(r *Rules, in Input) Decision {
+	d := Decision{Version: r.version}
+	env, ok := r.Environments[in.Environment]
+	if !ok {
+		d.Reasons = []string{"environment is not defined in the policy"}
+		return d
+	}
+	if !slices.Contains(env.Projects, in.Project) {
+		d.Reasons = []string{"project is not allowed in this environment"}
+		return d
+	}
+	if in.Level < env.MinLevel {
+		d.Reasons = []string{fmt.Sprintf("this environment needs assurance level L%d, the request has L%d", env.MinLevel, in.Level)}
+		d.Allow, d.WouldDeny = env.Mode == "observe", env.Mode == "observe"
+		return d
+	}
+	d.Allow = true
+	return d
+}
+
+func everything(t *testing.T) *Rules {
+	t.Helper()
+	var envs []string
+	for level := 1; level <= 4; level++ {
+		for _, mode := range []string{"enforce", "observe"} {
+			for i, projects := range []string{`[]`, `["a"]`, `["a","b"]`} {
+				envs = append(envs, fmt.Sprintf(`"%s-%d-%d":{"gateway":"g","projects":%s,"min_level":%d,"mode":"%s"}`, mode, level, i, projects, level, mode))
+			}
+		}
+	}
+	r, err := Load([]byte(`{"environments":{` + strings.Join(envs, ",") + `}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestSameDecisionsAsBefore(t *testing.T) {
+	r := everything(t)
+	names := []string{"", "nowhere", "environments", "enforce-1", `x"]`}
+	for n := range r.Environments {
+		names = append(names, n)
+	}
+	n := 0
+	for _, env := range names {
+		for _, project := range []string{"", "a", "b", "c", "A", "a "} {
+			for level := -1; level <= 6; level++ {
+				in := Input{project, env, level}
+				got, err := r.Decide(context.Background(), in)
+				if err != nil {
+					t.Fatal(in, err)
+				}
+				if len(got.ReasonCodes) != len(got.Reasons) || got.Obligations != nil {
+					t.Fatalf("%+v: %+v", in, got)
+				}
+				got.ReasonCodes = nil
+				if want := before(r, in); !reflect.DeepEqual(got, want) {
+					t.Fatalf("%+v\n got %+v\nwant %+v", in, got, want)
+				}
+				n++
+			}
+		}
+	}
+	if n != 29*6*8 {
+		t.Fatal(n, "combinations")
+	}
+}
+
+func TestReasonCodes(t *testing.T) {
+	r := everything(t)
+	for want, in := range map[string]Input{
+		"ENVIRONMENT_UNKNOWN": {"a", "nowhere", 4}, "PROJECT_NOT_ALLOWED": {"c", "enforce-1-2", 4}, "LEVEL_TOO_LOW": {"a", "observe-2-1", 1}, "": {"a", "enforce-1-1", 1},
+	} {
+		if d, err := r.Decide(context.Background(), in); err != nil || strings.Join(d.ReasonCodes, ",") != want {
+			t.Error(want, d, err)
+		}
+	}
+}
+
+// with replaces the Rego text of a small policy.
+func with(rego string) (*Rules, error) {
+	r := &Rules{Environments: map[string]Environment{"production": {Gateway: "g", Projects: []string{"a"}, MinLevel: 1, Mode: "enforce"}}, version: "v"}
+	return r, r.prepare(rego)
+}
+
+const header = "package ucg.release\n"
+
+// Whatever OPA answers, only a complete and consistent answer can allow.
+func TestStrangeAnswersAreDenied(t *testing.T) {
+	good := `{"allow": true, "would_deny": false, "reasons": [], "obligations": []}`
+	for name, c := range map[string]struct {
+		rego string
+		ok   bool
+	}{
+		"control":               {"decision := " + good, true},
+		"undefined":             {"decision := " + good + " if input.level < 1", false},
+		"other name":            {"decisions := " + good, false},
+		"true":                  {"decision := true", false},
+		"null":                  {"decision := null", false},
+		"only allow":            {`decision := {"allow": true}`, false},
+		"no allow":              {`decision := {"would_deny": false, "reasons": [], "obligations": []}`, false},
+		"no would_deny":         {`decision := {"allow": true, "reasons": [], "obligations": []}`, false},
+		"no reasons":            {`decision := {"allow": true, "would_deny": false, "obligations": []}`, false},
+		"no obligations":        {`decision := {"allow": true, "would_deny": false, "reasons": []}`, false},
+		"allow is text":         {`decision := {"allow": "true", "would_deny": false, "reasons": [], "obligations": []}`, false},
+		"unknown field":         {`decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": [], "but": "no"}`, false},
+		"null reasons":          {`decision := {"allow": true, "would_deny": false, "reasons": null, "obligations": []}`, false},
+		"allowed with a reason": {`decision := {"allow": true, "would_deny": false, "reasons": [{"code": "X", "text": "x"}], "obligations": []}`, false},
+		"denied without reason": {`decision := {"allow": false, "would_deny": false, "reasons": [], "obligations": []}`, false},
+		"denied and would deny": {`decision := {"allow": false, "would_deny": true, "reasons": [{"code": "X", "text": "x"}], "obligations": []}`, false},
+		"would deny, no reason": {`decision := {"allow": true, "would_deny": true, "reasons": [], "obligations": []}`, false},
+		"reason without code":   {`decision := {"allow": true, "would_deny": true, "reasons": [{"code": "", "text": "x"}], "obligations": []}`, false},
+		"unknown obligation":    {`decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": ["CALL_SOMEONE"]}`, false},
+		"two different answers": {"decision := " + good + "\ndecision := " + strings.Replace(good, "[]", `[{"code": "X", "text": "x"}]`, 1), false},
+		"error in a function": {"decision := " + good + ` if not blocked
+blocked if sprintf(input.level, []) == "x"`, false},
+	} {
+		r, err := with(header + c.rego)
+		if err != nil {
+			t.Error(name, err)
+			continue
+		}
+		d, err := r.Decide(context.Background(), Input{"a", "production", 1})
+		if d.Allow != c.ok || (err == nil) != c.ok || d.Version != "v" {
+			t.Errorf("%s: %+v %v", name, d, err)
+		}
+		if !c.ok && (!slices.Equal(d.ReasonCodes, []string{"POLICY_ERROR"}) || len(d.Reasons) != 1 || d.WouldDeny) {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+	if d, err := (&Rules{}).Decide(context.Background(), Input{}); d.Allow || err == nil {
+		t.Error("a policy that was not loaded:", d)
+	}
+}
+
+func TestForbiddenFunctionsDoNotLoad(t *testing.T) {
+	for _, call := range []string{
+		`http.send({"method": "get", "url": "http://127.0.0.1"})`, `net.lookup_ip_addr("localhost")`, `time.now_ns()`, `rand.intn("x", 2)`, `uuid.rfc4122("x")`,
+		`opa.runtime()`, `trace("x")`, `rego.parse_module("a", "b")`, `io.jwt.decode("x")`, `crypto.sha256("x")`,
+	} {
+		if _, err := with(header + "decision := " + call); err == nil {
+			t.Error("loaded:", call)
+		}
+	}
+	for _, text := range []string{"", "package other\ndecision := 1 if", header + "decision := missing"} {
+		if _, err := with(text); err == nil {
+			t.Error("loaded:", text)
+		}
+	}
+	// The real policy does not need more than the list allows, and the list has nothing else.
+	for name := range allowed {
+		fewer := map[string]bool{}
+		for n := range allowed {
+			fewer[n] = n != name
+		}
+		if _, err := compile(releaseRego, map[string]any{}, fewer); err == nil {
+			t.Error("not needed:", name)
+		}
+	}
+}
+
+func TestSlowPolicyIsDenied(t *testing.T) {
+	r, err := with(header + `n := [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+slow if { some a in n; some b in n; some c in n; some d in n; some e in n; some f in n; some g in n; [a,b,c,d,e,f,g] == [2,1,1,1,1,1,2] }
+decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": []} if not slow`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.limit = 50 * time.Millisecond
+	start := time.Now()
+	d, err := r.Decide(context.Background(), Input{"a", "production", 1})
+	if d.Allow || err == nil || time.Since(start) > 5*time.Second {
+		t.Error(d, err, time.Since(start))
+	}
+}
+
+// A pipeline that disappears must not change what is decided.
+func TestDecisionWithoutTheSender(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Long enough to notice the cancelled context.
+	r, err := with(header + `n := [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+slow if { some a in n; some b in n; some c in n; some d in n; [a,b,c,d] == [2,1,1,2] }
+decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": []} if not slow`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.limit = 30 * time.Second
+	if d, err := r.Decide(ctx, Input{"a", "production", 1}); err != nil || !d.Allow {
+		t.Error(d, err)
+	}
+}
+
+func TestManyDecisionsAtOnce(t *testing.T) {
+	r := everything(t)
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			for level := range 6 {
+				in := Input{[]string{"a", "b", "c"}[i%3], fmt.Sprintf("observe-%d-%d", i%4+1, i%3), level}
+				if d, err := r.Decide(context.Background(), in); err != nil || d.Allow != before(r, in).Allow || d.WouldDeny != before(r, in).WouldDeny {
+					t.Error(in, d, err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestVersionCoversBothFiles(t *testing.T) {
+	doc := []byte(`{"environments":{"p":{"gateway":"g","projects":[],"min_level":1,"mode":"enforce"}}}`)
+	a, b, c, d := version("x", doc), version("y", doc), version("x", append(doc, '\n')), version("x"+string(doc[:1]), doc[1:])
+	if a == b || a == c || a == d || a != version("x", doc) {
+		t.Error(a, b, c, d)
+	}
+	if r, err := Load(doc); err != nil || r.Version() != version(releaseRego, doc) {
+		t.Error(err)
+	}
+}
+
+// OPA brings many libraries. Only the server may have them.
+func TestOnlyTheServerHasOPA(t *testing.T) {
+	for program, want := range map[string]bool{"ucg": false, "ucg-gateway": false, "ucg-server": true} {
+		out, err := exec.Command("go", "list", "-buildvcs=false", "-deps", "guardian/cmd/"+program).CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		if got := strings.Contains(string(out), "open-policy-agent"); got != want {
+			t.Error(program, "has OPA:", got)
+		}
+	}
+}
+
+func BenchmarkDecide(b *testing.B) {
+	r, err := Load([]byte(`{"environments":{"p":{"gateway":"g","projects":["a"],"min_level":1,"mode":"enforce"}}}`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		_, _ = r.Decide(context.Background(), Input{"a", "p", 1})
+	}
+}

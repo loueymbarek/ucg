@@ -25,7 +25,7 @@ fi
 echo "ok    system packages"
 
 # 2. Go, without administrator rights
-need=1.25
+need=1.26
 have=$(go env GOVERSION 2>/dev/null | sed 's/^go//; s/[^0-9.].*//' || true)
 if [ -z "$have" ] || [ "$(printf '%s\n%s\n' $need "$have" | sort -V | head -1)" != $need ]; then
   case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) echo "install Go $need or newer by hand" >&2; exit 1 ;; esac

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -324,7 +325,13 @@ func TestPolicyLevels(t *testing.T) {
 	if r, _, err := l.Ask("sensitive", art, nil); err != nil || r.Status != "denied" || len(r.Decision.Reasons) == 0 {
 		t.Fatal(r.Status, err)
 	}
-	if r := release(t, l, "trial", art, "succeeded"); !r.Decision.WouldDeny {
+	// FR-100: what the pipeline says about itself is not even accepted.
+	for _, claim := range []string{`"assurance_level":4`, `"level":4`, `"status":"success"`, `"decision":{"allow":true}`} {
+		if code, _ := post(t, l, l.Key, "", `{"project":"payments","environment":"sensitive","artifact":"`+art+`",`+claim+`}`); code != 400 {
+			t.Error(claim, code)
+		}
+	}
+	if r := release(t, l, "trial", art, "succeeded"); !r.Decision.WouldDeny || !slices.Equal(r.Decision.ReasonCodes, []string{"LEVEL_TOO_LOW"}) {
 		t.Fatal("observe mode did not record the problem")
 	}
 	if _, code, err := l.Ask("production", "registry.example.tn/app:latest", nil); err != nil || code != 400 {
