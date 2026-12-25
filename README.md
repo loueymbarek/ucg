@@ -9,9 +9,11 @@ production password.
 
 ## See it work
 
-You need Go 1.25 or newer on Linux. There is nothing else to download.
+You need Go 1.25 or newer and PostgreSQL on Linux. `./scripts/db.sh start` starts a private test
+database without administrator rights.
 
 ```sh
+./scripts/db.sh start && export UCG_TEST_DATABASE=$(./scripts/db.sh url)
 go run ./cmd/attack-lab    # one good release, five attacks blocked
 ./scripts/e2e.sh           # the three real programs together (needs jq and curl)
 go test -race ./...        # all tests
@@ -38,6 +40,8 @@ go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 ./bin/ucg-server init -dir data -organisation my-company -gateway site-1
 ```
 
+- The server needs an empty PostgreSQL database. Set its address in `data/server/server.json`.
+  See [docs/database.md](docs/database.md).
 - `data/offline` holds the CA key. Move it away from both machines.
 - `data/server/policy.json` lists environments and projects. New installations need
   level 2, which arrives with OIDC. For a test, set `min_level` to 1.
@@ -65,7 +69,7 @@ passwords from your CI variables and change them.
 | 10 | Denied |
 | 11 | Reserved: waiting for approval |
 | 12 | Not deployed: blocked or failed at the gateway |
-| 13 | Result unknown: check production |
+| 13 | Result unknown, or the answer to the request was lost: check before you ask again |
 | 20 | UCG is not available; nothing new was authorized |
 
 ## After restoring a gateway backup

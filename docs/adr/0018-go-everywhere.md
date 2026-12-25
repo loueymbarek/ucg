@@ -12,4 +12,4 @@ for a small project to maintain.
 **Kept from ADR-0002:** clear module boundaries, and the gateway as a separate program
 with its own identity. The web app stays in React and TypeScript.
 
-Step 1 uses only the Go standard library. New dependencies need a reason and a review.
+Step 1 started with only the Go standard library; ADR-0019 adds the PostgreSQL driver. New dependencies need a reason and a review.

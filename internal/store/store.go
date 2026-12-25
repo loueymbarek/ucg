@@ -1,0 +1,109 @@
+// Package store keeps releases, gateway positions and the audit record.
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"guardian/internal/grant"
+	"guardian/internal/policy"
+)
+
+// Release status values that are stored.
+const (
+	StatusDenied    = "denied"
+	StatusPending   = "pending"   // allowed, waiting for the gateway
+	StatusDeploying = "deploying" // the gateway has the grant
+	StatusSucceeded = "succeeded"
+	StatusFailed    = "failed"
+	StatusUnknown   = "unknown"
+)
+
+// ReleaseRequest is what a pipeline sends.
+type ReleaseRequest struct {
+	Project     string            `json:"project"`
+	Environment string            `json:"environment"`
+	Artifact    string            `json:"artifact"`
+	Commit      string            `json:"commit,omitempty"`
+	RunID       string            `json:"run_id,omitempty"`
+	Params      map[string]string `json:"params,omitempty"`
+}
+
+// Release is a request and everything decided about it. The fields without a
+// JSON name are never shown to a pipeline.
+type Release struct {
+	ID       string          `json:"id"`
+	KeyID    string          `json:"pipeline_key_id"`
+	Level    int             `json:"assurance_level"`
+	Request  ReleaseRequest  `json:"request"`
+	Decision policy.Decision `json:"decision"`
+	Gateway  string          `json:"gateway,omitempty"`
+	Created  time.Time       `json:"created"`
+	Status   string          `json:"status"`
+	Reason   string          `json:"reason,omitempty"`
+
+	IdempotencyKey string `json:"-"`
+	BodyHash       string `json:"-"`
+	Grant          *Grant `json:"-"` // nil until a gateway collected it
+}
+
+// Grant is the one grant that was signed for a release.
+type Grant struct {
+	ID       string
+	Epoch    string
+	Expires  time.Time
+	Envelope grant.Envelope
+}
+
+// Result is what a gateway reports.
+type Result struct {
+	RequestID string `json:"request_id"`
+	GrantID   string `json:"grant_id"`
+	State     string `json:"state"` // SUCCEEDED, FAILED or UNKNOWN
+	Reason    string `json:"reason,omitempty"`
+}
+
+// Position is the last ledger position a gateway showed.
+type Position struct {
+	Epoch string `json:"epoch"`
+	Seq   uint64 `json:"seq"`
+	Head  string `json:"head"`
+}
+
+var (
+	// ErrNotFound means that there is no such record.
+	ErrNotFound = errors.New("not found")
+	// ErrUnsure means that the database did not confirm a change. It may be saved.
+	ErrUnsure = errors.New("the database did not confirm the change")
+	// ErrLocked means that another server uses the database.
+	ErrLocked = errors.New("another ucg-server is using this database")
+	// ErrCorrupt means that stored records were damaged, edited or lost.
+	ErrCorrupt = errors.New("the database was damaged, edited or restored")
+	// ErrMigration means that this program and the database do not fit together.
+	ErrMigration = errors.New("the database structure does not fit this program")
+)
+
+// Store is what the server needs. Each change is saved with its audit event, or
+// not at all. After ErrUnsure it is one of the two, and reading again shows which.
+type Store interface {
+	// Release returns ErrNotFound when there is none.
+	Release(ctx context.Context, id string) (*Release, error)
+	// Repeated finds the release that a pipeline key already made with an idempotency key.
+	Repeated(ctx context.Context, keyID, idempotencyKey string) (*Release, error)
+	// Open lists, oldest first, the releases of a gateway that were created after
+	// the given time and wait for a grant, or whose grant has not expired at now.
+	Open(ctx context.Context, gateway string, created, now time.Time) ([]*Release, error)
+	// Position returns an empty position for a gateway that never called.
+	Position(ctx context.Context, gateway string) (Position, error)
+
+	AddRelease(ctx context.Context, r *Release) error
+	// AddGrant records the grant of a pending release, once.
+	AddGrant(ctx context.Context, r *Release, g Grant) error
+	// AddResult records the result of a release that is being deployed, once.
+	AddResult(ctx context.Context, gateway string, r Result) error
+	SetPosition(ctx context.Context, gateway string, p Position) error
+	// AddRollback records that a gateway showed an old ledger.
+	AddRollback(ctx context.Context, gateway string, p Position) error
+	Close() error
+}

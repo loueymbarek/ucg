@@ -11,8 +11,9 @@
 | FR-133, 135 any pipeline, registered key | Done and tested with `ucg` and with `curl` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-034, 035, 036 policy | Partly: small built-in rules; OPA and signed policies still to come |
-| FR-009, 109, 150 audit record | Partly: append-only file with a hash chain; no export yet |
-| FR-001, 002, 008, 010, 130 several organisations, PostgreSQL | Not started |
+| FR-009, 109, 150 audit record | Partly: append-only table with a hash chain; no export yet |
+| FR-130 PostgreSQL storage, one organisation | Partly: storage and migrations done; more organisations are task 1.2 |
+| FR-001, 002, 008, 010 several organisations | Not started |
 | FR-003, 004, 005 people, sign-in, roles | Not started |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 
@@ -24,9 +25,12 @@
   the registered name if an attacker can also write to the artifact folder.
 - The gateway checks that a grant names a policy version, but not which version.
 - The hash chain finds damage and simple edits. It does not stop an administrator who
-  rewrites the whole file.
+  rewrites everything. The server checks all records when it starts. While it runs, it checks
+  the end of the chain at each change and the original request before each grant.
+- Pipeline keys are still in a file, not in the database.
 - A restored ledger is noticed if it lacks an entry the server has seen. A copy that
   lacks only the deployment in progress is not noticed. Always start a new epoch.
-- The server keeps all releases in memory and has no request rate limit.
+- One server for each database, one database operation at a time, and no request rate limit.
+- The server reads the whole audit record when it starts, so starting gets slower with the years.
 - One gateway serves each environment, and it deploys one release at a time.
 - Tested on Linux only. No outside security review.

@@ -28,14 +28,18 @@ import (
 	"guardian/internal/pki"
 	"guardian/internal/policy"
 	"guardian/internal/server"
+	"guardian/internal/store"
 )
 
 const usage = `ucg-server init -dir <dir> [-host names] [-gateway id] [-organisation name]
+                [-database address]
                                        create keys, certificates and settings
 ucg-server run -config <file>          run the server
 ucg-server key create -config <file> -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
 `
+
+const defaultDatabase = "postgres:///ucg?host=/var/run/postgresql"
 
 type config struct {
 	Organisation string `json:"organisation"`
@@ -46,6 +50,7 @@ type config struct {
 	SigningKey   string `json:"signing_key"`
 	Policy       string `json:"policy"`
 	StateDir     string `json:"state_dir"`
+	Database     string `json:"database"` // address of a PostgreSQL database
 }
 
 func main() {
@@ -84,6 +89,9 @@ func load(path string) (config, error) {
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return c, fmt.Errorf("%s: data after the configuration", path)
+	}
+	if c.Database == "" {
+		return c, fmt.Errorf("%s: \"database\" is missing. It is the address of a PostgreSQL database, for example %s", path, defaultDatabase)
 	}
 	base := filepath.Dir(path)
 	for _, p := range []*string{&c.Cert, &c.Key, &c.ClientCA, &c.SigningKey, &c.Policy, &c.StateDir} {
@@ -166,8 +174,17 @@ func serve(args []string) error {
 	if err := os.MkdirAll(c.StateDir, 0o700); err != nil {
 		return err
 	}
-	s, err := server.New(server.Config{Organisation: c.Organisation, Rules: rules, Keys: keyFile(c), SigningKey: sign, JournalPath: filepath.Join(c.StateDir, "audit.jsonl"), Log: slog.Default()})
+	old := filepath.Join(c.StateDir, "audit.jsonl")
+	if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s has releases of an earlier version, and they are not imported. Keep the file as evidence: move it to another folder, then start again", old)
+	}
+	db, err := store.Open(context.Background(), c.Database)
 	if err != nil {
+		return err
+	}
+	s, err := server.New(server.Config{Organisation: c.Organisation, Rules: rules, Keys: keyFile(c), SigningKey: sign, Store: db, Log: slog.Default()})
+	if err != nil {
+		db.Close()
 		return err
 	}
 	defer s.Close()
@@ -195,6 +212,7 @@ func initialise(args []string) error {
 	gw := fs.String("gateway", "gateway-1", "gateway identity")
 	org := fs.String("organisation", "my-organisation", "organisation")
 	listen := fs.String("listen", "127.0.0.1:8443", "address to listen on")
+	database := fs.String("database", defaultDatabase, "address of an empty PostgreSQL database")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -244,7 +262,7 @@ func initialise(args []string) error {
 	}{
 		{"offline/ca.key", caKey},
 		{"server/ca.crt", ca.PEM}, {"server/server.crt", sCert}, {"server/server.key", sKey}, {"server/grant-signing.key", signPEM},
-		{"server/server.json", js(config{*org, *listen, "server.crt", "server.key", "ca.crt", "grant-signing.key", "policy.json", "state"})},
+		{"server/server.json", js(config{*org, *listen, "server.crt", "server.key", "ca.crt", "grant-signing.key", "policy.json", "state", *database})},
 		{"server/policy.json", js(policy.Rules{Environments: map[string]policy.Environment{"production": {Gateway: *gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})},
 		{"gateway/ca.crt", ca.PEM}, {"gateway/gateway.crt", gCert}, {"gateway/gateway.key", gKey}, {"gateway/grant-signing.pub", pubPEM},
 		{"gateway/gateway.json", js(map[string]any{"id": *gw, "organisation": *org, "server": "https://" + names[0] + ":" + port, "ca": "ca.crt", "cert": "gateway.crt", "key": "gateway.key",

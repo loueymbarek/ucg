@@ -4,15 +4,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d); pids=()
-cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$work"; }
+cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; "${sql[@]}" "drop database if exists $db with (force)" || true; rm -rf "$work"; }
+[ -n "${UCG_TEST_DATABASE:-}" ] || { ./scripts/db.sh start; UCG_TEST_DATABASE=$(./scripts/db.sh url); }
+sql=(psql "$UCG_TEST_DATABASE" -Atqc); db=ucg_e2e_$$
 trap cleanup EXIT
 fail() { echo "FAILED: $*" >&2; cat "$work"/*.log >&2 || true; exit 1; }
 port=${UCG_TEST_PORT:-18443}
 
+"${sql[@]}" "create database $db"
 go build -o "$work/bin/" ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 PATH="$work/bin:$PATH"
 i="$work/install"
-ucg-server init -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" >/dev/null
+ucg-server init -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${UCG_TEST_DATABASE/ucg_test/$db}" >/dev/null
 [ ! -e "$i/gateway/grant-signing.key" ] && [ ! -e "$i/server/gateway.key" ] || fail "server and gateway share a secret"
 
 mkdir -p "$i/gateway/artifacts" "$i/gateway/secrets" "$work/prod"
@@ -81,4 +84,8 @@ kill "${pids[0]}"; wait "${pids[0]}" 2>/dev/null || true
 code=0; ucg release request -project payments -environment production -artifact "$art" 2>/dev/null >&2 || code=$?
 [ $code = 20 ] || fail "server down gave $code"
 echo "ok: server down, nothing authorized, exit code 20"
+touch "$i/server/state/audit.jsonl"
+if timeout 10 ucg-server run -config "$i/server/server.json" 2>"$work/out"; then fail "started with an old audit file"; fi
+grep -q "not imported" "$work/out" || fail "old audit file: $(cat "$work/out")"
+echo "ok: records of an earlier version are not silently ignored"
 echo "ALL END-TO-END CHECKS PASSED"

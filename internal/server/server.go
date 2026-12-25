@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,94 +18,34 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+	"unicode/utf8"
 
 	"guardian/internal/artifact"
 	"guardian/internal/grant"
 	"guardian/internal/ids"
-	"guardian/internal/journal"
 	"guardian/internal/pki"
 	"guardian/internal/policy"
+	"guardian/internal/store"
 )
 
-// Request status values.
-const (
-	StatusDenied    = "denied"
-	StatusPending   = "pending"   // allowed, waiting for the gateway
-	StatusDeploying = "deploying" // the gateway has the grant
-	StatusSucceeded = "succeeded"
-	StatusFailed    = "failed"
-	StatusUnknown   = "unknown"
-	StatusExpired   = "expired" // the gateway never collected it; nothing was deployed
+// StatusExpired is shown, never stored: the gateway did not collect the grant in
+// time and nothing was deployed. The other values are in package store.
+const StatusExpired = "expired"
+
+// What pipelines and gateways send and receive.
+type (
+	ReleaseRequest = store.ReleaseRequest
+	Release        = store.Release
+	Result         = store.Result
 )
 
 const (
 	pendingLife = 10 * time.Minute // how long an allowed request waits for its gateway
 	resultWait  = 2 * time.Hour    // after this, a missing result is shown as unknown
+	turnWait    = 5 * time.Second  // how long a request waits for the ones before it
 	maxBody     = 64 << 10
 )
-
-// ReleaseRequest is what a pipeline sends.
-type ReleaseRequest struct {
-	Project     string            `json:"project"`
-	Environment string            `json:"environment"`
-	Artifact    string            `json:"artifact"`
-	Commit      string            `json:"commit,omitempty"`
-	RunID       string            `json:"run_id,omitempty"`
-	Params      map[string]string `json:"params,omitempty"`
-}
-
-// Release is a request and everything decided about it.
-type Release struct {
-	ID       string          `json:"id"`
-	KeyID    string          `json:"pipeline_key_id"`
-	Level    int             `json:"assurance_level"`
-	Request  ReleaseRequest  `json:"request"`
-	Decision policy.Decision `json:"decision"`
-	Gateway  string          `json:"gateway,omitempty"`
-	Created  time.Time       `json:"created"`
-	Status   string          `json:"status"`
-	Reason   string          `json:"reason,omitempty"`
-
-	idem, bodyHash string
-	grantID        string
-	epoch          string
-	expires        time.Time
-	envelope       *grant.Envelope
-}
-
-// Result is what a gateway reports.
-type Result struct {
-	RequestID string `json:"request_id"`
-	GrantID   string `json:"grant_id"`
-	State     string `json:"state"` // SUCCEEDED, FAILED or UNKNOWN
-	Reason    string `json:"reason,omitempty"`
-}
-
-// gatewayView is the last ledger position a gateway showed.
-type gatewayView struct {
-	Epoch string `json:"epoch"`
-	Seq   uint64 `json:"seq"`
-	Head  string `json:"head"`
-}
-
-// event is one line of the audit record. The server's state is rebuilt from it.
-type event struct {
-	Type     string          `json:"type"` // requested, granted, result, gateway, ledger_rollback
-	Release  *Release        `json:"release,omitempty"`
-	Idem     string          `json:"idempotency_key,omitempty"`
-	BodyHash string          `json:"body_sha256,omitempty"`
-	ID       string          `json:"id,omitempty"`
-	GrantID  string          `json:"grant_id,omitempty"`
-	Envelope *grant.Envelope `json:"envelope,omitempty"`
-	Expires  *time.Time      `json:"expires,omitempty"`
-	Result   *Result         `json:"result,omitempty"`
-	Gateway  string          `json:"gateway,omitempty"`
-	Epoch    string          `json:"epoch,omitempty"`
-	Seq      uint64          `json:"seq,omitempty"`
-	Head     string          `json:"head,omitempty"`
-}
 
 // Config wires a server.
 type Config struct {
@@ -113,7 +54,7 @@ type Config struct {
 	Engine       policy.Engine // defaults to Rules
 	Keys         KeyFile
 	SigningKey   ed25519.PrivateKey
-	JournalPath  string
+	Store        store.Store // closed by the server
 	Log          *slog.Logger
 	Now          func() time.Time
 }
@@ -123,15 +64,13 @@ type Server struct {
 	cfg Config
 	mux *http.ServeMux
 
-	mu       sync.Mutex
-	j        *journal.Journal
-	releases map[string]*Release
-	order    []string
-	idem     map[string]string
-	gateways map[string]gatewayView
+	// A decision and the change that follows it belong together, so only one
+	// request at a time decides. The channel holds one value while one does.
+	turn chan struct{}
+	wait time.Duration
 }
 
-// New opens the audit record and returns a ready server.
+// New returns a ready server.
 func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -142,22 +81,10 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Engine == nil {
 		cfg.Engine = cfg.Rules
 	}
-	if cfg.Rules == nil || !ids.ValidName(cfg.Organisation) || len(cfg.SigningKey) != ed25519.PrivateKeySize {
-		return nil, errors.New("server: organisation, policy and signing key are required")
+	if cfg.Rules == nil || cfg.Store == nil || !ids.ValidName(cfg.Organisation) || len(cfg.SigningKey) != ed25519.PrivateKeySize {
+		return nil, errors.New("server: organisation, policy, store and signing key are required")
 	}
-	s := &Server{cfg: cfg, releases: map[string]*Release{}, idem: map[string]string{}, gateways: map[string]gatewayView{}}
-	j, err := journal.Open(cfg.JournalPath, func(e journal.Entry) error {
-		var ev event
-		if err := json.Unmarshal(e.Data, &ev); err != nil {
-			return err
-		}
-		return s.apply(ev)
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.j = j
-	s.mux = http.NewServeMux()
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), turn: make(chan struct{}, 1), wait: turnWait}
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]string{"status": "ok"}) })
 	s.mux.HandleFunc("POST /api/v1/release-requests", s.create)
 	s.mux.HandleFunc("GET /api/v1/release-requests/{id}", s.read)
@@ -167,8 +94,8 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Close releases the audit record.
-func (s *Server) Close() error { return s.j.Close() }
+// Close releases the store.
+func (s *Server) Close() error { return s.cfg.Store.Close() }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -177,55 +104,37 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) write(ev event) error {
-	if _, err := s.j.Append(ev); err != nil {
-		return err
+// lock waits for the turn of this request. A request whose sender has left is
+// dropped: the sender was not told that anything was authorized.
+func (s *Server) lock(w http.ResponseWriter, r *http.Request) bool {
+	limit := time.NewTimer(s.wait)
+	defer limit.Stop()
+	select {
+	case s.turn <- struct{}{}:
+		if r.Context().Err() == nil {
+			return true
+		}
+		s.unlock()
+	case <-r.Context().Done():
+	case <-limit.C:
 	}
-	return s.apply(ev)
+	s.unavailable(w, errors.New("a request waited too long or its sender left"))
+	return false
 }
 
-func (s *Server) apply(ev event) error {
-	switch ev.Type {
-	case "requested":
-		if ev.Release == nil || ev.Release.ID == "" {
-			return errors.New("incomplete request record")
-		}
-		r := *ev.Release
-		r.idem, r.bodyHash = ev.Idem, ev.BodyHash
-		s.releases[r.ID] = &r
-		s.order = append(s.order, r.ID)
-		if r.idem != "" {
-			s.idem[r.KeyID+"/"+r.idem] = r.ID
-		}
-	case "granted":
-		r := s.releases[ev.ID]
-		if r == nil || r.envelope != nil || ev.Envelope == nil || ev.Expires == nil {
-			return errors.New("invalid grant record")
-		}
-		r.Status, r.grantID, r.epoch, r.expires, r.envelope = StatusDeploying, ev.GrantID, ev.Epoch, *ev.Expires, ev.Envelope
-	case "result":
-		if ev.Result == nil || s.releases[ev.Result.RequestID] == nil {
-			return errors.New("result for an unknown request")
-		}
-		r := s.releases[ev.Result.RequestID]
-		r.Status, r.Reason = strings.ToLower(ev.Result.State), ev.Result.Reason
-	case "gateway":
-		s.gateways[ev.Gateway] = gatewayView{ev.Epoch, ev.Seq, ev.Head}
-	case "ledger_rollback":
-	default:
-		return fmt.Errorf("unknown record type %q", ev.Type)
-	}
-	return nil
-}
+func (s *Server) unlock() { <-s.turn }
+
+// now has the precision that the database keeps.
+func (s *Server) now() time.Time { return s.cfg.Now().UTC().Truncate(time.Microsecond) }
 
 // view returns a copy with the time-dependent status filled in.
 func (s *Server) view(r *Release) Release {
 	v, now := *r, s.cfg.Now()
 	switch {
-	case v.Status == StatusPending && !now.Before(v.Created.Add(pendingLife)):
+	case v.Status == store.StatusPending && !now.Before(v.Created.Add(pendingLife)):
 		v.Status, v.Reason = StatusExpired, "the deployment gateway did not collect the grant in time; nothing was deployed"
-	case v.Status == StatusDeploying && now.After(v.expires.Add(resultWait)):
-		v.Status, v.Reason = StatusUnknown, "the gateway never reported a result; check the target"
+	case v.Status == store.StatusDeploying && now.After(v.Grant.Expires.Add(resultWait)):
+		v.Status, v.Reason = store.StatusUnknown, "the gateway never reported a result; check the target"
 	}
 	return v
 }
@@ -301,19 +210,25 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	idem := r.Header.Get("Idempotency-Key")
-	if len(idem) > 100 {
-		fail(w, 400, "INVALID_REQUEST", "Idempotency-Key is too long")
+	if len(idem) > 100 || !utf8.ValidString(idem) {
+		fail(w, 400, "INVALID_REQUEST", "Idempotency-Key is too long or not text")
 		return
 	}
 	sum := sha256.Sum256(body)
 	hash := hex.EncodeToString(sum[:])
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if !s.lock(w, r) {
+		return
+	}
+	defer s.unlock()
 	if idem != "" {
-		if id, seen := s.idem[key.ID+"/"+idem]; seen {
-			old := s.releases[id]
-			if old.bodyHash != hash {
+		old, err := s.cfg.Store.Repeated(r.Context(), key.ID, idem)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.unavailable(w, err)
+			return
+		}
+		if err == nil {
+			if old.BodyHash != hash {
 				fail(w, 409, "IDEMPOTENCY_CONFLICT", "this Idempotency-Key was used for a different request")
 				return
 			}
@@ -321,16 +236,16 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rel := Release{ID: ids.New("rel_"), KeyID: key.ID, Level: 1, Request: q, Created: s.cfg.Now().UTC(), Status: StatusDenied}
+	rel := Release{ID: ids.New("rel_"), KeyID: key.ID, Level: 1, Request: q, Created: s.now(), Status: store.StatusDenied, IdempotencyKey: idem, BodyHash: hash}
 	rel.Decision = s.cfg.Engine.Decide(policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level})
 	if rel.Decision.Allow {
-		rel.Status, rel.Gateway = StatusPending, s.cfg.Rules.Environments[q.Environment].Gateway
+		rel.Status, rel.Gateway = store.StatusPending, s.cfg.Rules.Environments[q.Environment].Gateway
 		if rel.Gateway == "" || rel.Decision.Version == "" {
 			fail(w, 503, "UNAVAILABLE", "no gateway or policy version for this environment; nothing was authorized")
 			return
 		}
 	}
-	if err := s.write(event{Type: "requested", Release: &rel, Idem: idem, BodyHash: hash}); err != nil {
+	if err := s.cfg.Store.AddRelease(r.Context(), &rel); err != nil {
 		s.unavailable(w, err)
 		return
 	}
@@ -343,11 +258,13 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rel := s.releases[r.PathValue("id")]
-	if rel == nil || rel.Request.Project != key.Project {
+	rel, err := s.cfg.Store.Release(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) || err == nil && rel.Request.Project != key.Project {
 		fail(w, 404, "NOT_FOUND", "no such release request")
+		return
+	}
+	if err != nil {
+		s.unavailable(w, err)
 		return
 	}
 	reply(w, 200, s.view(rel))
@@ -377,9 +294,12 @@ func (s *Server) position(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	reply(w, 200, s.gateways[id])
+	p, err := s.cfg.Store.Position(r.Context(), id)
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	reply(w, 200, p)
 }
 
 // collect hands a gateway the grants addressed to it. Each request gets one
@@ -390,51 +310,60 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	epoch, head := r.Header.Get("UCG-Ledger-Epoch"), r.Header.Get("UCG-Ledger-Head")
-	seq, err := strconv.ParseUint(r.Header.Get("UCG-Ledger-Seq"), 10, 64)
-	if err != nil || epoch == "" || len(epoch) > 100 || len(head) != 64 {
+	seq, err := strconv.ParseUint(r.Header.Get("UCG-Ledger-Seq"), 10, 63) // the database has no unsigned numbers
+	if err != nil || epoch == "" || len(epoch) > 100 || len(head) != 64 || !utf8.ValidString(epoch+head) {
 		fail(w, 400, "INVALID_REQUEST", "ledger epoch, sequence and head are required")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	last := s.gateways[id]
+	if !s.lock(w, r) {
+		return
+	}
+	defer s.unlock()
+	last, err := s.cfg.Store.Position(r.Context(), id)
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	pos := store.Position{Epoch: epoch, Seq: seq, Head: head}
 	if last.Epoch == epoch && (seq < last.Seq || (seq == last.Seq && head != last.Head)) {
 		// An older copy of the ledger has forgotten which grants were used.
-		_ = s.write(event{Type: "ledger_rollback", Gateway: id, Epoch: epoch, Seq: seq})
-		s.cfg.Log.Error("gateway ledger went back in time", "gateway", id, "had", last.Seq, "has", seq)
+		err := s.cfg.Store.AddRollback(r.Context(), id, pos)
+		s.cfg.Log.Error("gateway ledger went back in time", "gateway", id, "had", last.Seq, "has", seq, "record_error", err)
 		fail(w, 409, "LEDGER_ROLLBACK", "the gateway ledger is older than before; start a new epoch")
 		return
 	}
-	if last != (gatewayView{epoch, seq, head}) {
-		if err := s.write(event{Type: "gateway", Gateway: id, Epoch: epoch, Seq: seq, Head: head}); err != nil {
+	if last != pos {
+		if err := s.cfg.Store.SetPosition(r.Context(), id, pos); err != nil {
 			s.unavailable(w, err)
 			return
 		}
 	}
-	now := s.cfg.Now().UTC()
+	now := s.now()
+	open, err := s.cfg.Store.Open(r.Context(), id, now.Add(-pendingLife), now)
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
 	out := []grant.Envelope{}
-	for _, rid := range s.order {
-		rel := s.releases[rid]
-		if rel.Gateway != id {
-			continue
-		}
-		if s.view(rel).Status == StatusPending {
-			if err := s.issue(rel, id, epoch, now); err != nil {
+	for _, rel := range open {
+		g := rel.Grant
+		if s.view(rel).Status == store.StatusPending {
+			if g, err = s.issue(r.Context(), rel, id, epoch, now); err != nil {
 				s.unavailable(w, err)
 				return
 			}
 		}
-		if rel.Status == StatusDeploying && rel.epoch == epoch && now.Before(rel.expires) {
-			out = append(out, *rel.envelope)
+		if g != nil && g.Epoch == epoch && now.Before(g.Expires) {
+			out = append(out, g.Envelope)
 		}
 	}
 	reply(w, 200, map[string]any{"grants": out})
 }
 
-func (s *Server) issue(rel *Release, gateway, epoch string, now time.Time) error {
+func (s *Server) issue(ctx context.Context, rel *Release, gateway, epoch string, now time.Time) (*store.Grant, error) {
 	ref, err := artifact.Parse(rel.Request.Artifact)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	g := grant.Grant{
 		SchemaVersion: grant.SchemaVersion, ID: ids.New("gr_"), Nonce: ids.New(""),
@@ -447,10 +376,14 @@ func (s *Server) issue(rel *Release, gateway, epoch string, now time.Time) error
 	}
 	env, err := grant.Sign(g, s.cfg.SigningKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The grant is on record before it leaves the server.
-	return s.write(event{Type: "granted", ID: rel.ID, GrantID: g.ID, Epoch: epoch, Expires: &g.ExpiresAt, Envelope: &env})
+	out := store.Grant{ID: g.ID, Epoch: epoch, Expires: g.ExpiresAt, Envelope: env}
+	if err := s.cfg.Store.AddGrant(ctx, rel, out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (s *Server) result(w http.ResponseWriter, r *http.Request) {
@@ -469,34 +402,45 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST", "state must be SUCCEEDED, FAILED or UNKNOWN")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rel := s.releases[res.RequestID]
-	if rel == nil || rel.Gateway != id || rel.grantID == "" || rel.grantID != res.GrantID {
+	if !s.lock(w, r) {
+		return
+	}
+	defer s.unlock()
+	rel, err := s.cfg.Store.Release(r.Context(), res.RequestID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (rel.Gateway != id || rel.Grant == nil || rel.Grant.ID != res.GrantID) {
 		fail(w, 404, "NOT_FOUND", "no such grant for this gateway")
 		return
 	}
-	if rel.Status != StatusDeploying {
-		if rel.Status == strings.ToLower(res.State) {
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	state := strings.ToLower(res.State)
+	if rel.Status != store.StatusDeploying {
+		if rel.Status == state {
 			reply(w, 200, map[string]string{"status": rel.Status}) // the same report again
 			return
 		}
 		fail(w, 409, "RESULT_CONFLICT", "a different result is already recorded")
 		return
 	}
-	if err := s.write(event{Type: "result", Result: &res, Gateway: id}); err != nil {
+	if err := s.cfg.Store.AddResult(r.Context(), id, res); err != nil {
 		s.unavailable(w, err)
 		return
 	}
 	s.cfg.Log.Info("deployment result", "id", rel.ID, "state", res.State, "reason", res.Reason)
-	reply(w, 200, map[string]string{"status": rel.Status})
+	reply(w, 200, map[string]string{"status": state})
 }
 
 // ---- helpers
 
 func (s *Server) unavailable(w http.ResponseWriter, err error) {
 	s.cfg.Log.Error("cannot continue", "error", err)
-	fail(w, 503, "UNAVAILABLE", "UCG cannot record this now; nothing was authorized")
+	if errors.Is(err, store.ErrUnsure) {
+		fail(w, 503, "OUTCOME_UNKNOWN", "UCG may have recorded this; send it again with the same Idempotency-Key to find out")
+		return
+	}
+	fail(w, 503, "UNAVAILABLE", "UCG cannot use its database now; nothing was authorized")
 }
 
 func reply(w http.ResponseWriter, code int, v any) {

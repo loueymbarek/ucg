@@ -1,0 +1,412 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"guardian/internal/grant"
+	"guardian/internal/policy"
+	"guardian/internal/store/storetest"
+)
+
+var ctx = context.Background()
+
+func database(t *testing.T) string {
+	t.Helper()
+	address, remove, err := storetest.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remove)
+	return address
+}
+
+func open(t *testing.T, address string) *Postgres {
+	t.Helper()
+	p, err := Open(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+var now = time.Now().UTC().Truncate(time.Microsecond)
+
+func sample(id string) *Release {
+	return &Release{ID: id, KeyID: "k1", Level: 1, Gateway: "gw-a", Created: now, Status: StatusPending, IdempotencyKey: "job-" + id, BodyHash: "h",
+		Request:  ReleaseRequest{Project: "payments", Environment: "production", Artifact: "a", Params: map[string]string{"z": "<é\x00>", "a": "2"}},
+		Decision: policy.Decision{Allow: true, Reasons: []string{"b", "a"}, Version: "v"}}
+}
+
+func sampleGrant(id string) Grant {
+	return Grant{ID: id, Epoch: "ep", Expires: now.Add(time.Minute), Envelope: grant.Envelope{PayloadType: "t", Payload: []byte("p"), KeyID: "k", Signature: []byte("s")}}
+}
+
+// fill makes three releases: finished, being deployed, and waiting.
+func fill(t *testing.T, p *Postgres) {
+	t.Helper()
+	for _, id := range []string{"r1", "r2", "r3"} {
+		must(t, p.AddRelease(ctx, sample(id)))
+	}
+	must(t, p.SetPosition(ctx, "gw-a", Position{"ep", 3, "head"}))
+	must(t, p.AddGrant(ctx, sample("r1"), sampleGrant("g1")))
+	must(t, p.AddGrant(ctx, sample("r2"), sampleGrant("g2")))
+	must(t, p.AddResult(ctx, "gw-a", Result{RequestID: "r1", GrantID: "g1", State: "FAILED", Reason: "why \x00 not"}))
+}
+
+func TestRecordsSurviveReopen(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	fill(t, p)
+	must(t, p.Close())
+	p = open(t, db)
+
+	want := sample("r2")
+	want.Status = StatusDeploying
+	g := sampleGrant("g2")
+	want.Grant = &g
+	if got, err := p.Release(ctx, "r2"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v\n got %+v\nwant %+v", err, got, want)
+	}
+	if r, err := p.Repeated(ctx, "k1", "job-r1"); err != nil || r.ID != "r1" || r.Status != StatusFailed || r.BodyHash != "h" {
+		t.Fatal(r, err)
+	}
+	if _, err := p.Repeated(ctx, "k2", "job-r1"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("another key sees the release:", err)
+	}
+	if pos, err := p.Position(ctx, "gw-a"); err != nil || pos != (Position{"ep", 3, "head"}) {
+		t.Fatal(pos, err)
+	}
+	if pos, err := p.Position(ctx, "gw-b"); err != nil || pos != (Position{}) {
+		t.Fatal(pos, err)
+	}
+	l, err := p.Open(ctx, "gw-a", now.Add(-time.Second), now)
+	if err != nil || len(l) != 2 || l[0].ID != "r2" || l[1].ID != "r3" {
+		t.Fatal(l, err)
+	}
+	if l, err = p.Open(ctx, "gw-a", now, now.Add(time.Hour)); err != nil || len(l) != 0 {
+		t.Fatal("old releases are still open:", l, err)
+	}
+}
+
+func TestEachStepHappensOnce(t *testing.T) {
+	p := open(t, database(t))
+	fill(t, p)
+	denied := sample("r4")
+	denied.Status = StatusDenied
+	must(t, p.AddRelease(ctx, denied))
+	again := sample("r5")
+	again.IdempotencyKey = "job-r1"
+	before := p.seq
+	for name, err := range map[string]error{
+		"second grant":              p.AddGrant(ctx, sample("r2"), sampleGrant("g3")),
+		"grant id used twice":       p.AddGrant(ctx, sample("r3"), sampleGrant("g1")),
+		"grant for denied":          p.AddGrant(ctx, denied, sampleGrant("g4")),
+		"grant for nothing":         p.AddGrant(ctx, sample("r9"), sampleGrant("g5")),
+		"second result":             p.AddResult(ctx, "gw-a", Result{RequestID: "r1", GrantID: "g1", State: "SUCCEEDED"}),
+		"result of other gateway":   p.AddResult(ctx, "gw-b", Result{RequestID: "r2", GrantID: "g2", State: "SUCCEEDED"}),
+		"result with other grant":   p.AddResult(ctx, "gw-a", Result{RequestID: "r2", GrantID: "g1", State: "SUCCEEDED"}),
+		"result before the grant":   p.AddResult(ctx, "gw-a", Result{RequestID: "r3", State: "SUCCEEDED"}),
+		"idempotency key repeated":  p.AddRelease(ctx, again),
+		"identifier used once more": p.AddRelease(ctx, sample("r1")),
+	} {
+		if err == nil {
+			t.Error("accepted:", name)
+		}
+	}
+	if p.seq != before {
+		t.Error("a refused change left an audit event")
+	}
+	must(t, p.AddRelease(ctx, sample("r6"))) // the store still works
+}
+
+func TestOneServerForEachDatabase(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	if _, err := Open(ctx, db); !errors.Is(err, ErrLocked) {
+		t.Fatal(err)
+	}
+	must(t, p.Close())
+	open(t, db)
+}
+
+func disconnect(t *testing.T, db string) {
+	t.Helper()
+	must(t, storetest.Exec(db, "select pg_terminate_backend(pid, 5000) from pg_stat_activity where application_name = 'ucg-server' and datname = current_database()"))
+}
+
+func TestReconnect(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	fill(t, p)
+	disconnect(t, db)
+	must(t, p.AddRelease(ctx, sample("r4")))
+	if _, err := Open(ctx, db); !errors.Is(err, ErrLocked) {
+		t.Fatal("the lock was lost:", err)
+	}
+
+	// Another server worked in between: this one must not continue.
+	disconnect(t, db)
+	other := open(t, db)
+	if err := p.AddRelease(ctx, sample("r5")); !errors.Is(err, ErrLocked) {
+		t.Fatal(err)
+	}
+	must(t, other.AddRelease(ctx, sample("r6")))
+	must(t, other.Close())
+	for range 2 {
+		if err := p.AddRelease(ctx, sample("r7")); !errors.Is(err, ErrCorrupt) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// When the connection is lost during commit, the change may or may not be saved.
+func TestUnsureCommit(t *testing.T) {
+	for name, saved := range map[string]bool{"saved": true, "not saved": false} {
+		t.Run(name, func(t *testing.T) {
+			p := open(t, database(t))
+			fill(t, p)
+			p.commit = func(ctx context.Context, tx pgx.Tx) error {
+				if saved {
+					must(t, tx.Commit(ctx))
+				}
+				return errors.New("connection lost")
+			}
+			if err := p.AddRelease(ctx, sample("r4")); !errors.Is(err, ErrUnsure) {
+				t.Fatal(err)
+			}
+			p.commit = commit
+			if _, err := p.Release(ctx, "r4"); saved != (err == nil) || !saved && !errors.Is(err, ErrNotFound) {
+				t.Fatal(err)
+			}
+			must(t, p.AddRelease(ctx, sample("r5")))
+		})
+	}
+}
+
+func TestAuditEventsAreFinal(t *testing.T) {
+	db := database(t)
+	fill(t, open(t, db))
+	for _, q := range []string{"update ucg.audit_events set hash = ''", "delete from ucg.audit_events", "truncate ucg.audit_events cascade"} {
+		if err := storetest.Exec(db, q); err == nil || !strings.Contains(err.Error(), "cannot be changed") {
+			t.Error(q, err)
+		}
+	}
+}
+
+func TestEditedDatabaseIsNoticed(t *testing.T) {
+	free := "alter table ucg.audit_events disable trigger all; "
+	for name, q := range map[string]string{
+		"event data":      free + `update ucg.audit_events set data = replace(data::text, 'payments', 'paymentz')::json where seq = 2`,
+		"event time":      free + `update ucg.audit_events set time = time + interval '1 microsecond' where seq = 2`,
+		"event removed":   free + `delete from ucg.audit_events where seq = 5`,
+		"last removed":    free + `delete from ucg.audit_events where seq = 7`,
+		"release status":  `update ucg.releases set status = 'succeeded' where id = 'r2'`,
+		"release request": `update ucg.releases set request = replace(request::text, 'production', 'trial')::json where id = 'r3'`,
+		"release removed": `delete from ucg.releases where id = 'r1'`,
+		"release added":   `insert into ucg.releases select 'r9', 4, pipeline_key_id, 'x', body_sha256, assurance_level, request, decision, gateway, created, status, reason from ucg.releases where id = 'r3'`,
+		"position":        `update ucg.gateways set seq = 1`,
+		"position lost":   `delete from ucg.gateways`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := database(t)
+			p := open(t, db)
+			fill(t, p)
+			must(t, p.Close())
+			must(t, storetest.Exec(db, q))
+			if p, err := Open(ctx, db); !errors.Is(err, ErrCorrupt) {
+				if err == nil {
+					p.Close()
+				}
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Someone with access to the database turns a refusal into a permission while
+// the server runs.
+func TestNoGrantForEditedRelease(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	r := sample("r1")
+	r.Status, r.Decision.Allow = StatusDenied, false
+	must(t, p.AddRelease(ctx, r))
+	must(t, p.AddRelease(ctx, sample("r2")))
+	must(t, storetest.Exec(db, `update ucg.releases set status = 'pending' where id = 'r1';
+		update ucg.releases set request = replace(request::text, 'production', 'trial')::json where id = 'r2'`))
+	l, err := p.Open(ctx, "gw-a", now.Add(-time.Second), now)
+	if err != nil || len(l) != 2 {
+		t.Fatal(l, err)
+	}
+	for _, r := range l {
+		if err := p.AddGrant(ctx, r, sampleGrant("g-"+r.ID)); !errors.Is(err, ErrCorrupt) {
+			t.Error(r.ID, err)
+		}
+	}
+}
+
+func TestMigrations(t *testing.T) {
+	for name, q := range map[string]string{
+		"edited": "update ucg.schema_migrations set sha256 = 'x'",
+		"newer":  "insert into ucg.schema_migrations values (2, '0002_future.sql', 'x')",
+		"gap":    "update ucg.schema_migrations set version = 2",
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := database(t)
+			must(t, open(t, db).Close())
+			must(t, open(t, db).Close()) // opening again changes nothing
+			must(t, storetest.Exec(db, q))
+			if _, err := Open(ctx, db); !errors.Is(err, ErrMigration) {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("a failed migration leaves nothing", func(t *testing.T) {
+		db := database(t)
+		p := open(t, db)
+		fill(t, p)
+		first, err := migrations.ReadFile("migrations/0001_releases.sql")
+		must(t, err)
+		files := fstest.MapFS{"migrations/0001_releases.sql": {Data: first}, "migrations/0002_bad.sql": {Data: []byte("create table half (); select 1/0")}}
+		if err := migrate(ctx, p.conn, files); err == nil {
+			t.Fatal("no error")
+		}
+		files["migrations/0002_bad.sql"].Data = []byte("create table half ()") // it would exist already
+		must(t, migrate(ctx, p.conn, files))
+		if r, err := p.Release(ctx, "r1"); err != nil || r.Status != StatusFailed {
+			t.Fatal("records lost by the upgrade:", err)
+		}
+	})
+}
+
+func TestAddress(t *testing.T) {
+	for address, ok := range map[string]bool{
+		"postgres:///ucg?host=/run/postgresql":                      true,
+		"postgres://ucg@localhost/ucg":                              true,
+		"postgres://ucg@127.0.0.1/ucg?sslmode=disable":              true,
+		"postgres://ucg@db.example.tn/ucg?sslmode=verify-full":      true,
+		"postgres://ucg@db.example.tn/ucg":                          false,
+		"postgres://ucg@db.example.tn/ucg?sslmode=disable":          false,
+		"postgres://ucg@db.example.tn/ucg?sslmode=require":          false,
+		"postgres://ucg@localhost,db.example.tn/ucg?sslmode=prefer": false,
+	} {
+		if _, err := parse(address); (err == nil) != ok {
+			t.Error(address, err)
+		}
+	}
+	for _, bad := range []string{"postgres://ucg:pa55word@localhost:port/ucg", "postgres://ucg:pa55word@db.example.tn/ucg", "postgres://ucg:pa55word@127.0.0.1:1/ucg", "host=localhost password=pa55word port=x"} {
+		if _, err := Open(ctx, bad); err == nil || strings.Contains(err.Error(), "pa55word") {
+			t.Error("password in the error, or no error:", err)
+		}
+	}
+}
+
+func TestUnusualText(t *testing.T) {
+	p := open(t, database(t))
+	fill(t, p)
+	for _, s := range []string{"\x00", "\xff", "r1\x00"} {
+		if _, err := p.Release(ctx, s); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	if r, err := p.Release(ctx, "r1"); err != nil || r.Reason != "why \uFFFD not" {
+		t.Fatal(r, err)
+	}
+}
+
+// A caller that goes away must not break the connection for everyone else.
+func TestCallerGoesAway(t *testing.T) {
+	p := open(t, database(t))
+	conn := p.conn
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	must(t, p.AddRelease(gone, sample("r1")))
+	if p.conn != conn {
+		t.Fatal("the connection was replaced")
+	}
+}
+
+func TestWritesAreDurable(t *testing.T) {
+	db := database(t)
+	name := db[strings.Index(db, "ucg_tmp_"):strings.Index(db, "?")]
+	must(t, storetest.Exec(db, "alter database "+name+" set synchronous_commit = off"))
+	p := open(t, db) // the server's own setting wins
+	must(t, p.Close())
+	delete(p.cfg.RuntimeParams, "synchronous_commit")
+	if c, err := p.connect(ctx); err == nil {
+		closeConn(c)
+		t.Fatal("accepted a database that can lose confirmed records")
+	}
+}
+
+func TestEventsChangedWhileRunning(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	fill(t, p)
+	must(t, storetest.Exec(db, "alter table ucg.audit_events disable trigger all; delete from ucg.audit_events where seq = 7"))
+	for range 2 {
+		if err := p.AddRelease(ctx, sample("r4")); !errors.Is(err, ErrCorrupt) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHalfGrantIsImpossible(t *testing.T) {
+	db := database(t)
+	fill(t, open(t, db))
+	for _, q := range []string{"update ucg.releases set status = 'pending' where id = 'r2'", "update ucg.releases set grant_id = null where id = 'r2'", "update ucg.releases set status = 'deploying' where id = 'r3'"} {
+		if err := storetest.Exec(db, q); err == nil {
+			t.Error("accepted:", q)
+		}
+	}
+}
+
+// PostgreSQL ends the connection while it works on the commit.
+func TestCutDuringCommit(t *testing.T) {
+	db := database(t)
+	p := open(t, db)
+	fill(t, p)
+	must(t, storetest.Exec(db, `create function ucg.cut() returns trigger language plpgsql as $$ begin perform pg_terminate_backend(pg_backend_pid()); return null; end $$;
+		create constraint trigger cut after insert on ucg.releases deferrable initially deferred for each row execute function ucg.cut()`))
+	if err := p.AddRelease(ctx, sample("r4")); !errors.Is(err, ErrUnsure) {
+		t.Fatal(err)
+	}
+	must(t, storetest.Exec(db, "drop trigger cut on ucg.releases"))
+	if _, err := p.Release(ctx, "r4"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	must(t, p.AddRelease(ctx, sample("r4")))
+}
+
+func TestWaitingTooLongKeepsTheConnection(t *testing.T) {
+	p := open(t, database(t))
+	conn := p.conn
+	p.timeout = 20 * time.Millisecond
+	p.mu.Lock()
+	done := make(chan error)
+	go func() { done <- p.AddRelease(ctx, sample("r1")) }()
+	time.Sleep(200 * time.Millisecond)
+	p.mu.Unlock()
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnsure) {
+		t.Fatal(err)
+	}
+	if p.conn != conn || conn.IsClosed() {
+		t.Fatal("a healthy connection was closed")
+	}
+}

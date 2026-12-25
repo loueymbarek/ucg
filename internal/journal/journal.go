@@ -40,6 +40,22 @@ func (e Entry) sum() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// Next builds the entry that follows the entry with this number and hash.
+func Next(seq uint64, head string, now time.Time, data []byte) Entry {
+	e := Entry{Seq: seq + 1, Time: now, Prev: head, Data: data}
+	e.Hash = e.sum()
+	return e
+}
+
+// Intact reports whether the entry still has the content that was hashed.
+func (e Entry) Intact() bool { return e.Hash == e.sum() }
+
+// Follows reports whether the entry is intact and comes directly after the entry
+// with this number and hash.
+func (e Entry) Follows(seq uint64, head string) bool {
+	return e.Seq == seq+1 && e.Prev == head && e.Intact()
+}
+
 // Journal is safe for concurrent use. Only one process can open a file at a time.
 type Journal struct {
 	mu   sync.Mutex
@@ -104,7 +120,7 @@ func (j *Journal) load(path string, replay func(Entry) error) error {
 		if err := json.Unmarshal(bytes.TrimSpace(line), &e); err != nil {
 			return fmt.Errorf("%w: entry %d of %s", ErrCorrupt, j.seq+1, path)
 		}
-		if e.Seq != j.seq+1 || e.Prev != j.head || e.Hash != e.sum() {
+		if !e.Follows(j.seq, j.head) {
 			return fmt.Errorf("%w: entry %d of %s", ErrCorrupt, j.seq+1, path)
 		}
 		if err := replay(e); err != nil {
@@ -125,8 +141,7 @@ func (j *Journal) Append(v any) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	e := Entry{Seq: j.seq + 1, Time: time.Now().UTC(), Prev: j.head, Data: data}
-	e.Hash = e.sum()
+	e := Next(j.seq, j.head, time.Now().UTC(), data)
 	line, err := json.Marshal(e)
 	if err != nil {
 		return Entry{}, err

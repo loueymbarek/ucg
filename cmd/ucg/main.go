@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"guardian/internal/artifact"
@@ -145,6 +147,10 @@ func request(args []string, out, errw io.Writer) int {
 		}
 		time.Sleep(time.Duration(try) * time.Second)
 	}
+	if err != nil && c.unsure {
+		fmt.Fprintln(errw, "ucg: the request was sent, but the answer is not known. It may still be deployed; check before you ask again:", err)
+		return exitUnknown
+	}
 	if err != nil {
 		return explain(err, errw)
 	}
@@ -192,6 +198,7 @@ func request(args []string, out, errw io.Writer) int {
 type client struct {
 	base, key, idem string
 	http            *http.Client
+	unsure          bool // a request was sent and the server may have recorded it
 }
 
 type apiError struct {
@@ -212,13 +219,19 @@ func (c *client) send(method, path string, body []byte) (release, error) {
 	if method == "POST" {
 		req.Header.Set("Idempotency-Key", c.idem)
 	}
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }}))
 	res, err := c.http.Do(req)
+	if method == "POST" && err != nil && sent.Load() {
+		c.unsure = true
+	}
 	if err != nil {
 		return rel, err
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
+		c.unsure = c.unsure || method == "POST"
 		return rel, err
 	}
 	if res.StatusCode/100 != 2 {
@@ -227,6 +240,10 @@ func (c *client) send(method, path string, body []byte) (release, error) {
 			e.Error = apiError{Code: "HTTP", Message: "the server answered " + res.Status}
 		}
 		e.Error.Status = res.StatusCode
+		// An answer that is not from UCG, such as a proxy's 504, says nothing about the request.
+		if method == "POST" && res.StatusCode >= 500 && (e.Error.Code == "HTTP" || e.Error.Code == "OUTCOME_UNKNOWN") {
+			c.unsure = true
+		}
 		return rel, &e.Error
 	}
 	return rel, json.Unmarshal(b, &rel)

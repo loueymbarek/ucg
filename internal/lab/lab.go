@@ -29,6 +29,8 @@ import (
 	"guardian/internal/pki"
 	"guardian/internal/policy"
 	"guardian/internal/server"
+	"guardian/internal/store"
+	"guardian/internal/store/storetest"
 )
 
 // Policy of the lab: production accepts L1 so that the first step can be shown
@@ -75,6 +77,8 @@ type Lab struct {
 	Gateway    *gateway.Gateway
 	Client     *gateway.Client
 	Secrets    *Secrets
+	Database   string // address of the server's own empty database
+	remove     func()
 }
 
 // New builds a lab in dir.
@@ -85,6 +89,14 @@ func New(dir string) (l *Lab, err error) {
 			return nil, err
 		}
 	}
+	if l.Database, l.remove, err = storetest.New(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			l.remove()
+		}
+	}()
 	script := filepath.Join(dir, "deploy.sh")
 	if err := os.WriteFile(script, []byte(deployScript), 0o700); err != nil {
 		return nil, err
@@ -118,14 +130,19 @@ func New(dir string) (l *Lab, err error) {
 	return l, err
 }
 
-// StartServer opens the audit record and listens. Calling it after StopServer
-// restarts the server from what is on disk.
+// StartServer opens the database and listens. Calling it after StopServer
+// restarts the server from what is in the database.
 func (l *Lab) StartServer() error {
 	rules, err := policy.Load([]byte(Policy))
 	if err != nil {
 		return err
 	}
-	if l.Server, err = server.New(server.Config{Organisation: "lab-org", Rules: rules, Keys: l.Keys, SigningKey: l.SignKey, JournalPath: filepath.Join(l.Dir, "server", "audit.jsonl")}); err != nil {
+	db, err := store.Open(context.Background(), l.Database)
+	if err != nil {
+		return err
+	}
+	if l.Server, err = server.New(server.Config{Organisation: "lab-org", Rules: rules, Keys: l.Keys, SigningKey: l.SignKey, Store: db}); err != nil {
+		db.Close()
 		return err
 	}
 	cert, key, err := l.CA.Server("localhost", "127.0.0.1")
@@ -145,11 +162,11 @@ func (l *Lab) StartServer() error {
 	return nil
 }
 
-// StopServer stops listening and closes the audit record.
+// StopServer stops listening and closes the database.
 func (l *Lab) StopServer() { l.Web.Close(); l.Server.Close() }
 
 // Close stops everything.
-func (l *Lab) Close() { l.Gateway.Close(); l.StopServer() }
+func (l *Lab) Close() { l.Gateway.Close(); l.StopServer(); l.remove() }
 
 // GatewayClient creates a client with a new certificate for a gateway identity.
 func (l *Lab) GatewayClient(id string) (*gateway.Client, error) {
