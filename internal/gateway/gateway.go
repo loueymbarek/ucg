@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,12 +27,12 @@ import (
 	"guardian/internal/pki"
 )
 
-// Secrets returns a production credential. A Vault client can replace DirSecrets.
+// Secrets returns a production credential.
 type Secrets interface {
 	Get(ctx context.Context, name string) ([]byte, error)
 }
 
-// DirSecrets reads credentials from files. It is meant for demonstrations.
+// DirSecrets reads credentials from files. It is meant for tests: use VaultSecrets.
 type DirSecrets struct{ Dir string }
 
 func (d DirSecrets) Get(_ context.Context, name string) ([]byte, error) {
@@ -61,9 +62,6 @@ func New(cfg Config, keys []ed25519.PublicKey, secrets Secrets, log *slog.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	if secrets == nil {
-		secrets = DirSecrets{cfg.SecretDir}
-	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -79,6 +77,21 @@ func New(cfg Config, keys []ed25519.PublicKey, secrets Secrets, log *slog.Logger
 	if err := os.RemoveAll(g.staging()); err != nil {
 		l.Close()
 		return nil, err
+	}
+	switch {
+	case secrets != nil:
+	case cfg.Vault != nil:
+		v, err := NewVault(cfg)
+		if err != nil {
+			l.Close()
+			return nil, err
+		}
+		g.secrets = v
+	default:
+		if slices.ContainsFunc(cfg.Commands, func(m Command) bool { return m.Credential != "" }) {
+			log.Warn("PRODUCTION PASSWORDS ARE IN FILES. This is for tests only: use a vault")
+		}
+		g.secrets = DirSecrets{cfg.SecretDir}
 	}
 	return g, nil
 }
@@ -266,21 +279,33 @@ func (g *Gateway) run(ctx context.Context, m *Command, argv []string, dir string
 type limited struct {
 	buf bytes.Buffer
 	max int
+	cut bool // something was dropped
 }
 
 func (l *limited) Write(p []byte) (int, error) {
-	if room := l.max - l.buf.Len(); room > 0 {
-		l.buf.Write(p[:min(room, len(p))])
-	}
+	room := l.max - l.buf.Len()
+	l.buf.Write(p[:min(room, len(p))])
+	l.cut = l.cut || len(p) > room
 	return len(p), nil
 }
 
 func (l *limited) redacted(secret []byte) string {
 	b := l.buf.Bytes()
-	if s := bytes.TrimSpace(secret); len(s) > 0 {
+	s := bytes.TrimSpace(secret)
+	if len(s) > 0 {
 		b = bytes.ReplaceAll(b, s, []byte("[credential]"))
 	}
-	return string(b)
+	if !l.cut {
+		return string(b)
+	}
+	// The end is missing, and the credential may have been there: also remove its beginning.
+	for n := min(len(s), len(b)); n > 0; n-- {
+		if bytes.HasSuffix(b, s[:n]) {
+			b = b[:len(b)-n]
+			break
+		}
+	}
+	return string(b) + "[the rest of the output is not kept]"
 }
 
 var _ io.Writer = (*limited)(nil)

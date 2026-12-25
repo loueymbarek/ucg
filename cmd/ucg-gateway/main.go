@@ -55,15 +55,16 @@ func run(path, action string, every time.Duration) error {
 			}
 			keys = append(keys, k)
 		}
-		client, err := gateway.NewClient(cfg)
-		if err != nil {
-			return err
-		}
+		// First, because it removes password files that a crash left.
 		g, err := gateway.New(cfg, keys, nil, slog.Default())
 		if err != nil {
 			return err
 		}
 		defer g.Close()
+		client, err := gateway.NewClient(cfg)
+		if err != nil {
+			return err
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		slog.Info("gateway started", "id", cfg.ID, "epoch", g.Ledger().Epoch())

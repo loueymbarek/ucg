@@ -53,7 +53,8 @@ type Config struct {
 	GrantKeys    []string  `json:"grant_keys"`
 	StateDir     string    `json:"state_dir"`
 	ArtifactDir  string    `json:"artifact_dir,omitempty"`
-	SecretDir    string    `json:"secret_dir,omitempty"`
+	Vault        *Vault    `json:"vault,omitempty"`
+	SecretDir    string    `json:"secret_dir,omitempty"` // password files, only for tests
 	Commands     []Command `json:"commands"`
 }
 
@@ -76,7 +77,11 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	for _, p := range []*string{&c.CA, &c.Cert, &c.Key, &c.StateDir, &c.ArtifactDir, &c.SecretDir} {
+	paths := []*string{&c.CA, &c.Cert, &c.Key, &c.StateDir, &c.ArtifactDir, &c.SecretDir}
+	if c.Vault != nil {
+		paths = append(paths, &c.Vault.CA)
+	}
+	for _, p := range paths {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(base, *p)
 		}
@@ -95,6 +100,14 @@ var placeholder = regexp.MustCompile(`\{[^{}]*\}`)
 func (c *Config) Check() error {
 	if !ids.ValidName(c.ID) || !ids.ValidName(c.Organisation) || c.StateDir == "" {
 		return errors.New("gateway: id, organisation and state_dir are required")
+	}
+	if c.Vault != nil {
+		if c.SecretDir != "" {
+			return errors.New("gateway: use vault or secret_dir, not both")
+		}
+		if err := c.Vault.check(); err != nil {
+			return fmt.Errorf("gateway: %w", err)
+		}
 	}
 	if len(c.Commands) == 0 {
 		return errors.New("gateway: no deployment commands are registered")
@@ -135,8 +148,8 @@ func (m *Command) check(c *Config) error {
 	if m.TimeoutSeconds < 1 || m.TimeoutSeconds > 3600 {
 		return errors.New("timeout_seconds must be 1 to 3600")
 	}
-	if m.Credential != "" && (!ids.ValidName(m.Credential) || c.SecretDir == "") {
-		return errors.New("credential needs a valid name and secret_dir")
+	if m.Credential != "" && (!ids.ValidName(m.Credential) || c.SecretDir == "" && c.Vault == nil) {
+		return errors.New("credential needs a valid name, and vault or secret_dir")
 	}
 	m.params = map[string]*regexp.Regexp{}
 	for name, expr := range m.Params {

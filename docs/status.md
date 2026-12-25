@@ -6,7 +6,7 @@
 | FR-101, 102, 103, 141 grant and ledger | Done and tested |
 | FR-142 new epoch after a restore | Done; see the limit below |
 | FR-105, SEC-020 password and grant stay out of the pipeline | Done and tested |
-| FR-104 password from a vault after the grant check | Partly: from a file; Vault still to come |
+| FR-104, 105 credentials from a vault | Done and tested with HashiCorp Vault 2.2.3 and OpenBao 2.7.4 ([vault.md](vault.md)). Cloud secret managers: not started |
 | FR-143, SEC-021, SEC-022 registered commands | Done and tested |
 | FR-133, 135 any pipeline, registered key | Done and tested with `ucg` and with `curl` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
@@ -42,6 +42,9 @@
   in the server's log.
 - All organisations share one database connection. A very busy one can slow down the others; there
   are no limits for each organisation yet.
+- Vault passwords are fixed ones. The vault does not make a new one for each deployment yet.
+- A deployment program that prints a part of the password, or another form of it such as base64, leaves that in
+  the gateway's log.
 - The Rego rules are built into the server. A client can change `policy.json`, not the rules.
 - A release that was already allowed is not decided again when the policy changes. It can still be
   deployed for up to about 20 minutes.

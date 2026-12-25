@@ -12,6 +12,7 @@ import (
 
 	"guardian/internal/grant"
 	"guardian/internal/ids"
+	"guardian/internal/unique"
 )
 
 const (
@@ -71,7 +72,7 @@ func strict(b []byte, into any) error {
 	if len(b) > maxFile {
 		return errors.New("the document is too large")
 	}
-	if err := repeated(json.NewDecoder(bytes.NewReader(b)), maxDepth); err != nil {
+	if err := unique.Check(b, maxDepth); err != nil {
 		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))

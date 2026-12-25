@@ -1,0 +1,49 @@
+//go:build unix
+
+package main
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"guardian/internal/pki"
+)
+
+// A crash left a password file. It goes away at the next start, also when that
+// start fails because of a mistake in the connection to the server.
+func TestStartRemovesPasswordFilesFirst(t *testing.T) {
+	dir := t.TempDir()
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, err := pki.PublicPEM(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(map[string]any{"id": "g", "organisation": "o", "server": "https://localhost:1", "ca": "missing", "cert": "missing", "key": "missing", "grant_keys": []string{"grant.pub"}, "state_dir": "state",
+		"commands": []any{map[string]any{"project": "p", "environment": "e", "artifact": "image", "repository": "r", "argv": []string{"/bin/true"}, "timeout_seconds": 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(dir, "state", "staging", "d-1", "credential")
+	if err := os.MkdirAll(filepath.Dir(left), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, b := range map[string][]byte{left: []byte("password"), filepath.Join(dir, "grant.pub"): pem, filepath.Join(dir, "gateway.json"): config} {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := run(filepath.Join(dir, "gateway.json"), "run", 1); err == nil {
+		t.Fatal("started without a certificate")
+	}
+	if _, err := os.Lstat(left); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the password file is still there", err)
+	}
+}

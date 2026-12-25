@@ -15,5 +15,8 @@ step "format" format
 step "vet" go vet ./...
 step "tests" go test -race ./...
 step "attack lab" go run ./cmd/attack-lab
-[ "${1:-}" = all ] && step "end to end" ./scripts/e2e.sh
+if [ "${1:-}" = all ]; then
+  step "end to end" ./scripts/e2e.sh
+  step "real vaults" ./scripts/vault-e2e.sh
+fi
 exit $bad

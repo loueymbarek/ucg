@@ -34,22 +34,32 @@ func NewClient(cfg Config) (*Client, error) {
 	if !strings.HasPrefix(cfg.Server, "https://") {
 		return nil, errors.New("gateway: server must start with https://")
 	}
-	pool, err := pki.Pool(cfg.CA)
+	c, err := secureClient(cfg.CA, cfg.Cert, cfg.Key)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := pki.ReadSecret(cfg.Key); err != nil {
-		return nil, err
-	}
-	cert, err := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
+	return &Client{Base: strings.TrimRight(cfg.Server, "/"), ID: cfg.ID, HTTP: c}, nil
+}
+
+// secureClient signs in with the gateway's certificate and trusts one CA. It
+// follows no redirect and uses no proxy.
+func secureClient(ca, crt, key string) (*http.Client, error) {
+	pool, err := pki.Pool(ca)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Base: strings.TrimRight(cfg.Server, "/"), ID: cfg.ID, HTTP: &http.Client{
+	if _, err := pki.ReadSecret(key); err != nil {
+		return nil, err
+	}
+	cert, err := tls.LoadX509KeyPair(crt, key)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
 		Timeout:       30 * time.Second,
 		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{cert}}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}, nil
 }
 
 // ErrRollback means the server saw a newer ledger from this gateway before.

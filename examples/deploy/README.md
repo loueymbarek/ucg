@@ -17,8 +17,8 @@ deleted when the program ends.
 }
 ```
 
-The password file is `secrets/kubeconfig` next to `gateway.json`, readable only by the
-gateway's user (`chmod 600`). `deploy-kubernetes.sh` is an example. It has not been
+The password comes from your vault: see [docs/vault.md](../../docs/vault.md). For a test it can be the file
+`secrets/kubeconfig` next to `gateway.json`, readable only by the gateway's user (`chmod 600`). `deploy-kubernetes.sh` is an example. It has not been
 tested against a real cluster.
 
 The gateway gives a script a read-only copy of the artifact. Use `install -m 644 "$1" <target>`, not

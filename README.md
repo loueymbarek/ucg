@@ -47,7 +47,8 @@ go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
   level 2, which arrives with OIDC. For a test, set `min_level` to 1. Then sign it: `init` prints the
   command ([docs/policy.md](docs/policy.md)). The server does not start without a signed policy.
 - `data/gateway/gateway.json` needs at least one registered command.
-  See [examples/deploy](examples/deploy).
+  See [examples/deploy](examples/deploy). The production password comes from your HashiCorp Vault or
+  OpenBao: see [docs/vault.md](docs/vault.md). Files in `secrets` are for tests only.
 
 ```sh
 ./bin/ucg-server run -config data/server/server.json

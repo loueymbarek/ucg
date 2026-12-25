@@ -3,9 +3,13 @@
 package gateway
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"guardian/internal/artifact"
+	"guardian/internal/pki"
 )
 
 func config(change func(*Command)) Config {
@@ -49,5 +53,66 @@ func TestConfigMistakesAreRefused(t *testing.T) {
 	c.Commands = append(c.Commands, c.Commands[0])
 	if c.Check() == nil {
 		t.Error("accepted two commands for one environment")
+	}
+}
+
+func TestVaultConfig(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*Config)
+		ok     bool
+	}{
+		"good":             {func(*Config) {}, true},
+		"all fields":       {func(c *Config) { c.Vault.Mount, c.Vault.AuthMount, c.Vault.Namespace = "kv/team", "cert-ucg", "a/b" }, true},
+		"with secret_dir":  {func(c *Config) { c.SecretDir = "/s" }, false},
+		"http":             {func(c *Config) { c.Vault.Address = "http://vault:8200" }, false},
+		"no address":       {func(c *Config) { c.Vault.Address = "" }, false},
+		"no host":          {func(c *Config) { c.Vault.Address = "https://" }, false},
+		"address and path": {func(c *Config) { c.Vault.Address = "https://vault/v1" }, false},
+		"address and user": {func(c *Config) { c.Vault.Address = "https://u:p@vault" }, false},
+		"address, query":   {func(c *Config) { c.Vault.Address = "https://vault?x=1" }, false},
+		"no ca":            {func(c *Config) { c.Vault.CA = "" }, false},
+		"no role":          {func(c *Config) { c.Vault.Role = "" }, false},
+		"no path":          {func(c *Config) { c.Vault.Path = "" }, false},
+		"path up":          {func(c *Config) { c.Vault.Path = "ucg/../other" }, false},
+		"path dots":        {func(c *Config) { c.Vault.Path = "ucg/." }, false},
+		"path query":       {func(c *Config) { c.Vault.Path = "ucg?version=1" }, false},
+		"path escape":      {func(c *Config) { c.Vault.Path = "ucg%2f.." }, false},
+		"path empty part":  {func(c *Config) { c.Vault.Path = "ucg//a" }, false},
+		"path slash":       {func(c *Config) { c.Vault.Path = "/ucg" }, false},
+		"mount":            {func(c *Config) { c.Vault.Mount = ".." }, false},
+		"auth mount":       {func(c *Config) { c.Vault.AuthMount = "a b" }, false},
+		"namespace":        {func(c *Config) { c.Vault.Namespace = "a\r\nX-Vault-Token: x" }, false},
+	} {
+		cfg := config(func(m *Command) { m.Credential = "prod" })
+		cfg.Vault = &Vault{Address: "https://vault.example.tn:8200", CA: "/ca", Role: "gw", Path: "ucg/prod"}
+		c.change(&cfg)
+		if err := cfg.Check(); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A proxy from the environment would see where the gateway goes, and could stop it.
+func TestNoProxy(t *testing.T) {
+	ca, err := pki.NewCA("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt, key, err := ca.Gateway("o", "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, b := range map[string][]byte{"ca": ca.PEM, "crt": crt, "key": key} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := secureClient(filepath.Join(dir, "ca"), filepath.Join(dir, "crt"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr, ok := c.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Error("the gateway uses a proxy")
 	}
 }
