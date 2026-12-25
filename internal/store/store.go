@@ -117,6 +117,6 @@ type Store interface {
 	// RecordKey, SetPolicy and AddRefusal only write to the audit record.
 	RecordKey(ctx context.Context, k Key) error
 	HasKey(id string) bool
-	SetPolicy(ctx context.Context, version string) error
+	SetPolicy(ctx context.Context, p Policy) error
 	AddRefusal(ctx context.Context, r Refusal) error
 }

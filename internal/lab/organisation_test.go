@@ -61,12 +61,17 @@ func (c client) deployments() int {
 	return strings.Count(string(b), "\n")
 }
 
-func requestID(t *testing.T, e grant.Envelope) (id, grantID string) {
+func grantOf(t *testing.T, e grant.Envelope) (g grant.Grant) {
 	t.Helper()
-	var g grant.Grant
 	if err := json.Unmarshal(e.Payload, &g); err != nil {
 		t.Fatal(err)
 	}
+	return g
+}
+
+func requestID(t *testing.T, e grant.Envelope) (id, grantID string) {
+	t.Helper()
+	g := grantOf(t, e)
 	return g.RequestID, g.ID
 }
 

@@ -3,8 +3,8 @@
 The server learns the organisation only from a verified pipeline key or gateway certificate. A request
 cannot name one. Two organisations can use the same project, environment and gateway names.
 
-Each has its own folder, `organisations/<name>/` next to `server.json`, with `policy.json` and
-`grant-signing.key`. It also has its own gateway, and its own records and audit chain in the database.
+Each has its own folder, `organisations/<name>/` next to `server.json`, with
+`policy.signed.json`, `policy-signing.pub` and `grant-signing.key`. It also has its own gateway, and its own records and audit chain in the database.
 
 ## Add one
 
@@ -14,8 +14,13 @@ ucg-server organisation init -config server.json -name client-b -gateway site-1 
   -ca-key <offline>/ca.key -out gateway-client-b -server https://ucg.example.tn:8443
 ```
 
-1. Move the new gateway folder to the gateway's own machine or user. Put the CA key back in its safe place.
-2. List the projects in `organisations/client-b/policy.json`, and register a command in `gateway.json`.
+Run `organisation init` on the administrator's machine with a copy of `server.json` and `ca.crt`, not on the
+server: it needs the CA key and makes the policy key. Then copy the organisation's folder to the server.
+
+1. Move the new gateway folder to the gateway's own machine or user. Put the CA key
+   and the policy key in their safe place.
+2. Register a command in `gateway.json`. List the projects in `<offline>/client-b/policy.json`, and
+   [sign it](policy.md).
 3. Add `client-b` to `"organisations"` in `server.json` and restart the server.
 4. Make keys with `ucg-server key create -config server.json -organisation client-b -project ... -name ...`.
 
@@ -37,7 +42,7 @@ Old pipeline keys and gateway certificates do not name an organisation, and the 
    job that is repeated with its new key becomes a second release. Then stop the server and the gateway.
 2. In `server.json`, replace `"organisation"`, `"signing_key"` and `"policy"` by
    `"organisations": ["<name>"]` and `"organisation_dir": "organisations"`. Keep the same name.
-3. Run `organisation init` for that name, and copy your old policy to its folder.
+3. Run `organisation init` for that name, and sign your old policy for it ([policy.md](policy.md)).
 4. On the gateway, replace `gateway.crt`, `gateway.key` and `grant-signing.pub` by the new ones.
    **Keep its `state` folder**: it remembers which grants were used.
 5. Start the server and the gateway. Make new pipeline keys, then start the pipelines.

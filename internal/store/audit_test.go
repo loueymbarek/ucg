@@ -17,6 +17,10 @@ func sampleKey(id string) Key {
 	return Key{ID: id, Name: "ci", Project: "payments", Hash: "h", Expires: now.Add(time.Hour), Created: now, By: "anna"}
 }
 
+func samplePolicy(version string, second int) Policy {
+	return Policy{Version: version, Content: "content of " + version, Signer: "k", SignedAt: now.Add(time.Duration(second) * time.Second), Expires: now.Add(time.Hour)}
+}
+
 func audit(t *testing.T, db storetest.Database, org, release string) []AuditEvent {
 	t.Helper()
 	_, list, err := Audit(ctx, db.Server, org, release)
@@ -79,18 +83,42 @@ func TestKeysAreRecordedOnce(t *testing.T) {
 func TestPolicyIsRecordedWhenItChanges(t *testing.T) {
 	db := database(t)
 	p := open(t, db)
-	must(t, p.SetPolicy(ctx, "v1"))
-	must(t, p.SetPolicy(ctx, "v1"))
+	must(t, p.SetPolicy(ctx, samplePolicy("v1", 1)))
+	must(t, p.SetPolicy(ctx, samplePolicy("v1", 1)))
 	must(t, p.Close())
 	p = open(t, db)
-	for _, v := range []string{"v1", "v2", "v1"} {
-		must(t, p.SetPolicy(ctx, v))
+	must(t, p.SetPolicy(ctx, samplePolicy("v1", 1)))
+	must(t, p.SetPolicy(ctx, samplePolicy("v2", 2)))
+	for _, old := range []Policy{samplePolicy("v1", 1), samplePolicy("v1", 2)} {
+		if err := p.SetPolicy(ctx, old); !errors.Is(err, ErrPolicyOld) {
+			t.Error(old, err)
+		}
 	}
+	must(t, p.SetPolicy(ctx, samplePolicy("v1", 3)))
 	if n := count(audit(t, db, "org-a", ""), "policy in use"); n != 3 {
 		t.Fatal(n)
 	}
-	if err := p.SetPolicy(ctx, ""); err == nil {
-		t.Fatal("no version accepted")
+	for _, bad := range []Policy{{}, {Version: "v"}, {Version: "v", Content: "c", Signer: "k", Expires: now}, {Version: "v", Signer: "k", SignedAt: now, Expires: now.Add(time.Hour)}, {Signer: "k", SignedAt: now.Add(time.Hour), Expires: now}} {
+		if err := p.SetPolicy(ctx, bad); err == nil {
+			t.Error("accepted", bad)
+		}
+	}
+	// An upgrade changes the built-in rules and so the version, but the signed file is the same.
+	upgraded := samplePolicy("v1", 3)
+	upgraded.Version = "v1 with new rules"
+	for range 2 {
+		must(t, p.SetPolicy(ctx, upgraded))
+	}
+	// Going back to task 1.5 leaves an event without a signature. It does not open the way for an old policy.
+	must(t, p.tx(ctx, &event{Type: "policy", Policy: "v0"}, nothing))
+	must(t, p.Close())
+	p = open(t, db)
+	if err := p.SetPolicy(ctx, samplePolicy("v2", 2)); !errors.Is(err, ErrPolicyOld) {
+		t.Error(err)
+	}
+	must(t, p.SetPolicy(ctx, samplePolicy("v1", 3)))
+	if n := count(audit(t, db, "org-a", ""), "policy in use"); n != 6 {
+		t.Error(n)
 	}
 }
 
@@ -101,7 +129,7 @@ func TestUnsureAuditEvents(t *testing.T) {
 		p := open(t, db)
 		for name, do := range map[string]func() error{
 			"key":     func() error { return p.RecordKey(ctx, sampleKey("k1")) },
-			"policy":  func() error { return p.SetPolicy(ctx, "v1") },
+			"policy":  func() error { return p.SetPolicy(ctx, samplePolicy("v1", 1)) },
 			"refusal": func() error { return p.AddRefusal(ctx, Refusal{Gateway: "gw-a", GrantID: "g", Detail: "used"}) },
 		} {
 			p.commit = func(ctx context.Context, tx pgx.Tx) error {
@@ -197,7 +225,7 @@ func TestAuditRefusesABrokenChain(t *testing.T) {
 		db := database(t)
 		p := open(t, db)
 		must(t, p.RecordKey(ctx, sampleKey("k1")))
-		must(t, p.SetPolicy(ctx, "v1"))
+		must(t, p.SetPolicy(ctx, samplePolicy("v1", 1)))
 		fill(t, p)
 		must(t, storetest.Exec(db.Admin, "alter table ucg.audit_events disable trigger all; alter table ucg.audit_events drop constraint audit_events_seq_check; "+sql+"; alter table ucg.audit_events enable trigger all"))
 		if _, list, err := Audit(ctx, db.Server, "org-a", "r1"); !errors.Is(err, ErrCorrupt) || list != nil {

@@ -42,9 +42,10 @@ go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 
 - The server needs a PostgreSQL database with two users. Create them and run `ucg-server migrate`
   first: see [docs/database.md](docs/database.md).
-- `data/offline` holds the CA key. Move it away from both machines.
-- `data/server/organisations/my-company/policy.json` lists environments and projects ([docs/policy.md](docs/policy.md)). New installations need
-  level 2, which arrives with OIDC. For a test, set `min_level` to 1.
+- `data/offline` holds the CA key, the policy and its key. Move it away from both machines.
+- `data/offline/my-company/policy.json` lists environments and projects. New installations need
+  level 2, which arrives with OIDC. For a test, set `min_level` to 1. Then sign it: `init` prints the
+  command ([docs/policy.md](docs/policy.md)). The server does not start without a signed policy.
 - `data/gateway/gateway.json` needs at least one registered command.
   See [examples/deploy](examples/deploy).
 

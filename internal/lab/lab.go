@@ -80,8 +80,12 @@ type Lab struct {
 	Client     *gateway.Client
 	Secrets    *Secrets
 	Database   storetest.Database
-	Policy     string        // of both organisations, read by StartServer
-	Engine     policy.Engine // instead of the policy, only for tests
+	Policy     string             // of both organisations. StartServer signs it when it is new
+	PolicyKey  ed25519.PrivateKey // signs the policies of both organisations
+	Signed     map[string][]byte  // the signed policy of each organisation
+	Now        func() time.Time   // of the server; nil is the real time
+	signed     string             // the Policy that is in Signed
+	Engine     policy.Engine      // instead of the policy, only for tests
 	db         *store.Postgres
 }
 
@@ -119,6 +123,9 @@ func New(dir string) (l *Lab, err error) {
 	if _, l.SignKeyB, err = ed25519.GenerateKey(rand.Reader); err != nil {
 		return nil, err
 	}
+	if _, l.PolicyKey, err = ed25519.GenerateKey(rand.Reader); err != nil {
+		return nil, err
+	}
 	if l.CA, err = pki.NewCA("lab"); err != nil {
 		return nil, err
 	}
@@ -143,12 +150,25 @@ func New(dir string) (l *Lab, err error) {
 	return l, err
 }
 
+// Rules signs a policy for an organisation and loads it.
+func (l *Lab) Rules(organisation, doc string) (*policy.Rules, error) {
+	file, err := policy.Sign([]byte(doc), organisation, l.PolicyKey, time.Now(), time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	return policy.Verify(file, organisation, l.PolicyKey.Public().(ed25519.PublicKey), time.Now())
+}
+
 // StartServer opens the database and listens. Calling it after StopServer
 // restarts the server from what is in the database.
 func (l *Lab) StartServer() (err error) {
-	rules, err := policy.Load([]byte(l.Policy))
-	if err != nil {
-		return err
+	if l.signed != l.Policy {
+		l.signed, l.Signed = l.Policy, map[string][]byte{}
+		for _, name := range []string{"lab-org", "client-b"} {
+			if l.Signed[name], err = policy.Sign([]byte(l.Policy), name, l.PolicyKey, time.Now(), 24*time.Hour); err != nil {
+				return err
+			}
+		}
 	}
 	if l.db, err = store.Open(context.Background(), l.Database.Server); err != nil {
 		return err
@@ -160,7 +180,8 @@ func (l *Lab) StartServer() (err error) {
 	}()
 	organisations := map[string]server.Organisation{}
 	for name, key := range map[string]ed25519.PrivateKey{"lab-org": l.SignKey, "client-b": l.SignKeyB} {
-		o := server.Organisation{Rules: rules, Engine: l.Engine, SigningKey: key}
+		o := server.Organisation{Engine: l.Engine, SigningKey: key}
+		o.Rules, o.Problem = policy.Verify(l.Signed[name], name, l.PolicyKey.Public().(ed25519.PublicKey), time.Now())
 		records, err := l.db.Organisation(context.Background(), name)
 		if err == nil {
 			o.Store = records
@@ -169,7 +190,7 @@ func (l *Lab) StartServer() (err error) {
 		}
 		organisations[name] = o
 	}
-	if l.Server, err = server.New(server.Config{Organisations: organisations, Keys: l.Keys}); err != nil {
+	if l.Server, err = server.New(server.Config{Organisations: organisations, Keys: l.Keys, Now: l.Now}); err != nil {
 		return err
 	}
 	cert, key, err := l.CA.Server("localhost", "127.0.0.1")

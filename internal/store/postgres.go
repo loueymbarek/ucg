@@ -49,6 +49,7 @@ type event struct {
 	Key        *Key            `json:"key,omitempty"`
 	Revocation *revocation     `json:"revocation,omitempty"`
 	Policy     string          `json:"policy,omitempty"`
+	Signed     *Policy         `json:"signed,omitempty"`
 	Refusal    *Refusal        `json:"refusal,omitempty"`
 }
 

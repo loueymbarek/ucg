@@ -43,6 +43,9 @@ ucg-server organisation add -owner <address> -name <n>
 ucg-server organisation list -owner <address>
 ucg-server organisation init -config <file> -name <n> -gateway <id> -ca-key <file> -out <dir>
                 [-server https://...]  create the files of an organisation and of its gateway
+ucg-server policy key -out <dir>       create a policy key, away from the server
+ucg-server policy sign -policy <file> -key <file> -organisation <n> -out <file> [-days 90]
+                                       check a policy, show it and sign it
 ucg-server run -config <file>          run the server
 ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
@@ -56,7 +59,7 @@ const defaultDatabase = "postgres:///ucg?host=/var/run/postgresql&user=ucg_serve
 
 type config struct {
 	Organisations   []string `json:"organisations"`
-	OrganisationDir string   `json:"organisation_dir"` // one folder for each: policy.json and grant-signing.key
+	OrganisationDir string   `json:"organisation_dir"` // one folder for each: policy.signed.json, policy-signing.pub and grant-signing.key
 	Listen          string   `json:"listen"`
 	Cert            string   `json:"cert"`
 	Key             string   `json:"key"`
@@ -77,6 +80,10 @@ func main() {
 
 func run(args []string) error {
 	switch {
+	case len(args) >= 2 && args[0] == "policy" && args[1] == "key":
+		return policyKey(args[2:])
+	case len(args) >= 2 && args[0] == "policy" && args[1] == "sign":
+		return policySign(args[2:])
 	case len(args) >= 1 && args[0] == "init":
 		return initialise(args[1:])
 	case len(args) >= 1 && args[0] == "migrate":
@@ -274,17 +281,26 @@ func organisation(action string, args []string) error {
 	return err
 }
 
-func readOrganisation(dir string) (server.Organisation, error) {
-	var o server.Organisation
-	doc, err := os.ReadFile(filepath.Join(dir, "policy.json"))
+func readOrganisation(dir, name string) (o server.Organisation, err error) {
+	if o.SigningKey, err = pki.ReadPrivate(filepath.Join(dir, "grant-signing.key")); err != nil {
+		return o, err
+	}
+	o.Rules, o.Problem = readPolicy(dir, name)
+	return o, nil
+}
+
+// readPolicy returns the signed policy of an organisation. An error stops only
+// this organisation.
+func readPolicy(dir, name string) (*policy.Rules, error) {
+	pub, err := pki.ReadPublic(filepath.Join(dir, "policy-signing.pub"))
 	if err != nil {
-		return o, err
+		return nil, err
 	}
-	if o.Rules, err = policy.Load(doc); err != nil {
-		return o, err
+	file, err := os.ReadFile(filepath.Join(dir, "policy.signed.json"))
+	if err != nil {
+		return nil, fmt.Errorf("the policy must be signed with ucg-server policy sign: %w", err)
 	}
-	o.SigningKey, err = pki.ReadPrivate(filepath.Join(dir, "grant-signing.key"))
-	return o, err
+	return policy.Verify(file, name, pub, time.Now())
 }
 
 func serve(args []string) error {
@@ -299,7 +315,7 @@ func serve(args []string) error {
 	}
 	organisations := map[string]server.Organisation{}
 	for _, name := range c.Organisations {
-		o, err := readOrganisation(filepath.Join(c.OrganisationDir, name))
+		o, err := readOrganisation(filepath.Join(c.OrganisationDir, name), name)
 		if err != nil {
 			return fmt.Errorf("organisation %s: %w", name, err)
 		}
@@ -328,7 +344,6 @@ func serve(args []string) error {
 		return err
 	}
 	defer db.Close()
-	usable := 0
 	for name, o := range organisations {
 		records, err := db.Organisation(context.Background(), name)
 		if errors.Is(err, store.ErrCorrupt) {
@@ -340,14 +355,13 @@ func serve(args []string) error {
 		}
 		o.Store = records
 		organisations[name] = o
-		usable++
-	}
-	if usable == 0 {
-		return errors.New("no organisation has usable records")
 	}
 	s, err := server.New(server.Config{Organisations: organisations, Keys: keyFile(c), Log: slog.Default()})
 	if err != nil {
 		return err
+	}
+	if s.Usable() == 0 {
+		return errors.New("no organisation has usable records and a valid policy; the reasons are above")
 	}
 	h := &http.Server{Addr: c.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool}}
@@ -355,6 +369,16 @@ func serve(args []string) error {
 	defer stop()
 	s.RecordKeys(ctx)
 	go s.WatchKeys(ctx, 5*time.Second)
+	go func() {
+		for {
+			s.CheckPolicies()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(6 * time.Hour):
+			}
+		}
+	}()
 	done := make(chan error, 1)
 	go func() { done <- h.ListenAndServeTLS("", "") }()
 	slog.Info("server started", "address", c.Listen)
@@ -368,7 +392,7 @@ func serve(args []string) error {
 	}
 }
 
-func initialise(args []string) error {
+func initialise(args []string) (err error) {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	dir := fs.String("dir", "data", "new directory for the installation")
 	hosts := fs.String("host", "localhost,127.0.0.1", "names and addresses of the server, separated by commas")
@@ -385,6 +409,11 @@ func initialise(args []string) error {
 	if err := os.Mkdir(*dir, 0o700); err != nil {
 		return err // never overwrite an installation
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(*dir)) // made just now, by this command
+		}
+	}()
 	ca, err := pki.NewCA("UCG " + *org)
 	if err != nil {
 		return err
@@ -402,11 +431,14 @@ func initialise(args []string) error {
 	if err != nil {
 		return err
 	}
-	orgFiles, gwFiles, err := organisationFiles(ca, *org, *gw, "https://"+names[0]+":"+port)
+	orgFiles, gwFiles, policyFiles, err := organisationFiles(ca, *org, *gw, "https://"+names[0]+":"+port)
 	if err != nil {
 		return err
 	}
 	if err := writeFiles(filepath.Join(*dir, "offline"), []file{{"ca.key", caKey}}); err != nil {
+		return err
+	}
+	if err := writeFiles(filepath.Join(*dir, "offline", *org), policyFiles); err != nil {
 		return err
 	}
 	if err := writeFiles(filepath.Join(*dir, "server"), []file{
@@ -425,10 +457,14 @@ func initialise(args []string) error {
 		return err
 	}
 	fmt.Printf(`Created %[1]s:
-  offline/   the CA key. Move it to a safe place away from both machines.
+  offline/   the CA key, the policy and its key. Move it to a safe place away from both machines.
   server/    everything the server needs
   gateway/   everything the gateway needs. Move it to its own machine or user.
-Next: list your projects in server/organisations/%[2]s/policy.json and register a deployment command in gateway/gateway.json.
+Next:
+  1. List your projects in offline/%[2]s/policy.json and sign it:
+     ucg-server policy sign -policy %[1]s/offline/%[2]s/policy.json -key %[1]s/offline/%[2]s/policy-signing.key \
+       -organisation %[2]s -out %[1]s/server/organisations/%[2]s/policy.signed.json
+  2. Register a deployment command in gateway/gateway.json.
 `, *dir, *org)
 	return nil
 }
@@ -458,34 +494,38 @@ func writeFiles(dir string, files []file) error {
 }
 
 // organisationFiles makes a signing key and a gateway identity, and the files that
-// the server and the gateway need for one organisation.
-func organisationFiles(ca *pki.CA, org, gw, address string) (serverFiles, gatewayFiles []file, err error) {
+// the server, the gateway and the administrator need for one organisation.
+func organisationFiles(ca *pki.CA, org, gw, address string) (serverFiles, gatewayFiles, policyFiles []file, err error) {
 	cert, key, err := ca.Gateway(org, gw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	pub, sign, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	signPEM, err := pki.PrivatePEM(sign)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	pubPEM, err := pki.PublicPEM(pub)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	if policyFiles, err = policyKeyFiles(); err != nil {
+		return nil, nil, nil, err
+	}
+	policyFiles = append(policyFiles, file{"policy.json", js(policy.Rules{Environments: map[string]policy.Environment{"production": {Gateway: gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})})
 	serverFiles = []file{
 		{"grant-signing.key", signPEM},
-		{"policy.json", js(policy.Rules{Environments: map[string]policy.Environment{"production": {Gateway: gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})},
+		policyFiles[1], // only the public key
 	}
 	gatewayFiles = []file{
 		{"ca.crt", ca.PEM}, {"gateway.crt", cert}, {"gateway.key", key}, {"grant-signing.pub", pubPEM},
 		{"gateway.json", js(map[string]any{"id": gw, "organisation": org, "server": address, "ca": "ca.crt", "cert": "gateway.crt", "key": "gateway.key",
 			"grant_keys": []string{"grant-signing.pub"}, "state_dir": "state", "artifact_dir": "artifacts", "secret_dir": "secrets", "commands": []any{}})},
 	}
-	return serverFiles, gatewayFiles, nil
+	return serverFiles, gatewayFiles, policyFiles, nil
 }
 
 func organisationInit(args []string) error {
@@ -518,7 +558,7 @@ func organisationInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	orgFiles, gwFiles, err := organisationFiles(ca, *name, *gw, *address)
+	orgFiles, gwFiles, policyFiles, err := organisationFiles(ca, *name, *gw, *address)
 	if err != nil {
 		return err
 	}
@@ -535,12 +575,17 @@ func organisationInit(args []string) error {
 	if err := writeFiles(dir, orgFiles); err != nil {
 		return errors.Join(err, os.RemoveAll(*out)) // made just now, by this command
 	}
-	fmt.Printf(`Created %s for the server and %s for the gateway. Next:
+	offline := filepath.Join(filepath.Dir(*caKey), *name)
+	if err := writeFiles(offline, policyFiles); err != nil {
+		return errors.Join(err, os.RemoveAll(*out), os.RemoveAll(dir))
+	}
+	fmt.Printf(`Created %[1]s for the server, %[2]s for the gateway, and %[5]s with the policy and its key. Next:
   1. Move the gateway folder to the gateway's own machine or user.
-  2. List the projects in policy.json and register a deployment command in gateway.json.
+  2. Register a deployment command in gateway.json. List the projects in %[5]s/policy.json and sign it with
+     "ucg-server policy sign", with -out %[1]s/policy.signed.json.
   3. Run "ucg-server organisation add", if the database does not have %[3]s yet.
   4. Add "%[3]s" to "organisations" in %[4]s and restart the server.
-Put the CA key back in its safe place.
-`, dir, *out, *name, *path)
+Put the CA key and the policy key in their safe place.
+`, dir, *out, *name, *path, offline)
 	return nil
 }

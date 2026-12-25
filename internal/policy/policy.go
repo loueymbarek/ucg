@@ -5,11 +5,10 @@
 package policy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -52,20 +51,30 @@ type Environment struct {
 // Rules is the policy of one organisation.
 type Rules struct {
 	Environments map[string]Environment `json:"environments"`
-	version      string
-	query        *rego.PreparedEvalQuery
-	limit        time.Duration
+
+	// Set by Verify.
+	Content  string    `json:"-"` // hash of the key and of what was signed
+	Signer   string    `json:"-"` // ID of the key
+	SignedAt time.Time `json:"-"`
+	Expires  time.Time `json:"-"`
+
+	version string
+	query   *rego.PreparedEvalQuery
+	limit   time.Duration
 }
 
 // repeated refuses an object that has the same name twice. Go would silently use
 // the last one, and a person who reads the file may believe the first. Letter
 // case is ignored, as Go does.
-func repeated(dec *json.Decoder) error {
+func repeated(dec *json.Decoder, depth int) error {
 	t, err := dec.Token()
 	if err != nil {
 		return err
 	}
-	open, _ := t.(json.Delim)
+	open, inside := t.(json.Delim)
+	if inside && depth == 0 {
+		return errors.New("the document is too deep")
+	}
 	names := map[string]bool{}
 	for (open == '{' || open == '[') && dec.More() {
 		if open == '{' {
@@ -79,7 +88,7 @@ func repeated(dec *json.Decoder) error {
 			}
 			names[fold(name)] = true
 		}
-		if err := repeated(dec); err != nil {
+		if err := repeated(dec, depth-1); err != nil {
 			return err
 		}
 	}
@@ -103,17 +112,9 @@ func fold(s string) string {
 // Load parses and checks a policy document. Unknown fields are errors, so a
 // typing mistake can never silently weaken a rule.
 func Load(doc []byte) (*Rules, error) {
-	if err := repeated(json.NewDecoder(bytes.NewReader(doc))); err != nil {
-		return nil, fmt.Errorf("policy: %w", err)
-	}
 	var r Rules
-	dec := json.NewDecoder(bytes.NewReader(doc))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&r); err != nil {
+	if err := strict(doc, &r); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, fmt.Errorf("policy: data after the document")
 	}
 	if len(r.Environments) == 0 {
 		return nil, fmt.Errorf("policy: no environments")

@@ -38,6 +38,9 @@ const StatusExpired = "expired"
 // Refused is written to the log for an organisation with damaged records.
 const Refused = "ORGANISATION REFUSED: its records are damaged. The others continue"
 
+// PolicyRefused is written to the log for an organisation without a valid policy.
+const PolicyRefused = "POLICY REFUSED: every request of this organisation is refused. The others continue"
+
 // What pipelines and gateways send and receive.
 type (
 	ReleaseRequest = store.ReleaseRequest
@@ -46,15 +49,17 @@ type (
 )
 
 const (
-	pendingLife = 10 * time.Minute // how long an allowed request waits for its gateway
-	resultWait  = 2 * time.Hour    // after this, a missing result is shown as unknown
-	turnWait    = 5 * time.Second  // how long a request waits for the ones before it
-	maxBody     = 64 << 10
+	pendingLife   = 10 * time.Minute    // how long an allowed request waits for its gateway
+	resultWait    = 2 * time.Hour       // after this, a missing result is shown as unknown
+	turnWait      = 5 * time.Second     // how long a request waits for the ones before it
+	policyWarning = 14 * 24 * time.Hour // how long before its end the log warns
+	maxBody       = 64 << 10
 )
 
 // Organisation is what the server needs to decide for one organisation.
 type Organisation struct {
 	Rules      *policy.Rules
+	Problem    error              // why there are no Rules: every request is refused
 	Engine     policy.Engine      // defaults to Rules
 	SigningKey ed25519.PrivateKey // each organisation has its own
 	Store      store.Store        // nil when the records are damaged: every request is refused
@@ -100,23 +105,36 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("server: at least one organisation is required")
 	}
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, wait: turnWait}
-	keys := map[string]string{}
+	keys, grantKeys := map[string]string{}, map[string]bool{}
+	for _, o := range cfg.Organisations {
+		if len(o.SigningKey) == ed25519.PrivateKeySize {
+			grantKeys[grant.KeyID(o.SigningKey.Public().(ed25519.PublicKey))] = true
+		}
+	}
 	for name, o := range cfg.Organisations {
-		if o.Rules == nil || !ids.ValidName(name) || len(o.SigningKey) != ed25519.PrivateKeySize {
-			return nil, fmt.Errorf("server: organisation %q needs a valid name, a policy and a signing key", name)
+		if (o.Rules == nil) == (o.Problem == nil) || !ids.ValidName(name) || len(o.SigningKey) != ed25519.PrivateKeySize {
+			return nil, fmt.Errorf("server: organisation %q needs a valid name, a policy or a reason why it has none, and a signing key", name)
 		}
 		if other, used := keys[string(o.SigningKey)]; used {
 			return nil, fmt.Errorf("server: organisations %s and %s have the same signing key", name, other)
 		}
 		keys[string(o.SigningKey)] = name
-		if o.Engine == nil {
-			o.Engine = o.Rules
+		if o.Rules != nil && grantKeys[o.Rules.Signer] {
+			o.Rules, o.Problem = nil, errors.New("the policy is signed with a key for grants; it needs a key that is not on the server")
 		}
 		// Nothing is decided by a policy that is not in the audit record.
-		if o.Store != nil {
-			if err := o.Store.SetPolicy(context.Background(), o.Rules.Version()); err != nil {
+		if o.Store != nil && o.Rules != nil {
+			err := o.Store.SetPolicy(context.Background(), store.Policy{Version: o.Rules.Version(), Content: o.Rules.Content, Signer: o.Rules.Signer, SignedAt: o.Rules.SignedAt, Expires: o.Rules.Expires})
+			if errors.Is(err, store.ErrPolicyOld) {
+				o.Rules, o.Problem = nil, err
+			} else if err != nil {
 				return nil, fmt.Errorf("server: cannot record the policy of organisation %s: %w", name, err)
 			}
+		}
+		if o.Rules == nil {
+			cfg.Log.Error(PolicyRefused, "organisation", name, "error", o.Problem)
+		} else if o.Engine == nil {
+			o.Engine = o.Rules
 		}
 		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1)}
 	}
@@ -161,7 +179,34 @@ func (s *Server) usable(w http.ResponseWriter, o *organisation) bool {
 	if o.Store == nil {
 		s.unavailable(w, o, fmt.Errorf("%w: see the log of the start", store.ErrCorrupt))
 	}
-	return o.Store != nil
+	if o.Store != nil && o.Rules == nil {
+		s.unavailable(w, o, fmt.Errorf("no valid policy: %w", o.Problem))
+	}
+	return o.Store != nil && o.Rules != nil
+}
+
+// Usable counts the organisations that have usable records and a valid policy.
+func (s *Server) Usable() (n int) {
+	for _, o := range s.organisations {
+		if o.Store != nil && o.Rules != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// CheckPolicies writes to the log which policies expired or will expire soon.
+func (s *Server) CheckPolicies() {
+	for name, o := range s.organisations {
+		if o.Rules == nil {
+			continue
+		}
+		if o.Rules.Expired(s.cfg.Now()) {
+			s.cfg.Log.Error("POLICY EXPIRED: every release is denied until the policy is signed again", "organisation", name, "expired", o.Rules.Expires)
+		} else if o.Rules.Expired(s.cfg.Now().Add(policyWarning)) {
+			s.cfg.Log.Warn("the policy expires soon; sign it again", "organisation", name, "expires", o.Rules.Expires)
+		}
+	}
 }
 
 // now has the precision that the database keeps.
@@ -307,7 +352,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := Release{ID: ids.New("rel_"), KeyID: key.ID, Level: 1, Request: q, Created: s.now(), Status: store.StatusDenied, IdempotencyKey: idem, BodyHash: hash}
 	var err error
-	if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level}); err != nil {
+	if o.Rules.Expired(rel.Created) {
+		rel.Decision = o.Rules.Denied()
+	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level}); err != nil {
 		s.log(o, "POLICY ERROR: the request is denied", err, "id", rel.ID)
 		rel.Decision.Allow, rel.Decision.WouldDeny = false, false
 	}
@@ -357,6 +404,9 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) (string, *organ
 		return "", nil, false
 	}
 	if o := s.organisations[name]; o != nil {
+		if o.Rules == nil {
+			return "", nil, s.usable(w, o) // false: without a policy nobody knows the gateways
+		}
 		for _, e := range o.Rules.Environments {
 			if e.Gateway == id {
 				return id, o, s.usable(w, o)
@@ -427,7 +477,7 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 	out := []grant.Envelope{}
 	for _, rel := range open {
 		g := rel.Grant
-		if s.view(rel).Status == store.StatusPending {
+		if s.view(rel).Status == store.StatusPending && !o.Rules.Expired(now) {
 			if g, err = s.issue(r.Context(), o, rel, id, epoch, now); err != nil {
 				s.unavailable(w, o, err)
 				return
@@ -445,6 +495,10 @@ func (s *Server) issue(ctx context.Context, o *organisation, rel *Release, gatew
 	if err != nil {
 		return nil, err
 	}
+	expires := now.Add(grant.MaxLifetime)
+	if o.Rules.Expires.Before(expires) {
+		expires = o.Rules.Expires // a grant never lives longer than its policy
+	}
 	g := grant.Grant{
 		SchemaVersion: grant.SchemaVersion, ID: ids.New("gr_"), Nonce: ids.New(""),
 		Organisation: o.name, Project: rel.Request.Project, RequestID: rel.ID,
@@ -452,7 +506,7 @@ func (s *Server) issue(ctx context.Context, o *organisation, rel *Release, gatew
 		Artifact: ref.String(), Digest: ref.Digest, Environment: rel.Request.Environment,
 		Operation: grant.OperationDeploy, Params: rel.Request.Params,
 		GatewayID: gateway, GatewayEpoch: epoch, PolicyVersion: rel.Decision.Version, Level: rel.Level,
-		IssuedAt: now, NotBefore: now, ExpiresAt: now.Add(grant.MaxLifetime),
+		IssuedAt: now, NotBefore: now, ExpiresAt: expires,
 	}
 	env, err := grant.Sign(g, o.SigningKey)
 	if err != nil {
@@ -532,7 +586,7 @@ func (s *Server) unavailable(w http.ResponseWriter, o *organisation, err error) 
 		fail(w, 503, "OUTCOME_UNKNOWN", "UCG may have recorded this; send it again with the same Idempotency-Key to find out")
 		return
 	}
-	fail(w, 503, "UNAVAILABLE", "UCG cannot use its database now; nothing was authorized")
+	fail(w, 503, "UNAVAILABLE", "UCG cannot decide for this organisation now; nothing was authorized")
 }
 
 func reply(w http.ResponseWriter, code int, v any) {

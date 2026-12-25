@@ -34,6 +34,10 @@ no "own database user" run -config "$i/server/owner.json"
 echo "ok: two organisations, and the server refuses a powerful database user"
 [ ! -e "$i/gateway/grant-signing.key" ] && [ ! -e "$i/server/gateway.key" ] || fail "server and gateway share a secret"
 
+[ -z "$(find "$i/server" "$i/gateway" "$i/gateway-b" -name policy-signing.key)" ] || fail "the policy key is on the server or a gateway"
+no "valid policy" run -config "$i/server/server.json"
+echo "ok: nothing starts without a signed policy, and its key is only offline"
+
 cat > "$work/deploy.sh" <<'S'
 #!/bin/sh
 set -eu
@@ -45,14 +49,17 @@ chmod 700 "$work/deploy.sh"
 setup() { # organisation, gateway folder, production folder
 mkdir -p "$2/artifacts" "$2/secrets" "$3"
 echo "s3cret" > "$2/secrets/prod"; chmod 600 "$2/secrets/prod"
-cat > "$i/server/organisations/$1/policy.json" <<J
+cat > "$i/offline/$1/policy.json" <<J
 {"environments":{"production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"}}}
 J
+ucg-server policy sign -policy "$i/offline/$1/policy.json" -key "$i/offline/$1/policy-signing.key" -organisation "$1" -out "$i/server/organisations/$1/policy.signed.json" >/dev/null
 jq --arg s "$work/deploy.sh" --arg p "$3" '.commands=[{project:"payments",environment:"production",artifact:"file",repository:"app.tar",argv:[$s,"{artifact}",$p],credential:"prod",timeout_seconds:30}]' \
   "$2/gateway.json" > "$work/g" && cat "$work/g" > "$2/gateway.json"
 }
 setup demo "$i/gateway" "$work/prod"
 setup client-b "$i/gateway-b" "$work/prod-b"
+cp "$i/server/organisations/demo/policy.signed.json" "$work/first.json"
+setup demo "$i/gateway" "$work/prod" # signed again: the newer one is used below
 
 UCG_KEY=$(ucg-server key create -config "$i/server/server.json" -organisation demo -project payments -name script 2>/dev/null)
 key_b=$(ucg-server key create -config "$i/server/server.json" -organisation client-b -project payments -name script 2>/dev/null)
@@ -119,6 +126,19 @@ kill "${pids[0]}"; wait "${pids[0]}" 2>/dev/null || true
 code=0; ucg release request -project payments -environment production -artifact "$art" 2>/dev/null >&2 || code=$?
 [ $code = 20 ] || fail "server down gave $code"
 echo "ok: server down, nothing authorized, exit code 20"
+kill "${pids[2]}"; wait "${pids[2]}" 2>/dev/null || true # client-b's gateway is not needed any more
+cp "$i/server/organisations/demo/policy.signed.json" "$work/newest.json"
+start() { ucg-server run -config "$i/server/server.json" 2>"$work/server.log" & pids[0]=$!; for _ in $(seq 50); do curl -s --cacert "$UCG_CA" "$UCG_SERVER/healthz" >/dev/null && break; sleep 0.1; done; }
+stop() { kill "${pids[0]}"; wait "${pids[0]}" 2>/dev/null || true; }
+for f in first client-b; do
+  [ $f = first ] && cat "$work/first.json" > "$i/server/organisations/demo/policy.signed.json" || cat "$i/server/organisations/client-b/policy.signed.json" > "$i/server/organisations/demo/policy.signed.json"
+  start
+  code=0; ucg release request -project payments -environment production -artifact "$art" 2>/dev/null >&2 || code=$?
+  [ $code = 20 ] && grep -q "POLICY REFUSED.*demo" "$work/server.log" || fail "policy $f gave $code"
+  stop
+done
+cat "$work/newest.json" > "$i/server/organisations/demo/policy.signed.json"
+echo "ok: an older policy and the policy of another organisation are refused"
 "${admin_sql[@]}" "alter table ucg.audit_events disable trigger all; update ucg.audit_events set data = replace(data::text, 'payments', 'website')::json where tenant_id = 'demo' and data->>'type' = 'requested'; alter table ucg.audit_events enable trigger all"
 no "damaged, edited" audit timeline -config "$i/server/server.json" -organisation demo -id "$id"
 no "damaged, edited" audit verify -config "$i/server/server.json" -organisation demo

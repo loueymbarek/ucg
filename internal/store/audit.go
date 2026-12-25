@@ -35,6 +35,18 @@ type Key struct {
 	RevokedBy string    `json:"-"`
 }
 
+// ErrPolicyOld means that a newer policy was already used.
+var ErrPolicyOld = errors.New("a policy that was signed later was already used; sign this one again to go back to it")
+
+// Policy is a signed policy that decides from now on.
+type Policy struct {
+	Version  string    `json:"-"`
+	Content  string    `json:"content"` // hash of the key and of what was signed
+	Signer   string    `json:"key_id"`
+	SignedAt time.Time `json:"signed_at"`
+	Expires  time.Time `json:"expires_at"`
+}
+
 type revocation struct {
 	KeyID string    `json:"key_id"`
 	At    time.Time `json:"at,omitzero"`
@@ -68,7 +80,8 @@ type window struct {
 // records each thing once.
 type admin struct {
 	keys    map[string]Key
-	policy  string
+	policy  Policy           // in use
+	newest  Policy           // the last signed one; before task 1.6 they were not signed
 	seen    map[Refusal]bool // grants that a gateway refused
 	windows map[string]window
 }
@@ -93,7 +106,7 @@ func (a *admin) possible(ev event) bool {
 	case "key_revoked":
 		return ev.Revocation != nil && a.keys[ev.Revocation.KeyID].ID != "" && !a.keys[ev.Revocation.KeyID].Revoked
 	case "policy":
-		return ev.Policy != ""
+		return ev.Policy != "" && (ev.Signed == nil || !ev.Signed.SignedAt.Before(a.newest.SignedAt))
 	case "refused", "refusals_limited":
 		return ev.Refusal != nil
 	}
@@ -115,7 +128,12 @@ func (a *admin) note(ev event, at time.Time) bool {
 		k.Revoked = true
 		a.keys[k.ID] = k
 	case "policy":
-		a.policy = ev.Policy
+		a.policy = Policy{Version: ev.Policy}
+		if ev.Signed != nil {
+			a.policy = *ev.Signed
+			a.policy.Version = ev.Policy
+			a.newest = a.policy
+		}
 	case "refused", "refusals_limited":
 		w := a.window(*ev.Refusal, at)
 		w.n++
@@ -166,16 +184,21 @@ func (o *Organisation) HasKey(id string) bool {
 	return there
 }
 
-// SetPolicy records the policy version that decides from now on, if it is another one.
-func (o *Organisation) SetPolicy(ctx context.Context, version string) error {
-	if version == "" {
-		return errors.New("the policy has no version")
+// SetPolicy records the policy that decides from now on, if it is another one. It
+// returns ErrPolicyOld for a policy that is older than one that was used. After an
+// upgrade of the built-in rules, the same signed policy has another version.
+func (o *Organisation) SetPolicy(ctx context.Context, p Policy) error {
+	if p.Version == "" || p.Content == "" || p.Signer == "" || p.SignedAt.IsZero() || !p.Expires.After(p.SignedAt) {
+		return errors.New("the policy is not signed")
 	}
 	return o.change(ctx, func() (*event, error) {
-		if o.admin.policy == version {
+		switch used, last := o.admin.policy, o.admin.newest; {
+		case used.Version == p.Version && used.Content == p.Content:
 			return nil, nil
+		case last.Content != p.Content && !p.SignedAt.After(last.SignedAt):
+			return nil, ErrPolicyOld
 		}
-		return &event{Type: "policy", Policy: version}, nil
+		return &event{Type: "policy", Policy: p.Version, Signed: &p}, nil
 	}, nothing)
 }
 
@@ -342,7 +365,10 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 	case "key_revoked":
 		return one(line(person(ev.Revocation.By), "key revoked", "pipeline key "+ev.Revocation.KeyID))
 	case "policy":
-		return one(line("server", "policy in use", "policy "+ev.Policy))
+		if ev.Signed == nil {
+			return one(line("server", "policy in use", "policy "+ev.Policy, "not signed"))
+		}
+		return one(line("server", "policy in use", "policy "+ev.Policy, "signed with key "+ev.Signed.Signer, "at "+ev.Signed.SignedAt.UTC().Format(time.RFC3339), "valid until "+ev.Signed.Expires.UTC().Format(time.RFC3339)))
 	case "gateway":
 		return one(line("gateway "+ev.Gateway, "ledger position", fmt.Sprintf("ledger %s, entry %d", ev.Epoch, ev.Seq)))
 	case "ledger_rollback":

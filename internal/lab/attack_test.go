@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"guardian/internal/gateway"
 	"guardian/internal/ledger"
-	"guardian/internal/policy"
 	"guardian/internal/server"
 	"guardian/internal/store"
 	"guardian/internal/store/storetest"
@@ -153,7 +152,7 @@ func TestAttackGatewayNotInOwnPolicy(t *testing.T) {
 	l, _ := build(t)
 	orgs := map[string]server.Organisation{}
 	for name, gw := range map[string]string{"lab-org": "gw-a", "client-b": "gw-c"} {
-		rules, err := policy.Load([]byte(`{"environments":{"production":{"gateway":"` + gw + `","projects":["payments"],"min_level":1,"mode":"enforce"}}}`))
+		rules, err := l.Rules(name, `{"environments":{"production":{"gateway":"`+gw+`","projects":["payments"],"min_level":1,"mode":"enforce"}}}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,7 +393,7 @@ func TestAttackTwoPoliciesAtOnce(t *testing.T) {
 		mode  string
 		key   ed25519.PrivateKey
 	}{"lab-org": {2, "enforce", l.SignKey}, "client-b": {1, "enforce", l.SignKeyB}} {
-		rules, err := policy.Load(fmt.Appendf(nil, `{"environments":{"production":{"gateway":"gw-a","projects":["payments"],"min_level":%d,"mode":"%s"},"trial":{"gateway":"gw-a","projects":["payments"],"min_level":2,"mode":"observe"}}}`, c.level, c.mode))
+		rules, err := l.Rules(name, fmt.Sprintf(`{"environments":{"production":{"gateway":"gw-a","projects":["payments"],"min_level":%d,"mode":"%s"},"trial":{"gateway":"gw-a","projects":["payments"],"min_level":2,"mode":"observe"}}}`, c.level, c.mode))
 		if err != nil {
 			t.Fatal(err)
 		}

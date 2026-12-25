@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"guardian/internal/pki"
 	"guardian/internal/store"
@@ -118,6 +119,22 @@ func TestOrganisationInitLeavesNothingWhenItCannotFinish(t *testing.T) {
 	}
 	absent(t, c)
 
+	// The offline folder has a policy key for this name already. It stays.
+	key := filepath.Join(dir, "offline", "client-e", "policy-signing.key")
+	if err := os.Mkdir(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("old key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if add("client-e", filepath.Join(dir, "gateway-e"), caKey) == nil {
+		t.Error("made files although there is a policy key")
+	}
+	absent(t, filepath.Join(dir, "gateway-e"), filepath.Join(orgs, "client-e"))
+	if b, err := os.ReadFile(key); err != nil || string(b) != "old key" {
+		t.Error("the old policy key is gone", err)
+	}
+
 	// The server's folder cannot be written to.
 	if os.Geteuid() == 0 {
 		t.Skip("root can write everywhere")
@@ -218,5 +235,59 @@ func TestAttackTimelineOutput(t *testing.T) {
 	}
 	if strings.Count(string(out), "\n") != 2 || strings.ContainsAny(string(out), "\r\t\x1b\u009b\u2028\u202e\x00\a") {
 		t.Errorf("%q", out)
+	}
+}
+
+func TestPolicySign(t *testing.T) {
+	dir, orgs, _ := install(t)
+	offline := filepath.Join(dir, "offline", "my-organisation")
+	doc, key, out := filepath.Join(offline, "policy.json"), filepath.Join(offline, "policy-signing.key"), filepath.Join(orgs, "my-organisation", "policy.signed.json")
+	absent(t, out, filepath.Join(orgs, "my-organisation", "policy-signing.key"), filepath.Join(orgs, "my-organisation", "policy.json"))
+	sign := func(doc, key, org, out string, more ...string) error {
+		return run(append([]string{"policy", "sign", "-policy", doc, "-key", key, "-organisation", org, "-out", out}, more...))
+	}
+	folder := filepath.Join(orgs, "my-organisation")
+	if _, err := readPolicy(folder, "my-organisation"); err == nil {
+		t.Error("a policy before it was signed")
+	}
+	for name, err := range map[string]error{
+		"days 0": sign(doc, key, "my-organisation", out, "-days", "0"), "days 367": sign(doc, key, "my-organisation", out, "-days", "367"),
+		"huge": sign(doc, key, "my-organisation", out, "-days", "213504"), "name": sign(doc, key, "../x", out), "missing": sign(doc, key, "my-organisation", ""),
+	} {
+		if err == nil {
+			t.Error("accepted:", name)
+		}
+	}
+	absent(t, out)
+	// Never over another file, such as the policy or the key itself.
+	for _, p := range []string{doc, key} {
+		before, _ := os.ReadFile(p)
+		if sign(doc, key, "my-organisation", p) == nil {
+			t.Error("wrote over", p)
+		}
+		if after, _ := os.ReadFile(p); string(after) != string(before) {
+			t.Error("changed", p)
+		}
+	}
+	for range 2 {
+		if err := sign(doc, key, "my-organisation", out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := readPolicy(folder, "my-organisation")
+	if err != nil || r.Expires.Sub(r.SignedAt) != 90*24*time.Hour {
+		t.Fatal(r, err)
+	}
+	if err := os.Chmod(key, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sign(doc, key, "my-organisation", out) == nil {
+		t.Error("used a key that others can read")
+	}
+	if err := run([]string{"policy", "key", "-out", offline}); err == nil {
+		t.Error("policy key wrote into an existing folder")
+	}
+	if err := run([]string{"policy", "key", "-out", filepath.Join(dir, "new")}); err != nil {
+		t.Error(err)
 	}
 }
