@@ -12,8 +12,10 @@
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-034, 035, 036 policy | Partly: small built-in rules; OPA and signed policies still to come |
 | FR-009, 109, 150 audit record | Partly: append-only table with a hash chain; no export yet |
-| FR-130 PostgreSQL storage, one organisation | Partly: storage and migrations done; more organisations are task 1.2 |
-| FR-001, 002, 008, 010 several organisations | Not started |
+| FR-001, 002 several organisations | Partly: separated in the database and tested; one server still serves one organisation (task 1.3) |
+| FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
+| FR-130 one organisation at first, more later | Done in the database; `ucg-server organisation add` |
+| FR-008 organisation from the verified identity | Not started |
 | FR-003, 004, 005 people, sign-in, roles | Not started |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 
@@ -27,6 +29,8 @@
 - The hash chain finds damage and simple edits. It does not stop an administrator who
   rewrites everything. The server checks all records when it starts. While it runs, it checks
   the end of the chain at each change and the original request before each grant.
+- The server program chooses the organisation. Row-level security stops mistakes in the code, not an
+  attacker who controls the whole server.
 - Pipeline keys are still in a file, not in the database.
 - A restored ledger is noticed if it lacks an entry the server has seen. A copy that
   lacks only the deployment in progress is not noticed. Always start a new epoch.

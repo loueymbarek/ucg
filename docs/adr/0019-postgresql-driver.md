@@ -9,5 +9,7 @@ Migrations are numbered SQL files inside the program and need no other library.
 **One connection:** all work runs on the connection that holds a database lock. A server that
 loses the lock can then not write, and two servers can never sign grants from one database.
 
+**Changed by ADR-0020:** migrations run with a separate command and user.
+
 **Cost:** requests are handled one after another, and a second server cannot share the load. A
 connection pooler in transaction mode (PgBouncer) does not work, because the lock belongs to a session.

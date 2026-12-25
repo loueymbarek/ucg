@@ -2,14 +2,12 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,9 +27,12 @@ const (
 	lockKey = 0x55434721      // advisory lock of the one server that may use a database
 )
 
+// setTenant names the organisation of the current transaction, and only of that one.
+const setTenant = "select set_config('ucg.tenant', $1, true)"
+
 // event is one audit record. The other tables can be rebuilt from the events.
 type event struct {
-	Type     string          `json:"type"` // requested, granted, result, gateway, ledger_rollback
+	Type     string          `json:"type"` // organisation_added, requested, granted, result, gateway, ledger_rollback
 	Release  *Release        `json:"release,omitempty"`
 	Idem     string          `json:"idempotency_key,omitempty"`
 	BodyHash string          `json:"body_sha256,omitempty"`
@@ -44,10 +45,11 @@ type event struct {
 	Epoch    string          `json:"epoch,omitempty"`
 	Seq      uint64          `json:"seq,omitempty"`
 	Head     string          `json:"head,omitempty"`
+	Tenant   string          `json:"organisation,omitempty"`
 }
 
-// Postgres is a Store. It does all its work on the one connection that holds the
-// lock, so a server that lost the lock cannot write.
+// Postgres is one database. It does all its work on the one connection that holds
+// the lock, so a server that lost the lock cannot write.
 type Postgres struct {
 	cfg     *pgx.ConnConfig
 	timeout time.Duration
@@ -55,34 +57,61 @@ type Postgres struct {
 
 	mu     sync.Mutex
 	conn   *pgx.Conn
-	seq    uint64 // the last audit event this server knows
-	head   string
-	unsure *journal.Entry // saved or not: the connection was lost during commit
-	fail   error
+	opened int // number of the connection
+	closed bool
 }
 
-var _ Store = (*Postgres)(nil)
+// Organisation is the Store of one organisation. Each has its own audit chain.
+type Organisation struct {
+	*Postgres
+	id      string
+	checked int            // the connection on which the end of the chain was compared
+	seq     uint64         // the last audit event this server knows
+	head    string         //
+	unsure  *journal.Entry // saved or not: the connection was lost during commit
+	fail    error
+}
+
+var _ Store = (*Organisation)(nil)
 
 func commit(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) }
 
-// Open connects, upgrades the database structure and checks every record.
+// Open connects as the server's restricted database user.
 func Open(ctx context.Context, address string) (*Postgres, error) {
 	cfg, err := parse(address)
 	if err != nil {
 		return nil, err
 	}
-	p := &Postgres{cfg: cfg, timeout: timeout, commit: commit}
+	p := &Postgres{cfg: cfg, timeout: timeout, commit: commit, opened: 1}
 	if p.conn, err = p.connect(ctx); err != nil {
 		return nil, err
 	}
-	if err = migrate(ctx, p.conn, migrations); err == nil {
-		err = p.verify(ctx)
-	}
+	return p, nil
+}
+
+// Organisation checks every record of an organisation and returns its store.
+// Call it once for each organisation.
+func (p *Postgres) Organisation(ctx context.Context, name string) (*Organisation, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	o := &Organisation{Postgres: p, id: name}
+	tx, err := p.begin(ctx, name)
 	if err != nil {
-		p.drop()
 		return nil, err
 	}
-	return p, nil
+	defer tx.Rollback(ctx)
+	var known bool
+	if err := tx.QueryRow(ctx, "select exists (select from organisations where id = $1)", name).Scan(&known); err != nil {
+		return nil, err
+	}
+	if !known {
+		return nil, fmt.Errorf("%q: %w", name, ErrNoOrganisation)
+	}
+	if err := o.verify(ctx, tx); err != nil {
+		return nil, err
+	}
+	o.checked = p.opened
+	return o, nil
 }
 
 func parse(address string) (*pgx.ConnConfig, error) {
@@ -114,8 +143,40 @@ func parse(address string) (*pgx.ConnConfig, error) {
 	return cfg, nil
 }
 
+// User returns the user in a database address.
+func User(address string) (string, error) {
+	cfg, err := parse(address)
+	if err != nil {
+		return "", err
+	}
+	return cfg.User, nil
+}
+
 func (p *Postgres) connect(ctx context.Context) (*pgx.Conn, error) {
-	c, err := pgx.ConnectConfig(ctx, p.cfg.Copy())
+	c, err := lock(ctx, p.cfg)
+	if err != nil {
+		return nil, err
+	}
+	done, err := applied(ctx, c)
+	if err == nil {
+		var want []migration
+		if want, err = known(migrations); err == nil && !slices.Equal(done, want) {
+			err = fmt.Errorf("%w: run ucg-server migrate, or use the version of ucg-server that made it", ErrMigration)
+		}
+	}
+	if err == nil {
+		err = restricted(ctx, c)
+	}
+	if err != nil {
+		closeConn(c)
+		return nil, err
+	}
+	return c, nil
+}
+
+// lock connects and makes sure that nobody else changes the database.
+func lock(ctx context.Context, cfg *pgx.ConnConfig) (*pgx.Conn, error) {
+	c, err := pgx.ConnectConfig(ctx, cfg.Copy())
 	if err != nil {
 		return nil, fmt.Errorf("cannot connect to the database: %w", err)
 	}
@@ -126,12 +187,52 @@ func (p *Postgres) connect(ctx context.Context) (*pgx.Conn, error) {
 	case !locked:
 		err = ErrLocked
 	case !durable:
-		err = errors.New("the database does not write safely to disk: fsync and synchronous_commit must be on")
+		err = errDurable
 	default:
 		return c, nil
 	}
 	closeConn(c)
 	return nil, err
+}
+
+// restricted checks that the current user cannot get around row-level security
+// or change the audit record, and that the protections of the tables are there.
+func restricted(ctx context.Context, c *pgx.Conn) error {
+	var powerful, unprotected bool
+	err := c.QueryRow(ctx, `select
+		session_user <> current_user
+		or exists (select from pg_roles r where pg_has_role(current_user, r.oid, 'MEMBER') and (
+			r.rolsuper or r.rolbypassrls or r.rolcreaterole or r.rolreplication
+			or r.rolname in ('pg_execute_server_program', 'pg_write_server_files', 'pg_read_server_files')
+			or exists (select from pg_database where datname = current_database() and datdba = r.oid)
+			or exists (select from pg_namespace where nspname = 'ucg' and nspowner = r.oid)
+			or exists (select from pg_class where relnamespace = 'ucg'::regnamespace and relowner = r.oid)
+			or has_schema_privilege(r.oid, 'ucg', 'CREATE')
+			or exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and (
+				has_table_privilege(r.oid, t.oid, 'DELETE, TRUNCATE, TRIGGER')
+				or exists (select from pg_attribute where attrelid = t.oid and attnum > 0 and not attisdropped and has_column_privilege(r.oid, t.oid, attnum, 'UPDATE')
+					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope',
+						'gateways.epoch', 'gateways.seq', 'gateways.head'))
+				or relname in ('organisations', 'schema_migrations') and has_any_column_privilege(r.oid, t.oid, 'INSERT'))))),
+		exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and relname <> 'schema_migrations' and not (
+			relrowsecurity and (relforcerowsecurity or relname = 'organisations') and (
+				select count(*) = 1 and bool_and(polcmd = '*' and polroles = '{0}'
+					and pg_get_expr(polqual, polrelid) = '(' || case relname when 'organisations' then 'id' else 'tenant_id' end || ' = current_setting(''ucg.tenant''::text, true))'
+					and pg_get_expr(polwithcheck, polrelid) = case relname when 'organisations' then 'false' else pg_get_expr(polqual, polrelid) end)
+				from pg_policy where polrelid = t.oid)))
+		-- A view or a security definer function works with the rights of its owner.
+		or exists (select from pg_class where relnamespace = 'ucg'::regnamespace and relkind in ('v', 'm', 'f'))
+		or exists (select from pg_proc where pronamespace = 'ucg'::regnamespace and prosecdef)
+		or not exists (select from pg_trigger where tgrelid = 'ucg.audit_events'::regclass and tgname = 'audit_events_are_final' and tgenabled in ('O', 'A'))`).Scan(&powerful, &unprotected)
+	switch {
+	case err != nil:
+		return err
+	case powerful:
+		return ErrPowerful
+	case unprotected:
+		return ErrUnprotected
+	}
+	return nil
 }
 
 func closeConn(c *pgx.Conn) {
@@ -152,45 +253,59 @@ func (p *Postgres) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.drop()
-	if p.fail == nil {
-		p.fail = errors.New("the store is closed")
-	}
+	p.closed = true
 	return nil
 }
 
-// begin starts a transaction, on a new connection if the old one is gone.
-func (p *Postgres) begin(ctx context.Context) (pgx.Tx, error) {
-	if p.fail != nil {
-		return nil, p.fail
+// begin starts a transaction for one organisation, on a new connection if the old one is gone.
+func (p *Postgres) begin(ctx context.Context, tenant string) (pgx.Tx, error) {
+	if p.closed {
+		return nil, errors.New("the store is closed")
 	}
+	var tx pgx.Tx
 	if p.conn != nil {
-		if tx, err := p.conn.Begin(ctx); err == nil {
-			return tx, nil
+		var err error
+		if tx, err = p.conn.Begin(ctx); err != nil {
+			p.drop()
 		}
+	}
+	if p.conn == nil {
+		c, err := p.connect(ctx)
+		if err != nil {
+			return nil, err
+		}
+		p.conn = c
+		p.opened++
+		if tx, err = c.Begin(ctx); err != nil {
+			p.drop()
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(ctx, setTenant, tenant); err != nil {
 		p.drop()
-	}
-	c, err := p.connect(ctx)
-	if err != nil {
 		return nil, err
 	}
-	// The old connection has ended, because this one has its lock. An unsure
-	// commit is therefore decided now.
-	seq, head, err := last(ctx, c)
+	return tx, nil
+}
+
+// resume compares the end of the chain with what this server knows, once for
+// each new connection. The old connection has ended, because the new one has its
+// lock. An unsure commit is therefore decided now.
+func (o *Organisation) resume(ctx context.Context, tx pgx.Tx) error {
+	seq, head, err := last(ctx, tx)
 	if err != nil {
-		closeConn(c)
-		return nil, err
+		return err
 	}
-	switch u := p.unsure; {
-	case seq == p.seq && head == p.head:
+	switch u := o.unsure; {
+	case seq == o.seq && head == o.head:
 	case u != nil && seq == u.Seq && head == u.Hash:
-		p.seq, p.head = seq, head
+		o.seq, o.head = seq, head
 	default:
-		closeConn(c)
-		p.fail = fmt.Errorf("%w: it does not end with the last event of this server", ErrCorrupt)
-		return nil, p.fail
+		o.fail = fmt.Errorf("%w: it does not end with the last event of this server", ErrCorrupt)
+		return o.fail
 	}
-	p.unsure, p.conn = nil, c
-	return c.Begin(ctx)
+	o.unsure, o.checked = nil, o.opened
+	return nil
 }
 
 func last(ctx context.Context, q interface {
@@ -203,23 +318,39 @@ func last(ctx context.Context, q interface {
 	return seq, head, err
 }
 
+// stamp is the current time with the precision that the database keeps.
+func stamp() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
+
+func insert(ctx context.Context, tx pgx.Tx, tenant string, e journal.Entry) error {
+	_, err := tx.Exec(ctx, "insert into audit_events (tenant_id, seq, time, prev, data, hash) values ($1, $2, $3, $4, $5, $6)", tenant, e.Seq, e.Time, e.Prev, []byte(e.Data), e.Hash)
+	return err
+}
+
 // tx runs do in one transaction. It does not stop when the caller goes away,
 // because that would close the connection. With an event, the event is saved in
 // the same transaction, before do runs.
-func (p *Postgres) tx(ctx context.Context, ev *event, do func(context.Context, pgx.Tx, uint64) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
+func (o *Organisation) tx(ctx context.Context, ev *event, do func(context.Context, pgx.Tx, uint64) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.timeout)
 	defer cancel()
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("waited too long for the database: %w", err) // using ctx now would close the connection
 	}
-	tx, err := p.begin(ctx)
+	if o.fail != nil {
+		return o.fail
+	}
+	tx, err := o.begin(ctx, o.id)
 	if err != nil {
 		return err
 	}
 	var next journal.Entry
 	err = func() error {
+		if o.checked != o.opened {
+			if err := o.resume(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if ev == nil {
 			return do(ctx, tx, 0)
 		}
@@ -227,36 +358,36 @@ func (p *Postgres) tx(ctx context.Context, ev *event, do func(context.Context, p
 		if err != nil {
 			return err
 		}
-		next = journal.Next(p.seq, p.head, time.Now().UTC().Truncate(time.Microsecond), data)
+		next = journal.Next(o.seq, o.head, stamp(), data)
 		seq, head, err := last(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if seq != p.seq || head != p.head {
-			p.fail = fmt.Errorf("%w: someone else changed the audit events", ErrCorrupt)
-			return p.fail
+		if seq != o.seq || head != o.head {
+			o.fail = fmt.Errorf("%w: someone else changed the audit events", ErrCorrupt)
+			return o.fail
 		}
-		if _, err := tx.Exec(ctx, "insert into audit_events (seq, time, prev, data, hash) values ($1, $2, $3, $4, $5)", next.Seq, next.Time, next.Prev, []byte(next.Data), next.Hash); err != nil {
+		if err := insert(ctx, tx, o.id, next); err != nil {
 			return err
 		}
 		return do(ctx, tx, next.Seq)
 	}()
 	if err != nil {
 		if tx.Rollback(ctx) != nil {
-			p.drop()
+			o.drop()
 		}
 		return err
 	}
-	if err := p.commit(ctx, tx); err != nil {
+	if err := o.commit(ctx, tx); err != nil {
 		if ev != nil {
-			p.unsure = &next
+			o.unsure = &next
 			err = errors.Join(ErrUnsure, err)
 		}
-		p.drop()
+		o.drop()
 		return fmt.Errorf("cannot save to the database: %w", err)
 	}
 	if ev != nil {
-		p.seq, p.head = next.Seq, next.Hash
+		o.seq, o.head = next.Seq, next.Hash
 	}
 	return nil
 }
@@ -296,7 +427,7 @@ func scan(row pgx.Row) (*Release, error) {
 // storable reports whether PostgreSQL can hold s as text.
 func storable(s string) bool { return utf8.ValidString(s) && !strings.Contains(s, "\x00") }
 
-func (p *Postgres) one(ctx context.Context, where string, args ...string) (r *Release, err error) {
+func (o *Organisation) one(ctx context.Context, where string, args ...string) (r *Release, err error) {
 	list := make([]any, len(args))
 	for i, a := range args {
 		if !storable(a) {
@@ -304,7 +435,7 @@ func (p *Postgres) one(ctx context.Context, where string, args ...string) (r *Re
 		}
 		list[i] = a
 	}
-	err = p.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		r, err = scan(tx.QueryRow(ctx, columns+where, list...))
 		return err
 	})
@@ -314,16 +445,16 @@ func (p *Postgres) one(ctx context.Context, where string, args ...string) (r *Re
 	return r, nil
 }
 
-func (p *Postgres) Release(ctx context.Context, id string) (*Release, error) {
-	return p.one(ctx, "where id = $1", id)
+func (o *Organisation) Release(ctx context.Context, id string) (*Release, error) {
+	return o.one(ctx, "where id = $1", id)
 }
 
-func (p *Postgres) Repeated(ctx context.Context, keyID, idempotencyKey string) (*Release, error) {
-	return p.one(ctx, "where pipeline_key_id = $1 and idempotency_key = $2", keyID, idempotencyKey)
+func (o *Organisation) Repeated(ctx context.Context, keyID, idempotencyKey string) (*Release, error) {
+	return o.one(ctx, "where pipeline_key_id = $1 and idempotency_key = $2", keyID, idempotencyKey)
 }
 
-func (p *Postgres) Open(ctx context.Context, gateway string, created, now time.Time) (list []*Release, err error) {
-	err = p.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+func (o *Organisation) Open(ctx context.Context, gateway string, created, now time.Time) (list []*Release, err error) {
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		list, err = releases(ctx, tx, `where gateway = $1 and status in ('pending', 'deploying')
 			and (status = 'pending' and created > $2 or status = 'deploying' and grant_expires > $3) order by requested_seq`, gateway, created, now)
 		return err
@@ -342,8 +473,8 @@ func releases(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]*Rel
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Release, error) { return scan(row) })
 }
 
-func (p *Postgres) Position(ctx context.Context, gateway string) (pos Position, err error) {
-	err = p.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+func (o *Organisation) Position(ctx context.Context, gateway string) (pos Position, err error) {
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		err := tx.QueryRow(ctx, "select epoch, seq, head from gateways where id = $1", gateway).Scan(&pos.Epoch, &pos.Seq, &pos.Head)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -355,7 +486,7 @@ func (p *Postgres) Position(ctx context.Context, gateway string) (pos Position, 
 
 // ---- changing
 
-func (p *Postgres) AddRelease(ctx context.Context, r *Release) error {
+func (o *Organisation) AddRelease(ctx context.Context, r *Release) error {
 	request, err := json.Marshal(r.Request)
 	if err != nil {
 		return err
@@ -364,20 +495,20 @@ func (p *Postgres) AddRelease(ctx context.Context, r *Release) error {
 	if err != nil {
 		return err
 	}
-	return p.tx(ctx, &event{Type: "requested", Release: r, Idem: r.IdempotencyKey, BodyHash: r.BodyHash}, func(ctx context.Context, tx pgx.Tx, seq uint64) error {
-		_, err := tx.Exec(ctx, `insert into releases (id, requested_seq, pipeline_key_id, idempotency_key, body_sha256, assurance_level, request, decision, gateway, created, status, reason)
-			values ($1, $2, $3, nullif($4, ''), $5, $6, $7, $8, $9, $10, $11, $12)`,
-			r.ID, seq, r.KeyID, r.IdempotencyKey, r.BodyHash, r.Level, request, decision, r.Gateway, r.Created, r.Status, r.Reason)
+	return o.tx(ctx, &event{Type: "requested", Release: r, Idem: r.IdempotencyKey, BodyHash: r.BodyHash}, func(ctx context.Context, tx pgx.Tx, seq uint64) error {
+		_, err := tx.Exec(ctx, `insert into releases (tenant_id, id, requested_seq, pipeline_key_id, idempotency_key, body_sha256, assurance_level, request, decision, gateway, created, status, reason)
+			values ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12, $13)`,
+			o.id, r.ID, seq, r.KeyID, r.IdempotencyKey, r.BodyHash, r.Level, request, decision, r.Gateway, r.Created, r.Status, r.Reason)
 		return err
 	})
 }
 
-func (p *Postgres) AddGrant(ctx context.Context, r *Release, g Grant) error {
+func (o *Organisation) AddGrant(ctx context.Context, r *Release, g Grant) error {
 	envelope, err := json.Marshal(g.Envelope)
 	if err != nil {
 		return err
 	}
-	return p.tx(ctx, &event{Type: "granted", ID: r.ID, GrantID: g.ID, Epoch: g.Epoch, Expires: &g.Expires, Envelope: &g.Envelope}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+	return o.tx(ctx, &event{Type: "granted", ID: r.ID, GrantID: g.ID, Epoch: g.Epoch, Expires: &g.Expires, Envelope: &g.Envelope}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		// Never grant what the audit record does not say was requested and allowed.
 		var requested int64
 		err := tx.QueryRow(ctx, `update releases set status = 'deploying', grant_id = $2, grant_epoch = $3, grant_expires = $4, grant_envelope = $5
@@ -400,10 +531,10 @@ func (p *Postgres) AddGrant(ctx context.Context, r *Release, g Grant) error {
 	})
 }
 
-func (p *Postgres) AddResult(ctx context.Context, gateway string, r Result) error {
+func (o *Organisation) AddResult(ctx context.Context, gateway string, r Result) error {
 	// PostgreSQL cannot store a zero byte. The event and the table must agree.
 	r.Reason = strings.ReplaceAll(strings.ToValidUTF8(r.Reason, "\uFFFD"), "\x00", "\uFFFD")
-	return p.tx(ctx, &event{Type: "result", Result: &r, Gateway: gateway}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+	return o.tx(ctx, &event{Type: "result", Result: &r, Gateway: gateway}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		tag, err := tx.Exec(ctx, "update releases set status = $1, reason = $2 where id = $3 and grant_id = $4 and gateway = $5 and status = 'deploying'",
 			strings.ToLower(r.State), r.Reason, r.RequestID, r.GrantID, gateway)
 		if err == nil && tag.RowsAffected() != 1 {
@@ -413,16 +544,16 @@ func (p *Postgres) AddResult(ctx context.Context, gateway string, r Result) erro
 	})
 }
 
-func (p *Postgres) SetPosition(ctx context.Context, gateway string, pos Position) error {
-	return p.tx(ctx, &event{Type: "gateway", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq, Head: pos.Head}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
-		_, err := tx.Exec(ctx, `insert into gateways (id, epoch, seq, head) values ($1, $2, $3, $4)
-			on conflict (id) do update set epoch = excluded.epoch, seq = excluded.seq, head = excluded.head`, gateway, pos.Epoch, pos.Seq, pos.Head)
+func (o *Organisation) SetPosition(ctx context.Context, gateway string, pos Position) error {
+	return o.tx(ctx, &event{Type: "gateway", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq, Head: pos.Head}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		_, err := tx.Exec(ctx, `insert into gateways (tenant_id, id, epoch, seq, head) values ($1, $2, $3, $4, $5)
+			on conflict (tenant_id, id) do update set epoch = excluded.epoch, seq = excluded.seq, head = excluded.head`, o.id, gateway, pos.Epoch, pos.Seq, pos.Head)
 		return err
 	})
 }
 
-func (p *Postgres) AddRollback(ctx context.Context, gateway string, pos Position) error {
-	return p.tx(ctx, &event{Type: "ledger_rollback", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq}, func(context.Context, pgx.Tx, uint64) error { return nil })
+func (o *Organisation) AddRollback(ctx context.Context, gateway string, pos Position) error {
+	return o.tx(ctx, &event{Type: "ledger_rollback", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq}, func(context.Context, pgx.Tx, uint64) error { return nil })
 }
 
 // ---- checking
@@ -446,12 +577,8 @@ func same(a, b any) bool {
 // verify checks the hash chain, rebuilds the other tables from the events and
 // compares them. It finds damage and simple edits, not an attacker who rewrites
 // every table.
-func (p *Postgres) verify(ctx context.Context) error {
-	tx, err := p.conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+func (o *Organisation) verify(ctx context.Context, tx pgx.Tx) error {
+	named := false
 	want, positions := map[string]*Release{}, map[string]Position{}
 	rows, err := tx.Query(ctx, entries+"order by seq")
 	if err != nil {
@@ -464,13 +591,18 @@ func (p *Postgres) verify(ctx context.Context) error {
 			return err
 		}
 		var ev event
-		if !e.Follows(p.seq, p.head) || json.Unmarshal(e.Data, &ev) != nil || !apply(ev, want, positions) {
-			return fmt.Errorf("%w: audit event %d", ErrCorrupt, p.seq+1)
+		// A chain that was copied from another organisation names that one.
+		if !e.Follows(o.seq, o.head) || json.Unmarshal(e.Data, &ev) != nil || !apply(ev, want, positions) || ev.Type == "organisation_added" && ev.Tenant != o.id {
+			return fmt.Errorf("%w: audit event %d", ErrCorrupt, o.seq+1)
 		}
-		p.seq, p.head = e.Seq, e.Hash
+		o.seq, o.head = e.Seq, e.Hash
+		named = named || ev.Type == "organisation_added"
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	if !named {
+		return fmt.Errorf("%w: the audit events do not name the organisation", ErrCorrupt)
 	}
 
 	list, err := releases(ctx, tx, "")
@@ -538,71 +670,9 @@ func apply(ev event, releases map[string]*Release, positions map[string]Position
 		r.Status, r.Reason = strings.ToLower(ev.Result.State), ev.Result.Reason
 	case "gateway":
 		positions[ev.Gateway] = Position{ev.Epoch, ev.Seq, ev.Head}
-	case "ledger_rollback":
+	case "ledger_rollback", "organisation_added":
 	default:
 		return false
 	}
 	return true
-}
-
-// ---- structure
-
-func sum(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
-}
-
-// migrate runs the numbered files that the database does not have yet, each in
-// its own transaction.
-func migrate(ctx context.Context, c *pgx.Conn, files fs.FS) error {
-	names, err := fs.Glob(files, "migrations/*.sql") // sorted by name
-	if err != nil {
-		return err
-	}
-	if _, err := c.Exec(ctx, `create schema if not exists ucg;
-		create table if not exists ucg.schema_migrations (version integer primary key, name text not null, sha256 text not null, applied timestamptz not null default now())`); err != nil {
-		return err
-	}
-	rows, err := c.Query(ctx, "select version, name, sha256 from schema_migrations order by version")
-	if err != nil {
-		return err
-	}
-	type migration struct {
-		Version   int
-		Name, Sum string
-	}
-	done, err := pgx.CollectRows(rows, pgx.RowToStructByPos[migration])
-	if err != nil {
-		return err
-	}
-	if len(done) > len(names) {
-		return fmt.Errorf("%w: the database was made by a newer version", ErrMigration)
-	}
-	for i, path := range names {
-		text, err := fs.ReadFile(files, path)
-		if err != nil {
-			return err
-		}
-		m := migration{i + 1, strings.TrimPrefix(path, "migrations/"), sum(text)}
-		if !strings.HasPrefix(m.Name, fmt.Sprintf("%04d_", m.Version)) {
-			return fmt.Errorf("%w: %s should have number %d", ErrMigration, m.Name, m.Version)
-		}
-		if i < len(done) {
-			if done[i] != m {
-				return fmt.Errorf("%w: %s is not the migration that was run", ErrMigration, m.Name)
-			}
-			continue
-		}
-		err = pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, string(text)); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, "insert into schema_migrations (version, name, sha256) values ($1, $2, $3)", m.Version, m.Name, m.Sum)
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("migration %s: %w", m.Name, err)
-		}
-	}
-	return nil
 }

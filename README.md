@@ -40,8 +40,8 @@ go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 ./bin/ucg-server init -dir data -organisation my-company -gateway site-1
 ```
 
-- The server needs an empty PostgreSQL database. Set its address in `data/server/server.json`.
-  See [docs/database.md](docs/database.md).
+- The server needs a PostgreSQL database with two users. Create them and run `ucg-server migrate`
+  first: see [docs/database.md](docs/database.md).
 - `data/offline` holds the CA key. Move it away from both machines.
 - `data/server/policy.json` lists environments and projects. New installations need
   level 2, which arrives with OIDC. For a test, set `min_level` to 1.

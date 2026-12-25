@@ -34,12 +34,16 @@ import (
 const usage = `ucg-server init -dir <dir> [-host names] [-gateway id] [-organisation name]
                 [-database address]
                                        create keys, certificates and settings
+ucg-server migrate -config <file> -owner <address>
+                                       prepare or upgrade the database, as its owner
+ucg-server organisation add -owner <address> -name <n>
+ucg-server organisation list -owner <address>
 ucg-server run -config <file>          run the server
 ucg-server key create -config <file> -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
 `
 
-const defaultDatabase = "postgres:///ucg?host=/var/run/postgresql"
+const defaultDatabase = "postgres:///ucg?host=/var/run/postgresql&user=ucg_server"
 
 type config struct {
 	Organisation string `json:"organisation"`
@@ -67,6 +71,10 @@ func run(args []string) error {
 	switch {
 	case len(args) >= 1 && args[0] == "init":
 		return initialise(args[1:])
+	case len(args) >= 1 && args[0] == "migrate":
+		return migrate(args[1:])
+	case len(args) >= 2 && args[0] == "organisation" && (args[1] == "add" || args[1] == "list"):
+		return organisation(args[1], args[2:])
 	case len(args) >= 1 && args[0] == "run":
 		return serve(args[1:])
 	case len(args) >= 2 && args[0] == "key" && (args[1] == "create" || args[1] == "revoke"):
@@ -138,6 +146,53 @@ func key(action string, args []string) error {
 	return nil
 }
 
+const ownerHelp = "address of the database with the user that owns it; the server never uses it"
+
+func migrate(args []string) error {
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	path := fs.String("config", "server.json", "configuration file")
+	owner := fs.String("owner", "", ownerHelp)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	c, err := load(*path)
+	if err != nil {
+		return err
+	}
+	if *owner == "" {
+		return errors.New("-owner is required")
+	}
+	user, err := store.User(c.Database)
+	if err != nil {
+		return err
+	}
+	if err := store.Migrate(context.Background(), *owner, user, c.Organisation); err != nil {
+		return err
+	}
+	fmt.Printf("The database is ready for organisation %s. The server uses the database user %s.\n", c.Organisation, user)
+	return nil
+}
+
+func organisation(action string, args []string) error {
+	fs := flag.NewFlagSet("organisation "+action, flag.ContinueOnError)
+	owner := fs.String("owner", "", ownerHelp)
+	name := fs.String("name", "", "name of the new organisation")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *owner == "" {
+		return errors.New("-owner is required")
+	}
+	if action == "add" {
+		return store.AddOrganisation(context.Background(), *owner, *name)
+	}
+	list, err := store.Organisations(context.Background(), *owner)
+	for _, n := range list {
+		fmt.Println(n)
+	}
+	return err
+}
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	path := fs.String("config", "server.json", "configuration file")
@@ -182,12 +237,15 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	s, err := server.New(server.Config{Organisation: c.Organisation, Rules: rules, Keys: keyFile(c), SigningKey: sign, Store: db, Log: slog.Default()})
+	defer db.Close()
+	records, err := db.Organisation(context.Background(), c.Organisation)
 	if err != nil {
-		db.Close()
 		return err
 	}
-	defer s.Close()
+	s, err := server.New(server.Config{Organisation: c.Organisation, Rules: rules, Keys: keyFile(c), SigningKey: sign, Store: records, Log: slog.Default()})
+	if err != nil {
+		return err
+	}
 	h := &http.Server{Addr: c.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -212,7 +270,7 @@ func initialise(args []string) error {
 	gw := fs.String("gateway", "gateway-1", "gateway identity")
 	org := fs.String("organisation", "my-organisation", "organisation")
 	listen := fs.String("listen", "127.0.0.1:8443", "address to listen on")
-	database := fs.String("database", defaultDatabase, "address of an empty PostgreSQL database")
+	database := fs.String("database", defaultDatabase, "address of the PostgreSQL database, with the server's own user")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -255,7 +313,10 @@ func initialise(args []string) error {
 	if err != nil {
 		return err
 	}
-	js := func(v any) []byte { b, _ := json.MarshalIndent(v, "", "  "); return append(b, '\n') }
+	js := func(v any) []byte {
+		b, _ := json.MarshalIndent(v, "", "  ")
+		return append(bytes.ReplaceAll(b, []byte(`\u0026`), []byte("&")), '\n') // for people who edit the file
+	}
 	files := []struct {
 		name string
 		data []byte

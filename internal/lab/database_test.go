@@ -22,7 +22,7 @@ import (
 // connections allows or refuses connections to the lab's database, and ends the open ones.
 func connections(t *testing.T, l *Lab, allow string) {
 	t.Helper()
-	u, err := url.Parse(l.Database)
+	u, err := url.Parse(l.Database.Admin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestDatabaseLostDuringDeployment(t *testing.T) {
 // authorized later, when nobody expects a deployment any more.
 func TestAbandonedRequests(t *testing.T) {
 	l, art := build(t)
-	c, err := pgx.Connect(ctx, l.Database)
+	c, err := pgx.Connect(ctx, l.Database.Admin)
 	if err != nil {
 		t.Fatal(err)
 	}

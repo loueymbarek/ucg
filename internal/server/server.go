@@ -54,7 +54,7 @@ type Config struct {
 	Engine       policy.Engine // defaults to Rules
 	Keys         KeyFile
 	SigningKey   ed25519.PrivateKey
-	Store        store.Store // closed by the server
+	Store        store.Store // of the same organisation
 	Log          *slog.Logger
 	Now          func() time.Time
 }
@@ -93,9 +93,6 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v1/gateways/{gateway}/results", s.result)
 	return s, nil
 }
-
-// Close releases the store.
-func (s *Server) Close() error { return s.cfg.Store.Close() }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)

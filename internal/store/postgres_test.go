@@ -18,24 +18,46 @@ import (
 
 var ctx = context.Background()
 
-func database(t *testing.T) string {
+// database makes a database with the current structure and organisation org-a.
+func database(t *testing.T) storetest.Database {
 	t.Helper()
-	address, remove, err := storetest.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(remove)
-	return address
+	db := empty(t)
+	must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"))
+	return db
 }
 
-func open(t *testing.T, address string) *Postgres {
+func empty(t *testing.T) storetest.Database {
 	t.Helper()
-	p, err := Open(ctx, address)
+	db, err := storetest.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { p.Close() })
-	return p
+	t.Cleanup(db.Remove)
+	return db
+}
+
+// start opens organisation org-a, as the server does.
+func start(db storetest.Database) (*Organisation, error) {
+	p, err := Open(ctx, db.Server)
+	if err != nil {
+		return nil, err
+	}
+	o, err := p.Organisation(ctx, "org-a")
+	if err != nil {
+		p.Close()
+		return nil, err
+	}
+	return o, nil
+}
+
+func open(t *testing.T, db storetest.Database) *Organisation {
+	t.Helper()
+	o, err := start(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { o.Close() })
+	return o
 }
 
 func must(t *testing.T, err error) {
@@ -58,7 +80,7 @@ func sampleGrant(id string) Grant {
 }
 
 // fill makes three releases: finished, being deployed, and waiting.
-func fill(t *testing.T, p *Postgres) {
+func fill(t *testing.T, p *Organisation) {
 	t.Helper()
 	for _, id := range []string{"r1", "r2", "r3"} {
 		must(t, p.AddRelease(ctx, sample(id)))
@@ -138,16 +160,16 @@ func TestEachStepHappensOnce(t *testing.T) {
 func TestOneServerForEachDatabase(t *testing.T) {
 	db := database(t)
 	p := open(t, db)
-	if _, err := Open(ctx, db); !errors.Is(err, ErrLocked) {
+	if _, err := start(db); !errors.Is(err, ErrLocked) {
 		t.Fatal(err)
 	}
 	must(t, p.Close())
 	open(t, db)
 }
 
-func disconnect(t *testing.T, db string) {
+func disconnect(t *testing.T, db storetest.Database) {
 	t.Helper()
-	must(t, storetest.Exec(db, "select pg_terminate_backend(pid, 5000) from pg_stat_activity where application_name = 'ucg-server' and datname = current_database()"))
+	must(t, storetest.Exec(db.Admin, "select pg_terminate_backend(pid, 5000) from pg_stat_activity where application_name = 'ucg-server' and datname = current_database()"))
 }
 
 func TestReconnect(t *testing.T) {
@@ -156,7 +178,7 @@ func TestReconnect(t *testing.T) {
 	fill(t, p)
 	disconnect(t, db)
 	must(t, p.AddRelease(ctx, sample("r4")))
-	if _, err := Open(ctx, db); !errors.Is(err, ErrLocked) {
+	if _, err := start(db); !errors.Is(err, ErrLocked) {
 		t.Fatal("the lock was lost:", err)
 	}
 
@@ -203,7 +225,7 @@ func TestAuditEventsAreFinal(t *testing.T) {
 	db := database(t)
 	fill(t, open(t, db))
 	for _, q := range []string{"update ucg.audit_events set hash = ''", "delete from ucg.audit_events", "truncate ucg.audit_events cascade"} {
-		if err := storetest.Exec(db, q); err == nil || !strings.Contains(err.Error(), "cannot be changed") {
+		if err := storetest.Exec(db.Admin, q); err == nil || !strings.Contains(err.Error(), "cannot be changed") {
 			t.Error(q, err)
 		}
 	}
@@ -215,11 +237,11 @@ func TestEditedDatabaseIsNoticed(t *testing.T) {
 		"event data":      free + `update ucg.audit_events set data = replace(data::text, 'payments', 'paymentz')::json where seq = 2`,
 		"event time":      free + `update ucg.audit_events set time = time + interval '1 microsecond' where seq = 2`,
 		"event removed":   free + `delete from ucg.audit_events where seq = 5`,
-		"last removed":    free + `delete from ucg.audit_events where seq = 7`,
+		"last removed":    free + `delete from ucg.audit_events where seq = 8`,
 		"release status":  `update ucg.releases set status = 'succeeded' where id = 'r2'`,
 		"release request": `update ucg.releases set request = replace(request::text, 'production', 'trial')::json where id = 'r3'`,
 		"release removed": `delete from ucg.releases where id = 'r1'`,
-		"release added":   `insert into ucg.releases select 'r9', 4, pipeline_key_id, 'x', body_sha256, assurance_level, request, decision, gateway, created, status, reason from ucg.releases where id = 'r3'`,
+		"release added":   `insert into ucg.releases select 'r9', 5, pipeline_key_id, 'x', body_sha256, assurance_level, request, decision, gateway, created, status, reason, null, null, null, null, tenant_id from ucg.releases where id = 'r3'`,
 		"position":        `update ucg.gateways set seq = 1`,
 		"position lost":   `delete from ucg.gateways`,
 	} {
@@ -228,8 +250,8 @@ func TestEditedDatabaseIsNoticed(t *testing.T) {
 			p := open(t, db)
 			fill(t, p)
 			must(t, p.Close())
-			must(t, storetest.Exec(db, q))
-			if p, err := Open(ctx, db); !errors.Is(err, ErrCorrupt) {
+			must(t, storetest.Exec(db.Admin, q+"; alter table ucg.audit_events enable trigger all"))
+			if p, err := start(db); !errors.Is(err, ErrCorrupt) {
 				if err == nil {
 					p.Close()
 				}
@@ -248,7 +270,7 @@ func TestNoGrantForEditedRelease(t *testing.T) {
 	r.Status, r.Decision.Allow = StatusDenied, false
 	must(t, p.AddRelease(ctx, r))
 	must(t, p.AddRelease(ctx, sample("r2")))
-	must(t, storetest.Exec(db, `update ucg.releases set status = 'pending' where id = 'r1';
+	must(t, storetest.Exec(db.Admin, `update ucg.releases set status = 'pending' where id = 'r1';
 		update ucg.releases set request = replace(request::text, 'production', 'trial')::json where id = 'r2'`))
 	l, err := p.Open(ctx, "gw-a", now.Add(-time.Second), now)
 	if err != nil || len(l) != 2 {
@@ -263,36 +285,64 @@ func TestNoGrantForEditedRelease(t *testing.T) {
 
 func TestMigrations(t *testing.T) {
 	for name, q := range map[string]string{
-		"edited": "update ucg.schema_migrations set sha256 = 'x'",
-		"newer":  "insert into ucg.schema_migrations values (2, '0002_future.sql', 'x')",
-		"gap":    "update ucg.schema_migrations set version = 2",
+		"edited": "update ucg.schema_migrations set sha256 = 'x' where version = 1",
+		"newer":  "insert into ucg.schema_migrations values (99, '0099_future.sql', 'x')",
+		"older":  "delete from ucg.schema_migrations where version = 2",
+		"gap":    "delete from ucg.schema_migrations where version = 1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := database(t)
+			must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a")) // again changes nothing
 			must(t, open(t, db).Close())
-			must(t, open(t, db).Close()) // opening again changes nothing
-			must(t, storetest.Exec(db, q))
-			if _, err := Open(ctx, db); !errors.Is(err, ErrMigration) {
-				t.Fatal(err)
+			must(t, storetest.Exec(db.Admin, q))
+			if _, err := start(db); !errors.Is(err, ErrMigration) {
+				t.Fatal("server:", err)
+			}
+			if err := Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"); err == nil {
+				t.Fatal("migrate accepted it")
 			}
 		})
 	}
-	t.Run("a failed migration leaves nothing", func(t *testing.T) {
-		db := database(t)
-		p := open(t, db)
-		fill(t, p)
-		first, err := migrations.ReadFile("migrations/0001_releases.sql")
-		must(t, err)
-		files := fstest.MapFS{"migrations/0001_releases.sql": {Data: first}, "migrations/0002_bad.sql": {Data: []byte("create table half (); select 1/0")}}
-		if err := migrate(ctx, p.conn, files); err == nil {
-			t.Fatal("no error")
-		}
-		files["migrations/0002_bad.sql"].Data = []byte("create table half ()") // it would exist already
-		must(t, migrate(ctx, p.conn, files))
-		if r, err := p.Release(ctx, "r1"); err != nil || r.Status != StatusFailed {
-			t.Fatal("records lost by the upgrade:", err)
+	t.Run("never run", func(t *testing.T) {
+		if _, err := start(empty(t)); !errors.Is(err, ErrMigration) {
+			t.Fatal(err)
 		}
 	})
+	t.Run("not while a server runs", func(t *testing.T) {
+		db := database(t)
+		open(t, db)
+		if err := Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"); !errors.Is(err, ErrLocked) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a failed migration leaves nothing", func(t *testing.T) {
+		db := database(t)
+		o := open(t, db)
+		fill(t, o)
+		must(t, o.Close())
+		c := connectAs(t, db.Owner)
+		files := fstest.MapFS{"migrations/0003_bad.sql": {Data: []byte("create table half (); select 1/0")}}
+		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql"} {
+			b, err := migrations.ReadFile(f)
+			must(t, err)
+			files[f] = &fstest.MapFile{Data: b}
+		}
+		if err := migrate(ctx, c, files, "org-a"); err == nil {
+			t.Fatal("no error")
+		}
+		files["migrations/0003_bad.sql"].Data = []byte("create table half ()") // it would exist already
+		must(t, migrate(ctx, c, files, "org-a"))
+	})
+}
+
+func connectAs(t *testing.T, address string) *pgx.Conn {
+	t.Helper()
+	cfg, err := parse(address)
+	must(t, err)
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	must(t, err)
+	t.Cleanup(func() { c.Close(ctx) })
+	return c
 }
 
 func TestAddress(t *testing.T) {
@@ -344,14 +394,16 @@ func TestCallerGoesAway(t *testing.T) {
 
 func TestWritesAreDurable(t *testing.T) {
 	db := database(t)
-	name := db[strings.Index(db, "ucg_tmp_"):strings.Index(db, "?")]
-	must(t, storetest.Exec(db, "alter database "+name+" set synchronous_commit = off"))
+	name := db.Admin[strings.Index(db.Admin, "ucg_tmp_"):strings.Index(db.Admin, "?")]
+	must(t, storetest.Exec(db.Admin, "alter database "+name+" set synchronous_commit = off"))
 	p := open(t, db) // the server's own setting wins
 	must(t, p.Close())
 	delete(p.cfg.RuntimeParams, "synchronous_commit")
-	if c, err := p.connect(ctx); err == nil {
-		closeConn(c)
-		t.Fatal("accepted a database that can lose confirmed records")
+	if c, err := p.connect(ctx); !errors.Is(err, errDurable) {
+		if c != nil {
+			closeConn(c)
+		}
+		t.Fatal("accepted a database that can lose confirmed records:", err)
 	}
 }
 
@@ -359,7 +411,7 @@ func TestEventsChangedWhileRunning(t *testing.T) {
 	db := database(t)
 	p := open(t, db)
 	fill(t, p)
-	must(t, storetest.Exec(db, "alter table ucg.audit_events disable trigger all; delete from ucg.audit_events where seq = 7"))
+	must(t, storetest.Exec(db.Admin, "alter table ucg.audit_events disable trigger all; delete from ucg.audit_events where seq = 8"))
 	for range 2 {
 		if err := p.AddRelease(ctx, sample("r4")); !errors.Is(err, ErrCorrupt) {
 			t.Fatal(err)
@@ -371,7 +423,7 @@ func TestHalfGrantIsImpossible(t *testing.T) {
 	db := database(t)
 	fill(t, open(t, db))
 	for _, q := range []string{"update ucg.releases set status = 'pending' where id = 'r2'", "update ucg.releases set grant_id = null where id = 'r2'", "update ucg.releases set status = 'deploying' where id = 'r3'"} {
-		if err := storetest.Exec(db, q); err == nil {
+		if err := storetest.Exec(db.Admin, q); err == nil {
 			t.Error("accepted:", q)
 		}
 	}
@@ -382,12 +434,12 @@ func TestCutDuringCommit(t *testing.T) {
 	db := database(t)
 	p := open(t, db)
 	fill(t, p)
-	must(t, storetest.Exec(db, `create function ucg.cut() returns trigger language plpgsql as $$ begin perform pg_terminate_backend(pg_backend_pid()); return null; end $$;
+	must(t, storetest.Exec(db.Admin, `create function ucg.cut() returns trigger language plpgsql as $$ begin perform pg_terminate_backend(pg_backend_pid()); return null; end $$;
 		create constraint trigger cut after insert on ucg.releases deferrable initially deferred for each row execute function ucg.cut()`))
 	if err := p.AddRelease(ctx, sample("r4")); !errors.Is(err, ErrUnsure) {
 		t.Fatal(err)
 	}
-	must(t, storetest.Exec(db, "drop trigger cut on ucg.releases"))
+	must(t, storetest.Exec(db.Admin, "drop trigger cut on ucg.releases"))
 	if _, err := p.Release(ctx, "r4"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}

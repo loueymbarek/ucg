@@ -82,9 +82,17 @@ var (
 	ErrCorrupt = errors.New("the database was damaged, edited or restored")
 	// ErrMigration means that this program and the database do not fit together.
 	ErrMigration = errors.New("the database structure does not fit this program")
+	// ErrNoOrganisation means that the database has no organisation with this name.
+	ErrNoOrganisation = errors.New("this organisation is not in the database; add it with: ucg-server organisation add")
+	// ErrPowerful means that the server's database user could get around the separation.
+	ErrPowerful = errors.New("the server needs its own database user with only the rights that ucg-server migrate gives")
+	// ErrUnprotected means that a protection of the tables was removed or forgotten.
+	ErrUnprotected = errors.New("a table lost its row-level security, or the audit events lost their protection")
+
+	errDurable = errors.New("the database does not write safely to disk: fsync and synchronous_commit must be on")
 )
 
-// Store is what the server needs. Each change is saved with its audit event, or
+// Store is what the server needs, for one organisation. Each change is saved with its audit event, or
 // not at all. After ErrUnsure it is one of the two, and reading again shows which.
 type Store interface {
 	// Release returns ErrNotFound when there is none.
@@ -105,5 +113,4 @@ type Store interface {
 	SetPosition(ctx context.Context, gateway string, p Position) error
 	// AddRollback records that a gateway showed an old ledger.
 	AddRollback(ctx context.Context, gateway string, p Position) error
-	Close() error
 }

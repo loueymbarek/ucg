@@ -11,11 +11,23 @@ trap cleanup EXIT
 fail() { echo "FAILED: $*" >&2; cat "$work"/*.log >&2 || true; exit 1; }
 port=${UCG_TEST_PORT:-18443}
 
-"${sql[@]}" "create database $db"
+for u in ucg_test_owner ucg_test_server; do
+  "${sql[@]}" "do \$\$ begin create role $u login; exception when duplicate_object or unique_violation then null; end \$\$"
+done
+"${sql[@]}" "create database $db owner ucg_test_owner"
+admin="${UCG_TEST_DATABASE/ucg_test/$db}"; owner="${admin/user=ucg/user=ucg_test_owner}"
 go build -o "$work/bin/" ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 PATH="$work/bin:$PATH"
 i="$work/install"
-ucg-server init -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${UCG_TEST_DATABASE/ucg_test/$db}" >/dev/null
+ucg-server init -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
+no() { if timeout 10 ucg-server "${@:2}" >/dev/null 2>"$work/out"; then fail "accepted: $1"; fi; grep -q "$1" "$work/out" || fail "$1: $(cat "$work/out")"; }
+no "migrate" run -config "$i/server/server.json"
+ucg-server migrate -config "$i/server/server.json" -owner "$owner" >/dev/null
+ucg-server organisation add -owner "$owner" -name client-b
+[ "$(ucg-server organisation list -owner "$owner" | xargs)" = "client-b demo" ] || fail "organisations"
+jq --arg d "$owner" '.database=$d' "$i/server/server.json" > "$i/server/owner.json"
+no "own database user" run -config "$i/server/owner.json"
+echo "ok: two organisations, and the server refuses a powerful database user"
 [ ! -e "$i/gateway/grant-signing.key" ] && [ ! -e "$i/server/gateway.key" ] || fail "server and gateway share a secret"
 
 mkdir -p "$i/gateway/artifacts" "$i/gateway/secrets" "$work/prod"
@@ -85,7 +97,6 @@ code=0; ucg release request -project payments -environment production -artifact 
 [ $code = 20 ] || fail "server down gave $code"
 echo "ok: server down, nothing authorized, exit code 20"
 touch "$i/server/state/audit.jsonl"
-if timeout 10 ucg-server run -config "$i/server/server.json" 2>"$work/out"; then fail "started with an old audit file"; fi
-grep -q "not imported" "$work/out" || fail "old audit file: $(cat "$work/out")"
+no "not imported" run -config "$i/server/server.json"
 echo "ok: records of an earlier version are not silently ignored"
 echo "ALL END-TO-END CHECKS PASSED"

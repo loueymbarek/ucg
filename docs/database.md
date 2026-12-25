@@ -5,30 +5,67 @@ PostgreSQL 16. The gateway does not use this database; it has its own ledger fil
 
 ## Prepare
 
-Create an empty database and a user that owns it, for this server only:
+Use two database users. The **owner** changes the structure. The **server** user only reads, adds and
+updates what the server needs; it cannot delete, and cannot change an audit event.
 
 ```sh
-sudo -u postgres createuser ucg
-sudo -u postgres createdb -O ucg ucg
+sudo -u postgres createuser ucg_owner
+sudo -u postgres createuser ucg_server
+sudo -u postgres createdb -O ucg_owner ucg
 ```
 
-Set `"database"` in `server.json`. On the same machine, use the socket:
-`postgres:///ucg?host=/var/run/postgresql&user=ucg`. On another machine, encryption with a checked
-certificate is required: `postgres://ucg@db.example.tn/ucg?sslmode=verify-full&sslrootcert=/path/ca.crt`.
+PostgreSQL must let each of them sign in, for example with a password or a mapping in `pg_ident.conf`.
+**The system account that runs the server must not be able to sign in as the owner.** Otherwise someone
+who takes over the server could remove every protection. Run `migrate` and `organisation` from an
+administrator's account, and keep the owner's password out of the server's password file.
+Put the address with the **server** user in `"database"` in `server.json`, and never the owner's. On the
+same machine, use the socket: `postgres:///ucg?host=/var/run/postgresql&user=ucg_server`. On another machine, encryption with a checked
+certificate is required: `postgres://ucg_server@db.example.tn/ucg?sslmode=verify-full&sslrootcert=/path/ca.crt`.
 Do not write a password in the address. Use a password file: `&passfile=/path/pgpass`.
+
+Then prepare the database. This makes the tables, the organisation named in `server.json`, and the
+rights of the server user:
+
+```sh
+ucg-server migrate -config server.json -owner "postgres:///ucg?host=/var/run/postgresql&user=ucg_owner"
+```
+
+The server refuses to start if its user is an administrator, owns the tables or has more rights than
+these, and if a table lost its protection.
 
 Connect directly, not through a pooler in transaction mode.
 
 ## Upgrade and go back
 
-The server runs missing migrations when it starts, each completely or not at all. It refuses to start
-if a migration was edited or the database was made by a newer version. **Make a backup before each
+Stop the server, run `ucg-server migrate` of the new version, and start it. Each migration runs
+completely or not at all. The server refuses to start if one is missing or was edited, or if the
+database was made by a newer version. **Make a backup before each
 upgrade.** There are no automatic steps back: to go back, stop the server, restore that backup and start
 the old version.
 
+From the version with one organisation: keep its database user as the owner, create `ucg_server`, and
+change `"database"` to the new user. All records go to the organisation in `server.json`.
+
+## Several organisations
+
+```sh
+ucg-server organisation add  -owner <owner's address> -name client-b
+ucg-server organisation list -owner <owner's address>
+```
+
+Each row names its organisation, and PostgreSQL shows a transaction only the rows of the organisation
+that it named. A forgotten filter in the code therefore shows nothing of another client. Each
+organisation has its own audit chain. A name cannot be changed later.
+
+**What this does not stop:** the server chooses the organisation. An attacker who controls the whole
+server program, or a database administrator, can reach every organisation in that database. A client
+that needs more can have its own server and database.
+
+One running server still works for one organisation, the one in `server.json`.
+
 ## Backup and restore
 
-Use `pg_dump` or your usual PostgreSQL backup. Stop the server before a restore.
+Use `pg_dump` as an administrator (other users see no rows) or your usual PostgreSQL backup. Stop the server before a restore.
 
 After restoring an **older** copy, the server has forgotten the newest releases. The gateway still
 refuses to deploy a request twice, but a pipeline that repeats a forgotten request gets a new release.
