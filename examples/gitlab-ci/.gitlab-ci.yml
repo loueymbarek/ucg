@@ -1,0 +1,12 @@
+# UCG_KEY: masked and protected CI/CD variable. UCG_CA: CI/CD variable of type "File".
+# The job image needs the ucg program. The build job must put app.tar in the
+# artifact folder that the gateway reads.
+deploy_production:
+  stage: deploy
+  variables:
+    UCG_SERVER: https://ucg.example.tn:8443
+  script:
+    - DIGEST=$(ucg digest app.tar)
+    - ucg release request -project payments -environment production -artifact "file:app.tar@$DIGEST"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs every check and prints little, so that an agent does not spend tokens on
+# passing tests. Only failures are shown in detail.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+bad=0
+step() { # name, command...
+  local name=$1 out; shift
+  if out=$("$@" 2>&1); then echo "ok    $name"; else
+    echo "FAIL  $name"; echo "$out" | grep -v 'no test files' | grep -vE '^ok ' | tail -n 60; bad=1; fi
+}
+format() { local f; f=$(gofmt -l .) || return 1; [ -z "$f" ] || { echo "run gofmt -w on: $f"; return 1; }; }
+step "format" format
+step "vet" go vet ./...
+step "tests" go test -race ./...
+step "attack lab" go run ./cmd/attack-lab
+[ "${1:-}" = all ] && step "end to end" ./scripts/e2e.sh
+exit $bad

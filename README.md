@@ -1,0 +1,79 @@
+# Universal CI/CD Security Guardian (UCG)
+
+A gate between any CI/CD pipeline and production. The pipeline asks for a release.
+A separate gateway deploys that exact artifact, once. The pipeline never gets the
+production password.
+
+> **Early development. Do not protect a real production with it yet.** This is the
+> first working part. It has not been reviewed by an outside security expert.
+
+## See it work
+
+You need Go 1.25 or newer on Linux. There is nothing else to download.
+
+```sh
+go run ./cmd/attack-lab    # one good release, five attacks blocked
+./scripts/e2e.sh           # the three real programs together (needs jq and curl)
+go test -race ./...        # all tests
+```
+
+## How it works
+
+```
+any pipeline ──request──▶ ucg-server ──signed one-time grant──▶ ucg-gateway ──▶ production
+             ◀──result───  (no production password)              (own ledger, own list)
+```
+
+1. The pipeline names one artifact by its sha256 digest. Tags are refused.
+2. The server checks the pipeline key and the policy.
+3. The gateway collects a signed grant that is valid for 10 minutes, for itself only.
+4. The gateway checks the grant, writes it to its ledger, copies the artifact and
+   checks its digest. Only then does it read the production password.
+5. It runs a deployment command registered by an administrator, without a shell.
+
+## Install it for a test
+
+```sh
+go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
+./bin/ucg-server init -dir data -organisation my-company -gateway site-1
+```
+
+- `data/offline` holds the CA key. Move it away from both machines.
+- `data/server/policy.json` lists environments and projects. New installations need
+  level 2, which arrives with OIDC. For a test, set `min_level` to 1.
+- `data/gateway/gateway.json` needs at least one registered command.
+  See [examples/deploy](examples/deploy).
+
+```sh
+./bin/ucg-server run -config data/server/server.json
+./bin/ucg-gateway -config data/gateway/gateway.json run
+./bin/ucg-server key create -config data/server/server.json -project payments -name gitlab
+```
+
+Then copy an example for [GitLab CI](examples/gitlab-ci/.gitlab-ci.yml),
+[Jenkins](examples/jenkins/Jenkinsfile) or [any script](examples/plain-script/release.sh).
+
+**The gate only works if the pipeline has no other way in.** Remove production
+passwords from your CI variables and change them.
+
+## Exit codes of `ucg`
+
+| Code | Meaning |
+|---|---|
+| 0 | Deployed (or accepted, with `-wait=false`) |
+| 2 | The request itself is wrong |
+| 10 | Denied |
+| 11 | Reserved: waiting for approval |
+| 12 | Not deployed: blocked or failed at the gateway |
+| 13 | Result unknown: check production |
+| 20 | UCG is not available; nothing new was authorized |
+
+## After restoring a gateway backup
+
+Always run `ucg-gateway -config <file> new-epoch` before starting it. An old ledger
+has forgotten which grants were used. The gateway notices most old copies and refuses
+to work, but it cannot notice a copy that is only one deployment old.
+
+## What is missing
+
+See [docs/status.md](docs/status.md). Licence: Apache 2.0.

@@ -1,0 +1,19 @@
+// Needs two credentials: "ucg-key" (secret text) and "ucg-ca" (secret file).
+pipeline {
+  agent any
+  environment { UCG_SERVER = 'https://ucg.example.tn:8443' }
+  stages {
+    stage('Deploy') {
+      steps {
+        withCredentials([string(credentialsId: 'ucg-key', variable: 'UCG_KEY'),
+                         file(credentialsId: 'ucg-ca', variable: 'UCG_CA')]) {
+          sh '''
+            DIGEST=$(ucg digest app.tar)
+            ucg release request -project payments -environment production \
+              -artifact "file:app.tar@$DIGEST"
+          '''
+        }
+      }
+    }
+  }
+}

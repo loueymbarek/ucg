@@ -1,0 +1,9 @@
+/bin/
+/data/
+*.key
+*.jsonl
+/.review.diff
+/.claude/settings.local.json
+/.claude/skills/
+/.dev/
+/UCG_PROJECT_BOOK.md

@@ -1,0 +1,252 @@
+// Command ucg asks for releases from any pipeline that can run a program.
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"guardian/internal/artifact"
+	"guardian/internal/ids"
+	"guardian/internal/pki"
+)
+
+// Exit codes, documented in the specification.
+const (
+	exitDeployed    = 0
+	exitUsage       = 2
+	exitDenied      = 10
+	exitFailed      = 12
+	exitUnknown     = 13
+	exitUnavailable = 20
+)
+
+const usage = `ucg asks UCG for a release.
+
+  ucg digest <file>            print the sha256 digest of a file
+  ucg release request [flags]  ask for a release and wait for the result
+
+The pipeline key is read from UCG_KEY. Never put it on the command line.
+`
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, out, errw io.Writer) int {
+	switch {
+	case len(args) == 2 && args[0] == "digest":
+		d, err := artifact.HashFile(args[1])
+		if err != nil {
+			fmt.Fprintln(errw, "ucg:", err)
+			return exitUsage
+		}
+		fmt.Fprintln(out, d)
+		return 0
+	case len(args) >= 2 && args[0] == "release" && args[1] == "request":
+		return request(args[2:], out, errw)
+	}
+	fmt.Fprint(errw, usage)
+	return exitUsage
+}
+
+type params map[string]string
+
+func (p params) String() string { return "" }
+func (p params) Set(s string) error {
+	k, v, ok := strings.Cut(s, "=")
+	if !ok {
+		return errors.New("use name=value")
+	}
+	if _, twice := p[k]; twice {
+		return errors.New("parameter given twice")
+	}
+	p[k] = v
+	return nil
+}
+
+// firstEnv finds the commit or run number in the variables of common CI systems.
+func firstEnv(names ...string) string {
+	for _, n := range names {
+		if v := os.Getenv(n); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+type release struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason"`
+	Level    int    `json:"assurance_level"`
+	Decision struct {
+		Reasons   []string `json:"reasons"`
+		WouldDeny bool     `json:"would_deny"`
+	} `json:"decision"`
+}
+
+func request(args []string, out, errw io.Writer) int {
+	fs := flag.NewFlagSet("ucg release request", flag.ContinueOnError)
+	fs.SetOutput(errw)
+	p := params{}
+	server := fs.String("server", os.Getenv("UCG_SERVER"), "server address, or UCG_SERVER")
+	ca := fs.String("ca", os.Getenv("UCG_CA"), "file with the server's CA certificate, or UCG_CA")
+	project := fs.String("project", "", "project")
+	environment := fs.String("environment", "", "environment")
+	art := fs.String("artifact", "", "artifact with digest: file:<name>@sha256:... or <image>@sha256:...")
+	commit := fs.String("commit", firstEnv("CI_COMMIT_SHA", "GITHUB_SHA", "GIT_COMMIT", "BUILD_SOURCEVERSION", "CIRCLE_SHA1", "BITBUCKET_COMMIT"), "source revision")
+	runID := fs.String("run", firstEnv("CI_PIPELINE_ID", "GITHUB_RUN_ID", "BUILD_TAG", "BUILD_BUILDID", "CIRCLE_WORKFLOW_ID", "BITBUCKET_BUILD_NUMBER"), "pipeline run")
+	wait := fs.Bool("wait", true, "wait for the result")
+	limit := fs.Duration("timeout", 15*time.Minute, "how long to wait")
+	fs.Var(p, "param", "deployment parameter name=value (can be repeated)")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	key := strings.TrimSpace(os.Getenv("UCG_KEY"))
+	if fs.NArg() > 0 || key == "" || !strings.HasPrefix(*server, "https://") {
+		fmt.Fprintln(errw, "ucg: UCG_KEY and an https:// server address are required, and no extra arguments")
+		return exitUsage
+	}
+	if _, err := artifact.Parse(*art); err != nil {
+		fmt.Fprintln(errw, "ucg:", err)
+		return exitUsage
+	}
+	conf := &tls.Config{MinVersion: tls.VersionTLS13}
+	if *ca != "" {
+		pool, err := pki.Pool(*ca)
+		if err != nil {
+			fmt.Fprintln(errw, "ucg:", err)
+			return exitUsage
+		}
+		conf.RootCAs = pool
+	}
+	c := &client{base: strings.TrimRight(*server, "/") + "/api/v1/release-requests", key: key, idem: ids.New(""),
+		http: &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: conf},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	body, err := json.Marshal(map[string]any{"project": *project, "environment": *environment, "artifact": *art, "commit": *commit, "run_id": *runID, "params": p})
+	if err != nil {
+		fmt.Fprintln(errw, "ucg:", err)
+		return exitUsage
+	}
+
+	// The idempotency key makes a repeated send safe.
+	var rel release
+	for try := 1; ; try++ {
+		rel, err = c.send("POST", "", body)
+		if err == nil || try == 4 || !temporary(err) {
+			break
+		}
+		time.Sleep(time.Duration(try) * time.Second)
+	}
+	if err != nil {
+		return explain(err, errw)
+	}
+	fmt.Fprintf(out, "release %s: %s, assurance level L%d\n", rel.ID, rel.Status, rel.Level)
+	if rel.Decision.WouldDeny {
+		fmt.Fprintf(out, "observe mode: this would be denied in enforce mode: %s\n", strings.Join(rel.Decision.Reasons, "; "))
+	}
+
+	end := time.Now().Add(*limit)
+	for {
+		switch rel.Status {
+		case "succeeded":
+			fmt.Fprintln(out, "deployed")
+			return exitDeployed
+		case "denied":
+			fmt.Fprintln(errw, "denied:", strings.Join(rel.Decision.Reasons, "; "))
+			return exitDenied
+		case "failed":
+			fmt.Fprintln(errw, "not deployed:", rel.Reason)
+			return exitFailed
+		case "unknown":
+			fmt.Fprintln(errw, "result unknown:", rel.Reason)
+			return exitUnknown
+		case "expired":
+			fmt.Fprintln(errw, "not deployed:", rel.Reason)
+			return exitUnavailable
+		}
+		if !*wait {
+			return 0
+		}
+		if time.Now().After(end) {
+			fmt.Fprintf(errw, "stopped waiting while the release was %s; it can still finish. Release: %s\n", rel.Status, rel.ID)
+			return exitUnknown
+		}
+		time.Sleep(time.Second)
+		next, err := c.send("GET", "/"+rel.ID, nil)
+		if err == nil {
+			rel = next
+		} else if !temporary(err) {
+			return explain(err, errw)
+		}
+	}
+}
+
+type client struct {
+	base, key, idem string
+	http            *http.Client
+}
+
+type apiError struct {
+	Status        int
+	Code, Message string
+}
+
+func (e *apiError) Error() string { return e.Message }
+
+func (c *client) send(method, path string, body []byte) (release, error) {
+	var rel release
+	req, err := http.NewRequest(method, c.base+path, bytes.NewReader(body))
+	if err != nil {
+		return rel, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("Content-Type", "application/json")
+	if method == "POST" {
+		req.Header.Set("Idempotency-Key", c.idem)
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return rel, err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return rel, err
+	}
+	if res.StatusCode/100 != 2 {
+		var e struct{ Error apiError }
+		if json.Unmarshal(b, &e) != nil || e.Error.Code == "" {
+			e.Error = apiError{Code: "HTTP", Message: "the server answered " + res.Status}
+		}
+		e.Error.Status = res.StatusCode
+		return rel, &e.Error
+	}
+	return rel, json.Unmarshal(b, &rel)
+}
+
+func temporary(err error) bool {
+	var e *apiError
+	return !errors.As(err, &e) || e.Status >= 500 || e.Status == 429
+}
+
+func explain(err error, w io.Writer) int {
+	var e *apiError
+	switch {
+	case !errors.As(err, &e), e.Status >= 500, e.Status == 429:
+		fmt.Fprintln(w, "UCG is not available:", err)
+		return exitUnavailable
+	case e.Status == 401, e.Status == 403:
+		fmt.Fprintln(w, "denied:", e.Message)
+		return exitDenied
+	}
+	fmt.Fprintln(w, "request refused:", e.Message)
+	return exitUsage
+}

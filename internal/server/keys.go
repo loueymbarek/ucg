@@ -1,0 +1,135 @@
+//go:build unix
+
+package server
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"guardian/internal/ids"
+)
+
+// PipelineKey identifies one pipeline without OIDC. It gives level L1.
+type PipelineKey struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Project string    `json:"project"`
+	Hash    string    `json:"sha256"` // the key itself is never stored
+	Expires time.Time `json:"expires"`
+	Revoked bool      `json:"revoked,omitempty"`
+}
+
+// KeyFile stores pipeline keys. It is read on every request, so revoking a key
+// takes effect at once.
+type KeyFile struct{ Path string }
+
+const keyPrefix = "ucgk_"
+
+func (k KeyFile) load() ([]PipelineKey, error) {
+	b, err := os.ReadFile(k.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []PipelineKey
+	return out, json.Unmarshal(b, &out)
+}
+
+// update changes the file atomically, under a lock, so that two commands cannot
+// overwrite each other's change.
+func (k KeyFile) update(change func([]PipelineKey) ([]PipelineKey, error)) error {
+	lock, err := os.OpenFile(k.Path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	keys, err := k.load()
+	if err != nil {
+		return err
+	}
+	if keys, err = change(keys); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(keys, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(k.Path), ".keys-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(append(b, '\n'))
+	err = errors.Join(err, tmp.Sync(), tmp.Close())
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), k.Path)
+}
+
+// Create makes a key and returns it. It can never be shown again.
+func (k KeyFile) Create(project, name string, life time.Duration) (string, PipelineKey, error) {
+	if !ids.ValidName(project) || !ids.ValidName(name) {
+		return "", PipelineKey{}, errors.New("project and name must use lower-case letters, digits and hyphens")
+	}
+	if life <= 0 || life > 366*24*time.Hour {
+		return "", PipelineKey{}, errors.New("a key must expire within one year")
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return "", PipelineKey{}, err
+	}
+	id := ids.New("")[:12]
+	token := keyPrefix + id + "_" + hex.EncodeToString(secret)
+	sum := sha256.Sum256([]byte(token))
+	pk := PipelineKey{ID: id, Name: name, Project: project, Hash: hex.EncodeToString(sum[:]), Expires: time.Now().Add(life).UTC().Truncate(time.Second)}
+	return token, pk, k.update(func(l []PipelineKey) ([]PipelineKey, error) { return append(l, pk), nil })
+}
+
+// Revoke disables a key.
+func (k KeyFile) Revoke(id string) error {
+	return k.update(func(l []PipelineKey) ([]PipelineKey, error) {
+		for i := range l {
+			if l[i].ID == id {
+				l[i].Revoked = true
+				return l, nil
+			}
+		}
+		return nil, fmt.Errorf("no key with id %s", id)
+	})
+}
+
+// Check returns the key that token belongs to, if it is valid now.
+func (k KeyFile) Check(token string, now time.Time) (PipelineKey, bool, error) {
+	id, _, ok := strings.Cut(strings.TrimPrefix(token, keyPrefix), "_")
+	if !ok || !strings.HasPrefix(token, keyPrefix) {
+		return PipelineKey{}, false, nil
+	}
+	l, err := k.load()
+	if err != nil {
+		return PipelineKey{}, false, err
+	}
+	sum := sha256.Sum256([]byte(token))
+	got := hex.EncodeToString(sum[:])
+	for _, pk := range l {
+		if pk.ID == id && subtle.ConstantTimeCompare([]byte(pk.Hash), []byte(got)) == 1 {
+			return pk, !pk.Revoked && now.Before(pk.Expires), nil
+		}
+	}
+	return PipelineKey{}, false, nil
+}

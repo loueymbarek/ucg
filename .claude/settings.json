@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./scripts/check.sh)",
+      "Bash(go test *)",
+      "Bash(go vet *)",
+      "Bash(go build *)",
+      "Bash(git status)",
+      "Bash(git diff *)",
+      "Bash(git add *)",
+      "Bash(./scripts/check.sh all)",
+      "Bash(./scripts/setup.sh)",
+      "Bash(./scripts/db.sh start)",
+      "Bash(./scripts/db.sh url)",
+      "Bash(./scripts/get-skills.sh *)",
+      "Bash(git switch -c task-*)"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(go get *)",
+      "Edit(/.claude/**)",
+      "Edit(/CLAUDE.md)"
+    ],
+    "deny": [
+      "Read(/data/**)",
+      "Read(*.key)",
+      "Read(.env)",
+      "Bash(git push --force *)",
+      "Bash(git reset --hard *)",
+      "Bash(sudo *)"
+    ]
+  }
+}
