@@ -29,6 +29,7 @@ import (
 	"guardian/internal/gateway"
 	"guardian/internal/pki"
 	"guardian/internal/policy"
+	"guardian/internal/policyfile"
 	"guardian/internal/server"
 	"guardian/internal/signin"
 	"guardian/internal/store"
@@ -148,7 +149,7 @@ func New(dir string) (l *Lab, err error) {
 		l.Config.Commands = append(l.Config.Commands, gateway.Command{Project: "payments", Environment: env, Artifact: artifact.KindFile, Repository: "payments.tar",
 			Argv: []string{script, "{artifact}", l.Production, "{digest} {param.replicas}"}, Params: map[string]string{"replicas": "[0-9]{1,2}"}, Credential: "production", TimeoutSeconds: 20})
 	}
-	if l.Gateway, err = gateway.New(l.Config, []ed25519.PublicKey{pub}, l.Secrets, nil); err != nil {
+	if l.Gateway, err = gateway.New(l.Config, []ed25519.PublicKey{pub}, l.PolicyKey.Public().(ed25519.PublicKey), l.Secrets, nil); err != nil {
 		return nil, err
 	}
 	l.Client, err = l.GatewayClient("lab-org", "gw-a")
@@ -157,7 +158,7 @@ func New(dir string) (l *Lab, err error) {
 
 // Rules signs a policy for an organisation and loads it.
 func (l *Lab) Rules(organisation, doc string) (*policy.Rules, error) {
-	file, err := policy.Sign([]byte(doc), organisation, l.PolicyKey, time.Now(), time.Hour)
+	file, err := policyfile.Sign([]byte(doc), organisation, l.PolicyKey, time.Now(), time.Hour)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +174,7 @@ func (l *Lab) StartServer() (err error) {
 	if l.signed != l.Policy {
 		l.signed, l.Signed = l.Policy, map[string][]byte{}
 		for _, name := range []string{"lab-org", "client-b"} {
-			if l.Signed[name], err = policy.Sign([]byte(l.Policy), name, l.PolicyKey, time.Now(), 24*time.Hour); err != nil {
+			if l.Signed[name], err = policyfile.Sign([]byte(l.Policy), name, l.PolicyKey, time.Now(), 24*time.Hour); err != nil {
 				return err
 			}
 		}

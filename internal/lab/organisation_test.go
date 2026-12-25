@@ -49,7 +49,7 @@ func second(t *testing.T, l *Lab) client {
 	if err := os.Mkdir(c.production, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if c.gateway, err = gateway.New(cfg, []ed25519.PublicKey{l.SignKeyB.Public().(ed25519.PublicKey)}, l.Secrets, nil); err != nil {
+	if c.gateway, err = gateway.New(cfg, []ed25519.PublicKey{l.SignKeyB.Public().(ed25519.PublicKey)}, l.PolicyKey.Public().(ed25519.PublicKey), l.Secrets, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.gateway.Close() })
@@ -116,10 +116,10 @@ func TestGatewaysOfTwoOrganisations(t *testing.T) {
 	l, art := build(t)
 	b := second(t, l)
 	g := grants(t, l, art)
-	if own, err := b.conn.Grants(ctx, b.gateway.Ledger()); err != nil || len(own) != 0 {
+	if own, _, err := b.conn.Grants(ctx, b.gateway.Ledger()); err != nil || len(own) != 0 {
 		t.Fatal("client-b's gateway received", len(own), err)
 	}
-	if o := b.gateway.Process(ctx, g); o.Refused == nil {
+	if o := b.gateway.Process(ctx, g, l.Signed["client-b"]); o.Refused == nil {
 		t.Fatal("client-b's gateway used a grant of lab-org")
 	}
 	// The signature alone is enough to refuse it, even if the organisation were not compared.
@@ -173,7 +173,7 @@ func TestIdentityWithoutKnownOrganisation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Grants(ctx, l.Gateway.Ledger()); err == nil {
+	if _, _, err := c.Grants(ctx, l.Gateway.Ledger()); err == nil {
 		t.Error("gateway of an unknown organisation accepted")
 	}
 }
@@ -194,7 +194,7 @@ func TestDamagedOrganisationDoesNotStopTheOthers(t *testing.T) {
 	if code, err := l.Call("POST", api, b.key, body, nil); err != nil || code != 503 {
 		t.Error("damaged organisation:", code, err)
 	}
-	if _, err := b.conn.Grants(ctx, b.gateway.Ledger()); err == nil {
+	if _, _, err := b.conn.Grants(ctx, b.gateway.Ledger()); err == nil {
 		t.Error("grants from a damaged organisation")
 	}
 }

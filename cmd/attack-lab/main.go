@@ -62,7 +62,7 @@ func run() error {
 		return errors.Join(err, fmt.Errorf("request refused: %d", code))
 	}
 	// Keep a copy of the signed grant, as an attacker on the gateway's network path might.
-	stolen, err := l.Client.Grants(ctx, l.Gateway.Ledger())
+	stolen, _, err := l.Client.Grants(ctx, l.Gateway.Ledger())
 	if err != nil || len(stolen) != 1 {
 		return errors.Join(err, errors.New("no grant was issued"))
 	}
@@ -97,7 +97,7 @@ func run() error {
 	}
 
 	step(3, "Attack: use the first grant again")
-	o := l.Gateway.Process(ctx, stolen[0])
+	o := l.Gateway.Process(ctx, stolen[0], l.Signed["lab-org"])
 	if !errors.Is(o.Refused, ledger.ErrUsed) {
 		return fmt.Errorf("replay gave %+v", o)
 	}
@@ -109,7 +109,7 @@ func run() error {
 	step(4, "Attack: change the environment inside a signed grant")
 	forged := stolen[0]
 	forged.Payload = []byte(strings.Replace(string(forged.Payload), `"production"`, `"trial"`, 1))
-	o = l.Gateway.Process(ctx, forged)
+	o = l.Gateway.Process(ctx, forged, l.Signed["lab-org"])
 	if !errors.Is(o.Refused, grant.ErrSignature) {
 		return fmt.Errorf("forgery gave %+v", o)
 	}

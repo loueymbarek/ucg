@@ -15,7 +15,7 @@ done and the owner has committed it. "Who" says which agents help the main sessi
 | 1.8 | Sign-in for people through OIDC, with PKCE | FR-003 | AT-022 | attack-tester, security-reviewer |
 | 1.9 | The seven roles, checked on the server for each organisation and project | FR-004, 005 | AT-022 | attack-tester, security-reviewer |
 | 1.9b | Gaps found when the book was compared with the code: encrypted signing keys, a warning for weak policies, error numbers in the log, the API contract, checks on GitHub | SEC-009, 014, 024 | AT-020 | attack-tester, security-reviewer |
-| 1.9c | The gateway checks the signed policy itself. Proposed; the owner did not decide yet | FR-102 | AT-009 | attack-tester, security-reviewer |
+| 1.9c | The gateway checks the signed policy itself | FR-102 | AT-009 | attack-tester, security-reviewer |
 | 1.10 | Real GitLab and Jenkins run the demo | FR-133, 135 | AT-017 | owner, module-builder |
 | 1.11 | Close the step: remove each protection and see a test fail, end-to-end checks, documents, film the demo | all of step 1 | `./scripts/check.sh all` | attack-tester, scribe |
 

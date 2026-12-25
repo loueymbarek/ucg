@@ -89,6 +89,14 @@ func (j *Journal) load(path string, replay func(Entry) error) error {
 	if err := syscall.Flock(int(j.f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("%w: %s", ErrLocked, path)
 	}
+	// Another process may have put a new file here before this one got the lock.
+	mine, err := j.f.Stat()
+	if err != nil {
+		return err
+	}
+	if now, err := os.Stat(path); err != nil || !os.SameFile(mine, now) {
+		return fmt.Errorf("%w: %s was replaced just now; try again", ErrLocked, path)
+	}
 	// Make the file name itself durable.
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {

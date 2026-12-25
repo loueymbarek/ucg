@@ -10,7 +10,8 @@ starts with `s.may(...)`, and a new right goes into the table of `internal/roles
 waits for the database: otherwise an abandoned request is not noticed.
 Signing keys are encrypted (`docs/keys.md`, ADR-0028). A new address or error code also goes into
 `contracts/openapi.json`: the tests of `internal/lab` compare every answer with it.
-**Next:** ask the owner about task 1.9c. Then task 1.10 in `docs/plan/step-1.md`: real GitLab and Jenkins run the demo.
+The gateway checks each grant against the signed policy (`internal/policyfile`, ADR-0029).
+**Next:** task 1.10 in `docs/plan/step-1.md`: real GitLab and Jenkins run the demo.
 **Open problems:** a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints
 much less. Tests need `UCG_TEST_DATABASE`; each test makes its own database.

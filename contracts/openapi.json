@@ -412,7 +412,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Signed grants",
+      "description": "Signed grants. When there are any, also the signed policy of the organisation, which the gateway checks itself",
       "content": {
        "application/json": {
         "schema": {
@@ -426,6 +426,9 @@
            "items": {
             "$ref": "#/components/schemas/Envelope"
            }
+          },
+          "policy": {
+           "$ref": "#/components/schemas/Envelope"
           }
          },
          "additionalProperties": false

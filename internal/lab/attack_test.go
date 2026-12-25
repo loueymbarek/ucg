@@ -84,7 +84,7 @@ func TestAttackMixedIdentities(t *testing.T) {
 	if _, code, err := l.askAs(b.key, art); err != nil || code != 201 {
 		t.Fatal(code, err)
 	}
-	own, err := b.conn.Grants(ctx, b.gateway.Ledger())
+	own, _, err := b.conn.Grants(ctx, b.gateway.Ledger())
 	if err != nil || len(own) != 1 {
 		t.Fatal(len(own), err)
 	}
@@ -470,6 +470,6 @@ func TestAttackStricterPolicyAfterRestart(t *testing.T) {
 		t.Error(fresh.Status, fresh.Decision)
 	}
 	// Recorded behaviour, from before task 1.5: the pending release is not decided again.
-	g, err := l.Client.Grants(ctx, l.Gateway.Ledger())
+	g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger())
 	t.Log("grants for the release that was pending before the restart:", len(g), err)
 }

@@ -32,7 +32,7 @@ func TestAttackExactEndOfPolicy(t *testing.T) {
 		t.Fatal(code, first.Status)
 	}
 	set(end.Add(-time.Microsecond))
-	g, err := l.Client.Grants(ctx, l.Gateway.Ledger())
+	g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger())
 	if err != nil || len(g) != 1 {
 		t.Fatal(len(g), err)
 	}
@@ -44,7 +44,7 @@ func TestAttackExactEndOfPolicy(t *testing.T) {
 		t.Fatal(pending.Status)
 	}
 	set(end)
-	if g, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err != nil || len(g) != 0 {
+	if g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err != nil || len(g) != 0 {
 		t.Error("grants at the end:", len(g), err)
 	}
 	if _, r := ask(t, l, l.Key, art); r.Status != "denied" {
@@ -100,7 +100,7 @@ func TestAttackRequestsWhileThePolicyEnds(t *testing.T) {
 				if r.Status == "pending" && !r.Created.Before(end) {
 					t.Error("allowed at", r.Created, "after", end)
 				}
-				g, err := l.Client.Grants(ctx, l.Gateway.Ledger())
+				g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger())
 				if err != nil {
 					continue // waited too long for its turn
 				}
@@ -114,7 +114,7 @@ func TestAttackRequestsWhileThePolicyEnds(t *testing.T) {
 	}
 	wg.Wait()
 	time.Sleep(time.Second)
-	if g, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err != nil || len(g) != 0 {
+	if g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err != nil || len(g) != 0 {
 		t.Error("after the end:", len(g), err)
 	}
 }

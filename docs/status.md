@@ -34,7 +34,8 @@
   artifact in the gateway's registry folder until the key is revoked.
 - **No artifact signatures yet.** A compromised server could approve another file with
   the registered name if an attacker can also write to the artifact folder.
-- The gateway checks that a grant names a policy version, but not which version. FR-102 asks for that. Planned as task 1.9c.
+- The gateway checks the signed policy itself (FR-102), but believes the server about the level that the pipeline proved. A
+  server that an attacker controls can hide a new policy from a gateway until the old one expires.
 - The hash chain finds damage and simple edits. It does not stop an administrator who
   rewrites everything. The server checks all records when it starts. While it runs, it checks
   the end of the chain at each change and the original request before each grant.
@@ -56,8 +57,8 @@
 - A deployment program that prints a part of the password, or another form of it such as base64, leaves that in
   the gateway's log.
 - The Rego rules are built into the server. A client can change `policy.json`, not the rules.
-- A release that was already allowed is not decided again when the policy changes. It can still be
-  deployed for up to about 20 minutes.
+- The server does not decide a release again when the policy changes. The gateway refuses it, but only after it got the
+  new policy, which comes with the grants.
 - Someone who controls the whole server can replace the public policy key. The audit record shows the new
   key, but does not stop it.
 - A policy that is refused at the start is only in the server's log, not in the audit record.

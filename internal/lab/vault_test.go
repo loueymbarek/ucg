@@ -146,7 +146,7 @@ func TestDeployWithVault(t *testing.T) {
 	l, art := build(t)
 	v, cfg := vault(t, l)
 	var log bytes.Buffer
-	g, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, nil, slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	g, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.PolicyKey.Public().(ed25519.PublicKey), nil, slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,23 +162,23 @@ func TestDeployWithVault(t *testing.T) {
 		}
 	}
 	_, r := ask(t, l, l.Key, art)
-	list, err := l.Client.Grants(ctx, g.Ledger())
+	list, _, err := l.Client.Grants(ctx, g.Ledger())
 	if err != nil || len(list) != 1 {
 		t.Fatal(len(list), err)
 	}
 	current = grantOf(t, list[0]).ID
 	forged := list[0]
 	forged.Signature = bytes.Repeat([]byte{1}, 64)
-	if o := g.Process(ctx, forged); o.Refused == nil || len(v.take()) != 0 {
+	if o := g.Process(ctx, forged, l.Signed["lab-org"]); o.Refused == nil || len(v.take()) != 0 {
 		t.Error("a forged grant reached the vault", o)
 	}
-	if o := g.Process(ctx, list[0]); o.State != ledger.Succeeded {
+	if o := g.Process(ctx, list[0], l.Signed["lab-org"]); o.State != ledger.Succeeded {
 		t.Fatal(o, log.String())
 	}
 	if c := v.take(); !slices.Equal(c, []string{login, read, revoke}) {
 		t.Error(c)
 	}
-	if o := g.Process(ctx, list[0]); o.Refused == nil || len(v.take()) != 0 {
+	if o := g.Process(ctx, list[0], l.Signed["lab-org"]); o.Refused == nil || len(v.take()) != 0 {
 		t.Error("a used grant reached the vault", o)
 	}
 
@@ -193,11 +193,11 @@ func TestDeployWithVault(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask(t, l, l.Key, art)
-	if list, err = l.Client.Grants(ctx, g.Ledger()); err != nil || len(list) != 1 {
+	if list, _, err = l.Client.Grants(ctx, g.Ledger()); err != nil || len(list) != 1 {
 		t.Fatal(len(list), err)
 	}
 	current = grantOf(t, list[0]).ID
-	if o := g.Process(ctx, list[0]); o.State != ledger.Failed || o.Reason != "the production credential is not available" {
+	if o := g.Process(ctx, list[0], l.Signed["lab-org"]); o.State != ledger.Failed || o.Reason != "the production credential is not available" {
 		t.Error(o)
 	}
 	if c := v.take(); !slices.Equal(c, []string{login, read, revoke}) {

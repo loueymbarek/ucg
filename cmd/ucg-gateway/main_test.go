@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"guardian/internal/pki"
@@ -26,7 +27,15 @@ func TestStartRemovesPasswordFilesFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, err := json.Marshal(map[string]any{"id": "g", "organisation": "o", "server": "https://localhost:1", "ca": "missing", "cert": "missing", "key": "missing", "grant_keys": []string{"grant.pub"}, "state_dir": "state",
+	policyPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyPEM, err := pki.PublicPEM(policyPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(map[string]any{"id": "g", "organisation": "o", "server": "https://localhost:1", "ca": "missing", "cert": "missing", "key": "missing", "grant_keys": []string{"grant.pub"}, "policy_key": "policy.pub", "state_dir": "state",
 		"commands": []any{map[string]any{"project": "p", "environment": "e", "artifact": "image", "repository": "r", "argv": []string{"/bin/true"}, "timeout_seconds": 1}}})
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +44,7 @@ func TestStartRemovesPasswordFilesFirst(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(left), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for path, b := range map[string][]byte{left: []byte("password"), filepath.Join(dir, "grant.pub"): pem, filepath.Join(dir, "gateway.json"): config} {
+	for path, b := range map[string][]byte{left: []byte("password"), filepath.Join(dir, "grant.pub"): pem, filepath.Join(dir, "policy.pub"): policyPEM, filepath.Join(dir, "gateway.json"): config} {
 		if err := os.WriteFile(path, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -45,5 +54,18 @@ func TestStartRemovesPasswordFilesFirst(t *testing.T) {
 	}
 	if _, err := os.Lstat(left); !errors.Is(err, fs.ErrNotExist) {
 		t.Error("the password file is still there", err)
+	}
+}
+
+// A configuration of an earlier version says what is missing.
+func TestPolicyKeyIsRequired(t *testing.T) {
+	dir := t.TempDir()
+	config := `{"id":"g","organisation":"o","grant_keys":[],"state_dir":"state","commands":[{"project":"p","environment":"e","artifact":"image","repository":"r","argv":["/bin/true"],"timeout_seconds":1}]}`
+	path := filepath.Join(dir, "gateway.json")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(path, "run", 1); err == nil || !strings.Contains(err.Error(), "policy_key") {
+		t.Error(err)
 	}
 }

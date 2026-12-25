@@ -5,10 +5,12 @@
 package ledger
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -42,13 +44,22 @@ type Record struct {
 }
 
 type event struct {
-	Type      string `json:"type"` // epoch, reserve, outcome, reported
+	Type      string `json:"type"` // epoch, reserve, outcome, reported, policy
 	Epoch     string `json:"epoch,omitempty"`
 	GrantID   string `json:"grant_id,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 	Digest    string `json:"digest,omitempty"`
 	State     State  `json:"state,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+
+	SignedAt *time.Time `json:"signed_at,omitempty"`
+	Content  string     `json:"content,omitempty"`
+}
+
+// policy is the newest policy that was used.
+type policy struct {
+	at      time.Time
+	content string
 }
 
 // Ledger is safe for concurrent use.
@@ -58,6 +69,7 @@ type Ledger struct {
 	epoch    string
 	grants   map[string]*Record
 	requests map[string]string
+	policy   policy
 	hashes   []string // hash of entry n is at n-1
 }
 
@@ -123,6 +135,13 @@ func (l *Ledger) change(ev event, seq uint64) error {
 		l.requests[ev.RequestID] = ev.GrantID
 		return nil
 	}
+	if ev.Type == "policy" {
+		if ev.SignedAt == nil || ev.Content == "" || !ev.SignedAt.After(l.policy.at) {
+			return errors.New("invalid policy record")
+		}
+		l.policy = policy{*ev.SignedAt, ev.Content}
+		return nil
+	}
 	r := l.grants[ev.GrantID]
 	switch {
 	case r == nil:
@@ -141,6 +160,13 @@ func (l *Ledger) used(grantID, requestID string) bool {
 	_, g := l.grants[grantID]
 	_, r := l.requests[requestID]
 	return g || r
+}
+
+// Used reports whether a grant, or another one for the same request, was reserved.
+func (l *Ledger) Used(grantID, requestID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.used(grantID, requestID)
 }
 
 // write stores the event first and only then changes the state in memory.
@@ -191,6 +217,36 @@ func (l *Ledger) MarkReported(grantID string) error {
 	return l.write(event{Type: "reported", GrantID: grantID})
 }
 
+// ErrPolicyOld means a newer policy was used before.
+var ErrPolicyOld = errors.New("the policy is older than one that this gateway already used")
+
+// ErrNoPolicy means that nothing says which policy was the newest.
+var ErrNoPolicy = errors.New("no earlier policy is known")
+
+// KnowsPolicy reports whether a policy was ever used.
+func (l *Ledger) KnowsPolicy() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.policy.content != ""
+}
+
+// UsePolicy remembers the newest policy, by when it was signed and by the hash of
+// its content. It refuses an older one, and another one of the same time.
+func (l *Ledger) UsePolicy(signedAt time.Time, content string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if signedAt.IsZero() || content == "" {
+		return errors.New("the policy has no time or content")
+	}
+	if signedAt.Equal(l.policy.at) && content == l.policy.content {
+		return nil
+	}
+	if !signedAt.After(l.policy.at) {
+		return ErrPolicyOld
+	}
+	return l.write(event{Type: "policy", SignedAt: &signedAt, Content: content})
+}
+
 // Records returns every grant, oldest change first.
 func (l *Ledger) Records() []Record {
 	l.mu.Lock()
@@ -224,25 +280,85 @@ func (l *Ledger) Contains(seq uint64, hash string) bool {
 func (l *Ledger) Close() error { return l.j.Close() }
 
 // NewEpoch archives the ledger at path and starts an empty one with a new epoch.
-// It must be used after a ledger was restored from a backup.
-func NewEpoch(path string) (epoch, archive string, err error) {
-	if _, err := os.Stat(path); err == nil {
-		lock, err := journal.Open(path, func(journal.Entry) error { return nil })
-		if errors.Is(err, journal.ErrLocked) {
-			return "", "", err // the gateway is still running
+// It must be used after a ledger was restored from a backup. The newest policy
+// stays known. The old ledger stays in place until the new one is complete.
+// damage says what could not be read in the old one, or that it knew no policy, or
+// is nil. With an epoch and an error, the new ledger is active, but may not survive
+// a power failure.
+func NewEpoch(path string) (epoch, archive string, damage, err error) {
+	var newest policy
+	_, err = os.Stat(path)
+	there := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", "", nil, err
+	}
+	if there {
+		var lock *journal.Journal
+		lock, damage = journal.Open(path, func(journal.Entry) error { return nil })
+		if errors.Is(damage, journal.ErrLocked) {
+			return "", "", nil, damage // the gateway is still running
 		}
 		if lock != nil {
 			defer lock.Close()
 		}
-		archive = fmt.Sprintf("%s.%s.old", path, time.Now().UTC().Format("20060102T150405.000000000"))
-		if err := os.Rename(path, archive); err != nil {
-			return "", "", err
+		if newest, err = newestPolicy(path); err != nil {
+			return "", "", nil, err
 		}
 	}
-	l, err := Open(path)
-	if err != nil {
-		return "", archive, err
+	if newest.content == "" {
+		damage = errors.Join(damage, ErrNoPolicy)
 	}
-	defer l.Close()
-	return l.Epoch(), archive, nil
+	next := path + ".new"
+	if err := os.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) { // of an earlier try
+		return "", "", nil, err
+	}
+	l, err := Open(next)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if newest.content != "" {
+		err = l.UsePolicy(newest.at, newest.content)
+	}
+	if err = errors.Join(err, l.Close()); err != nil {
+		return "", "", nil, err
+	}
+	if there {
+		archive = fmt.Sprintf("%s.%s.old", path, time.Now().UTC().Format("20060102T150405.000000000"))
+		if err := os.Link(path, archive); err != nil {
+			return "", "", nil, err
+		}
+	}
+	if there {
+		err = os.Rename(next, path)
+	} else if err = os.Link(next, path); err == nil { // unlike a rename, never replaces the file of a gateway that starts now
+		err = os.Remove(next)
+	}
+	if err != nil {
+		return "", archive, damage, err
+	}
+	// The new ledger is active now, so an error must not hide the rest.
+	dir, err := os.Open(filepath.Dir(path))
+	if err == nil {
+		err = errors.Join(dir.Sync(), dir.Close())
+	}
+	return l.Epoch(), archive, damage, err
+}
+
+// newestPolicy looks at every entry that is still intact, also after a damaged one.
+func newestPolicy(path string) (newest policy, err error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return newest, err
+	}
+	for line := range bytes.Lines(b) {
+		var e journal.Entry
+		var ev event
+		if json.Unmarshal(line, &e) != nil || !e.Intact() || json.Unmarshal(e.Data, &ev) != nil {
+			continue
+		}
+		if ev.Type == "policy" && ev.SignedAt != nil && ev.SignedAt.After(newest.at) {
+			newest = policy{*ev.SignedAt, ev.Content}
+		}
+	}
+	return newest, nil
 }

@@ -113,7 +113,7 @@ func TestRefusedGrantsAreRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if o := l.Gateway.Process(ctx, g); o.Refused == nil {
+		if o := l.Gateway.Process(ctx, g, l.Signed["lab-org"]); o.Refused == nil {
 			t.Fatal("used twice")
 		} else if err := l.Gateway.ReportRefusal(ctx, l.Client, g, o); err != nil {
 			t.Fatal(err)
@@ -123,7 +123,7 @@ func TestRefusedGrantsAreRecorded(t *testing.T) {
 	forged.Signature = []byte("x")
 	for _, payload := range []string{string(g.Payload), "other"} {
 		forged.Payload = []byte(payload)
-		if err := l.Gateway.ReportRefusal(ctx, l.Client, forged, l.Gateway.Process(ctx, forged)); err != nil {
+		if err := l.Gateway.ReportRefusal(ctx, l.Client, forged, l.Gateway.Process(ctx, forged, l.Signed["lab-org"])); err != nil {
 			t.Fatal(err)
 		}
 	}

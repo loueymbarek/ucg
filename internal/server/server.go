@@ -545,7 +545,11 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 			out = append(out, g.Envelope)
 		}
 	}
-	reply(w, 200, map[string]any{"grants": out})
+	answer := map[string]any{"grants": out}
+	if len(out) > 0 {
+		answer["policy"] = json.RawMessage(o.Rules.File) // the gateway checks it itself
+	}
+	reply(w, 200, answer)
 }
 
 func (s *Server) issue(ctx context.Context, o *organisation, rel *Release, gateway, epoch string, now time.Time) (*store.Grant, error) {

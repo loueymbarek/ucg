@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -55,8 +56,15 @@ func run(path, action string, every time.Duration) error {
 			}
 			keys = append(keys, k)
 		}
+		if cfg.PolicyKey == "" {
+			return errors.New(`"policy_key" is missing in the configuration: copy policy-signing.pub of the organisation to this folder, as docs/policy.md says`)
+		}
+		policyKey, err := pki.ReadPublic(cfg.PolicyKey)
+		if err != nil {
+			return err
+		}
 		// First, because it removes password files that a crash left.
-		g, err := gateway.New(cfg, keys, nil, slog.Default())
+		g, err := gateway.New(cfg, keys, policyKey, nil, slog.Default())
 		if err != nil {
 			return err
 		}
@@ -83,15 +91,19 @@ func run(path, action string, every time.Duration) error {
 		}
 		return w.Flush()
 	case "new-epoch":
-		epoch, old, err := ledger.NewEpoch(gateway.LedgerPath(cfg))
-		if err != nil {
-			return err
+		epoch, old, damage, err := ledger.NewEpoch(gateway.LedgerPath(cfg))
+		// Also after an error, because the next run may not see the damage any more.
+		if damage != nil {
+			fmt.Println("WARNING:", damage)
+			fmt.Println("The gateway may accept an older policy that has not expired. If this is not a new gateway, sign the policy again.")
 		}
-		fmt.Printf("new epoch %s; every earlier grant is now refused\n", epoch)
+		if epoch != "" {
+			fmt.Printf("new epoch %s; every earlier grant is now refused\n", epoch)
+		}
 		if old != "" {
 			fmt.Println("old ledger kept at", old)
 		}
-		return nil
+		return err
 	}
 	return fmt.Errorf("unknown action %q", action)
 }

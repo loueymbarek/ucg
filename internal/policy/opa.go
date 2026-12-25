@@ -3,9 +3,6 @@ package policy
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +14,6 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 )
 
-//go:embed release.rego
-var releaseRego string
-
 // evaluation is the longest time for one decision. A normal one needs far less
 // than a millisecond.
 const evaluation = time.Second
@@ -29,15 +23,6 @@ const evaluation = time.Second
 // same facts always get the same decision.
 var allowed = map[string]bool{
 	"eq": true, "equal": true, "gte": true, "lt": true, "internal.member_2": true, "sprintf": true,
-}
-
-// version names the rules and the settings together. The length keeps text from
-// moving between the two.
-func version(text string, doc []byte) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%d\n%s", len(text), text)
-	h.Write(doc)
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 func compile(text string, data map[string]any, functions map[string]bool) (*rego.PreparedEvalQuery, error) {
@@ -83,7 +68,7 @@ type answer struct {
 func (r *Rules) Decide(ctx context.Context, in Input) (Decision, error) {
 	d, err := r.ask(ctx, in)
 	if err != nil {
-		return Decision{Version: r.version, ReasonCodes: []string{"POLICY_ERROR"}, Reasons: []string{"the policy could not be evaluated; ask the administrator of UCG"}}, fmt.Errorf("policy: %w", err)
+		return Decision{Version: r.Version(), ReasonCodes: []string{"POLICY_ERROR"}, Reasons: []string{"the policy could not be evaluated; ask the administrator of UCG"}}, fmt.Errorf("policy: %w", err)
 	}
 	return d, nil
 }
@@ -125,7 +110,7 @@ func (r *Rules) ask(ctx context.Context, in Input) (Decision, error) {
 	if len(*a.Obligations) != 0 {
 		return Decision{}, fmt.Errorf("unknown obligation %q", *a.Obligations)
 	}
-	d := Decision{Allow: *a.Allow, WouldDeny: *a.WouldDeny, Version: r.version}
+	d := Decision{Allow: *a.Allow, WouldDeny: *a.WouldDeny, Version: r.Version()}
 	for _, reason := range *a.Reasons {
 		if reason.Code == "" || reason.Text == "" {
 			return Decision{}, errors.New("a reason is not complete")

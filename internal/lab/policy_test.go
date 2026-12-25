@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"guardian/internal/policy"
+	"guardian/internal/policyfile"
 	"guardian/internal/server"
 )
 
@@ -34,7 +34,7 @@ func ask(t *testing.T, l *Lab, key, art string) (int, server.Release) {
 
 func sign(t *testing.T, l *Lab, org, doc string, at time.Time, life time.Duration) []byte {
 	t.Helper()
-	b, err := policy.Sign([]byte(doc), org, l.PolicyKey, at, life)
+	b, err := policyfile.Sign([]byte(doc), org, l.PolicyKey, at, life)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestBadPolicyStopsOneOrganisation(t *testing.T) {
 		if code, _ := ask(t, l, l.Key, art); code != 503 {
 			t.Error(name, code)
 		}
-		if _, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err == nil {
+		if _, _, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err == nil {
 			t.Error(name, "grants")
 		}
 		if code, _ := ask(t, l, b.key, art); code != 201 {
@@ -115,7 +115,7 @@ func TestPolicyExpiresWhileTheServerRuns(t *testing.T) {
 	ahead = 59*time.Minute + 50*time.Second // the grant must not live longer than the policy
 	ask(t, l, l.Key, art)
 	ask(t, l, l.Key, art)
-	g, err := l.Client.Grants(ctx, l.Gateway.Ledger())
+	g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger())
 	if err != nil || len(g) != 2 {
 		t.Fatal(len(g), err)
 	}
@@ -132,7 +132,7 @@ func TestPolicyExpiresWhileTheServerRuns(t *testing.T) {
 	if code != 201 || r.Status != "denied" || strings.Join(r.Decision.ReasonCodes, ",") != "POLICY_EXPIRED" || r.Decision.Version == "" {
 		t.Error(code, r)
 	}
-	if g, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err != nil || len(g) != 0 {
+	if g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err != nil || len(g) != 0 {
 		t.Error("grants after the end of the policy:", len(g), err)
 	}
 	// No grant was made for it, not even one that is already too old.
@@ -161,7 +161,7 @@ func TestPolicyExpiresWhileTheServerRuns(t *testing.T) {
 // The key that signs grants is on the server, so it must not sign policies.
 func TestGrantKeyCannotSignPolicies(t *testing.T) {
 	l, art := build(t)
-	file, err := policy.Sign([]byte(Policy), "lab-org", l.SignKey, time.Now().Add(time.Second), time.Hour)
+	file, err := policyfile.Sign([]byte(Policy), "lab-org", l.SignKey, time.Now().Add(time.Second), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,6 +73,10 @@ no "must be one of" key create -config "$i/server/server.json" -project payments
 export UCG_KEY UCG_SERVER="https://localhost:$port" UCG_CA="$i/server/ca.crt"
 ucg-server run -config "$i/server/server.json" 2>"$work/server.log" & pids+=($!)
 for _ in $(seq 50); do curl -s --cacert "$UCG_CA" "$UCG_SERVER/healthz" >/dev/null && break; sleep 0.1; done
+cmp -s "$i/gateway/policy-signing.pub" "$i/offline/demo/policy-signing.pub" || fail "the gateway does not have the policy key"
+sed 's/"policy_key": *"[^"]*",//' "$i/gateway/gateway.json" > "$i/gateway/no-policy.json"
+if ucg-gateway -config "$i/gateway/no-policy.json" run 2>"$work/out"; then fail "a gateway without policy key"; fi; grep -q policy_key "$work/out" || fail "$(cat "$work/out")"
+echo "ok: a gateway does not start without the key for policies"
 ucg-gateway -config "$i/gateway/gateway.json" -every 200ms run 2>"$work/gateway.log" & pids+=($!)
 ucg-gateway -config "$i/gateway-b/gateway.json" -every 200ms run 2>"$work/gateway-b.log" & pids+=($!)
 

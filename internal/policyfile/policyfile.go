@@ -1,13 +1,19 @@
-package policy
+// Package policyfile reads and signs policies. The server decides with them, in
+// package policy, and each gateway checks its grants against them. So this package
+// is small and has no other libraries (ADR-0029).
+package policyfile
 
 import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"guardian/internal/grant"
@@ -27,6 +33,28 @@ const (
 	maxFile  = 4 << 20
 	maxDepth = 32
 )
+
+// Environment is one deployment target and its rules.
+type Environment struct {
+	Gateway  string   `json:"gateway"`
+	Projects []string `json:"projects"`
+	MinLevel int      `json:"min_level"`
+	Mode     string   `json:"mode"` // enforce or observe
+}
+
+// Policy is the policy of one organisation.
+type Policy struct {
+	Environments map[string]Environment `json:"environments"`
+
+	// Set by Verify.
+	File     []byte    `json:"-"` // the signed file
+	Content  string    `json:"-"` // hash of the key and of what was signed
+	Signer   string    `json:"-"` // ID of the key
+	SignedAt time.Time `json:"-"`
+	Expires  time.Time `json:"-"`
+
+	version string
+}
 
 // content is what the signature covers.
 type content struct {
@@ -94,7 +122,7 @@ func IsSigned(file []byte) bool {
 
 // Verify returns the policy in a signed file, when it was signed with this key
 // for this organisation. It may have expired: see Expired.
-func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Time) (*Rules, error) {
+func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Time) (*Policy, error) {
 	var e grant.Envelope
 	if err := strict(file, &e); err != nil {
 		return nil, fmt.Errorf("the policy is not a signed file: %w", err)
@@ -122,6 +150,7 @@ func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Ti
 	if err != nil {
 		return nil, err
 	}
+	r.File = file
 	r.Content = fmt.Sprintf("%x", sha256.Sum256(append([]byte(e.KeyID+"\n"), e.Payload...)))
 	r.Signer, r.SignedAt, r.Expires = e.KeyID, c.SignedAt.UTC(), c.ExpiresAt.UTC()
 	return r, nil
@@ -129,9 +158,69 @@ func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Ti
 
 // Expired reports whether the policy may not be used at this time. A policy that
 // was not signed has no end date, and so it is always expired.
-func (r *Rules) Expired(now time.Time) bool { return !now.Before(r.Expires) }
+func (r *Policy) Expired(now time.Time) bool { return !now.Before(r.Expires) }
 
-// Denied is the decision of an expired policy.
-func (r *Rules) Denied() Decision {
-	return Decision{Version: r.version, ReasonCodes: []string{"POLICY_EXPIRED"}, Reasons: []string{"the policy has expired; the administrator of UCG must sign it again"}}
+// Rego is the text of the rules. They are here because they are part of the version.
+//
+//go:embed release.rego
+var Rego string
+
+// Version names the rules and the settings together. The length keeps text from
+// moving between the two.
+func Version(rules string, doc []byte) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d\n%s", len(rules), rules)
+	h.Write(doc)
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
+
+// Permits says why the policy does not allow a deployment, or returns nil. It is
+// written apart from the Rego rules on purpose, and a test compares the two.
+func (r *Policy) Permits(project, environment, gateway string, level int) error {
+	e, there := r.Environments[environment]
+	switch {
+	case !there:
+		return errors.New("the policy does not have this environment")
+	case e.Gateway != gateway:
+		return errors.New("the policy gives this environment to another gateway")
+	case !slices.Contains(e.Projects, project):
+		return errors.New("the policy does not allow this project in this environment")
+	case level < e.MinLevel && e.Mode != "observe":
+		return fmt.Errorf("the policy needs level L%d in this environment, and the grant has L%d", e.MinLevel, level)
+	}
+	return nil
+}
+
+// Load parses and checks a policy document. Unknown fields are errors, so a
+// typing mistake can never silently weaken a rule.
+func Load(doc []byte) (*Policy, error) {
+	var r Policy
+	if err := strict(doc, &r); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
+	if len(r.Environments) == 0 {
+		return nil, fmt.Errorf("policy: no environments")
+	}
+	for name, e := range r.Environments {
+		switch {
+		case !ids.ValidName(name):
+			return nil, fmt.Errorf("policy: invalid environment name %q", name)
+		case !ids.ValidName(e.Gateway):
+			return nil, fmt.Errorf("policy: environment %s needs a valid gateway", name)
+		case e.MinLevel < 1 || e.MinLevel > 4:
+			return nil, fmt.Errorf("policy: environment %s: min_level must be 1 to 4", name)
+		case e.Mode != "enforce" && e.Mode != "observe":
+			return nil, fmt.Errorf("policy: environment %s: mode must be enforce or observe", name)
+		}
+		for _, p := range e.Projects {
+			if !ids.ValidName(p) {
+				return nil, fmt.Errorf("policy: environment %s: invalid project name %q", name, p)
+			}
+		}
+	}
+	r.version = Version(Rego, doc)
+	return &r, nil
+}
+
+// Version names the exact rules and document that were loaded.
+func (r *Policy) Version() string { return r.version }

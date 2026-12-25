@@ -25,6 +25,7 @@ import (
 	"guardian/internal/grant"
 	"guardian/internal/ledger"
 	"guardian/internal/pki"
+	"guardian/internal/policyfile"
 )
 
 // Secrets returns a production credential.
@@ -43,6 +44,7 @@ func (d DirSecrets) Get(_ context.Context, name string) ([]byte, error) {
 type Gateway struct {
 	cfg     Config
 	keys    map[string]ed25519.PublicKey
+	policy  ed25519.PublicKey // checks the policies of the organisation
 	ledger  *ledger.Ledger
 	secrets Secrets
 	log     *slog.Logger
@@ -51,13 +53,20 @@ type Gateway struct {
 	checked bool // the server has confirmed the ledger position
 }
 
-// New opens the ledger and prepares the gateway.
-func New(cfg Config, keys []ed25519.PublicKey, secrets Secrets, log *slog.Logger) (*Gateway, error) {
+// New opens the ledger and prepares the gateway. keys are for grants, and
+// policyKey is for policies.
+func New(cfg Config, keys []ed25519.PublicKey, policyKey ed25519.PublicKey, secrets Secrets, log *slog.Logger) (*Gateway, error) {
 	if err := cfg.Check(); err != nil {
 		return nil, err
 	}
 	if len(keys) == 0 {
 		return nil, errors.New("gateway: at least one grant key is required")
+	}
+	if len(policyKey) != ed25519.PublicKeySize {
+		return nil, errors.New("gateway: the key for policies is required")
+	}
+	if slices.ContainsFunc(keys, func(k ed25519.PublicKey) bool { return k.Equal(policyKey) }) {
+		return nil, errors.New("gateway: policies and grants need different keys, because the server has the one for grants")
 	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -69,7 +78,10 @@ func New(cfg Config, keys []ed25519.PublicKey, secrets Secrets, log *slog.Logger
 	if err != nil {
 		return nil, err
 	}
-	g := &Gateway{cfg: cfg, keys: map[string]ed25519.PublicKey{}, ledger: l, secrets: secrets, log: log, now: time.Now}
+	if !l.KnowsPolicy() {
+		log.Warn("no earlier policy is known, so the first valid one is accepted. This is normal only for a new gateway or the first start after an upgrade; otherwise sign the policy again")
+	}
+	g := &Gateway{cfg: cfg, keys: map[string]ed25519.PublicKey{}, policy: policyKey, ledger: l, secrets: secrets, log: log, now: time.Now}
 	for _, k := range keys {
 		g.keys[grant.KeyID(k)] = k
 	}
@@ -115,16 +127,24 @@ type Outcome struct {
 	Refused error // set when the grant was not accepted; the ledger is unchanged
 }
 
-// Process checks a grant and, if everything is right, deploys once.
+// Process checks a grant and, if everything is right, deploys once. policy is the
+// signed policy that came with it.
 //
 // The order matters: verify, then reserve in the ledger, then fix the artifact,
 // and only then read the credential.
-func (g *Gateway) Process(ctx context.Context, e grant.Envelope) Outcome {
+func (g *Gateway) Process(ctx context.Context, e grant.Envelope, policy []byte) Outcome {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	gr, err := grant.Verify(e, grant.Expected{Keys: g.keys, Organisation: g.cfg.Organisation, GatewayID: g.cfg.ID, Epoch: g.ledger.Epoch()}, g.now())
 	if err != nil {
+		return g.refuse(gr, err)
+	}
+	// Before the policy: a used grant has its outcome, which another refusal must not change.
+	if g.ledger.Used(gr.ID, gr.RequestID) {
+		return g.refuse(gr, ledger.ErrUsed)
+	}
+	if err := g.permitted(gr, policy); err != nil {
 		return g.refuse(gr, err)
 	}
 	cmd, ref, err := g.match(gr)
@@ -147,6 +167,29 @@ func (g *Gateway) Process(ctx context.Context, e grant.Envelope) Outcome {
 func (g *Gateway) refuse(gr grant.Grant, err error) Outcome {
 	g.log.Warn("grant refused", "grant", gr.ID, "request", gr.RequestID, "reason", err)
 	return Outcome{Grant: gr, Refused: err}
+}
+
+// permitted checks a grant against the policy, whatever the server decided. The
+// server cannot sign a policy, so it cannot invent a permission.
+func (g *Gateway) permitted(gr grant.Grant, file []byte) error {
+	if len(file) == 0 || string(file) == "null" {
+		return errors.New("the server sent no policy; it may be older than this gateway")
+	}
+	p, err := policyfile.Verify(file, g.cfg.Organisation, g.policy, g.now())
+	if err != nil {
+		return err
+	}
+	if err := g.ledger.UsePolicy(p.SignedAt, p.Content); err != nil {
+		return err
+	}
+	// The clocks may differ, as for the grant itself.
+	if p.Expired(g.now().Add(-grant.MaxSkew)) {
+		return errors.New("the policy has expired; sign it again")
+	}
+	if gr.PolicyVersion != p.Version() {
+		return errors.New("the release was allowed under another policy version; ask for it again. If this stays, the server and the gateway are different versions of UCG")
+	}
+	return p.Permits(gr.Project, gr.Environment, g.cfg.ID, gr.Level)
 }
 
 // match applies the gateway's own rules, whatever the server decided.

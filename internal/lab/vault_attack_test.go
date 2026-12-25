@@ -162,33 +162,33 @@ func TestAttackVaultCopiesOfOneGrant(t *testing.T) {
 	l, art := build(t)
 	v, cfg := vault(t, l)
 	keys := []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}
-	g, err := gateway.New(cfg, keys, nil, nil)
+	g, err := gateway.New(cfg, keys, l.PolicyKey.Public().(ed25519.PublicKey), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ask(t, l, l.Key, art)
-	list, err := l.Client.Grants(ctx, g.Ledger())
+	list, _, err := l.Client.Grants(ctx, g.Ledger())
 	if err != nil || len(list) != 1 {
 		t.Fatal(len(list), err)
 	}
 	var wg sync.WaitGroup
 	for range 40 {
 		wg.Add(1)
-		go func() { defer wg.Done(); g.Process(ctx, list[0]) }()
+		go func() { defer wg.Done(); g.Process(ctx, list[0], l.Signed["lab-org"]) }()
 	}
 	wg.Wait()
 	if c := v.take(); !slices.Equal(c, []string{login, read, revoke}) {
 		t.Error(c)
 	}
-	if _, err := gateway.New(cfg, keys, nil, nil); err == nil {
+	if _, err := gateway.New(cfg, keys, l.PolicyKey.Public().(ed25519.PublicKey), nil, nil); err == nil {
 		t.Error("a second gateway opened the same ledger")
 	}
 	g.Close()
-	if g, err = gateway.New(cfg, keys, nil, nil); err != nil {
+	if g, err = gateway.New(cfg, keys, l.PolicyKey.Public().(ed25519.PublicKey), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	if o := g.Process(ctx, list[0]); o.Refused == nil || len(v.take()) != 0 {
+	if o := g.Process(ctx, list[0], l.Signed["lab-org"]); o.Refused == nil || len(v.take()) != 0 {
 		t.Error("again after a restart", o)
 	}
 }
@@ -227,17 +227,17 @@ func program(t *testing.T, password, script string) (ledger.State, string, gatew
 		cfg.Commands[i].TimeoutSeconds = 2
 	}
 	out := &safeBuffer{}
-	g, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, nil, slog.New(slog.NewTextHandler(out, nil)))
+	g, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.PolicyKey.Public().(ed25519.PublicKey), nil, slog.New(slog.NewTextHandler(out, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.Close()
 	ask(t, l, l.Key, art)
-	list, err := l.Client.Grants(ctx, g.Ledger())
+	list, _, err := l.Client.Grants(ctx, g.Ledger())
 	if err != nil || len(list) != 1 {
 		t.Fatal(len(list), err)
 	}
-	o := g.Process(context.Background(), list[0])
+	o := g.Process(context.Background(), list[0], l.Signed["lab-org"])
 	return o.State, out.String(), cfg
 }
 
@@ -286,7 +286,7 @@ func TestAttackStaleCredentialAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Vault.CA = filepath.Join(l.Dir, "missing.crt")
-	if _, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, nil, nil); err == nil {
+	if _, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.PolicyKey.Public().(ed25519.PublicKey), nil, nil); err == nil {
 		t.Fatal("started")
 	}
 	if f := holds(t, cfg.StateDir, Secret); f != nil {
@@ -342,13 +342,13 @@ func writeValue(w http.ResponseWriter, value string) {
 func TestAttackVaultExpiredGrant(t *testing.T) {
 	l, art := build(t)
 	v, cfg := vault(t, l)
-	g, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, nil, nil)
+	g, err := gateway.New(cfg, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.PolicyKey.Public().(ed25519.PublicKey), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.Close()
 	ask(t, l, l.Key, art)
-	list, err := l.Client.Grants(ctx, g.Ledger())
+	list, _, err := l.Client.Grants(ctx, g.Ledger())
 	if err != nil || len(list) != 1 {
 		t.Fatal(len(list), err)
 	}
@@ -359,7 +359,7 @@ func TestAttackVaultExpiredGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := g.Process(ctx, e); o.Refused == nil || len(v.take()) != 0 {
+	if o := g.Process(ctx, e, l.Signed["lab-org"]); o.Refused == nil || len(v.take()) != 0 {
 		t.Error(o)
 	}
 }

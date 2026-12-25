@@ -30,6 +30,7 @@ import (
 	"guardian/internal/ids"
 	"guardian/internal/pki"
 	"guardian/internal/policy"
+	"guardian/internal/policyfile"
 	"guardian/internal/server"
 	"guardian/internal/signin"
 	"guardian/internal/store"
@@ -548,15 +549,15 @@ func organisationFiles(ca *pki.CA, org, gw, address string, pass, serverPass []b
 	if policyFiles, err = policyKeyFiles(pass); err != nil {
 		return nil, nil, nil, err
 	}
-	policyFiles = append(policyFiles, file{"policy.json", js(policy.Rules{Environments: map[string]policy.Environment{"production": {Gateway: gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})})
+	policyFiles = append(policyFiles, file{"policy.json", js(policyfile.Policy{Environments: map[string]policy.Environment{"production": {Gateway: gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})})
 	serverFiles = []file{
 		{"grant-signing.key", signPEM},
 		policyFiles[1], // only the public key
 	}
 	gatewayFiles = []file{
-		{"ca.crt", ca.PEM}, {"gateway.crt", cert}, {"gateway.key", key}, {"grant-signing.pub", pubPEM},
+		{"ca.crt", ca.PEM}, {"gateway.crt", cert}, {"gateway.key", key}, {"grant-signing.pub", pubPEM}, policyFiles[1],
 		{"gateway.json", js(map[string]any{"id": gw, "organisation": org, "server": address, "ca": "ca.crt", "cert": "gateway.crt", "key": "gateway.key",
-			"grant_keys": []string{"grant-signing.pub"}, "state_dir": "state", "artifact_dir": "artifacts", "secret_dir": "secrets", "commands": []any{}})},
+			"grant_keys": []string{"grant-signing.pub"}, "policy_key": "policy-signing.pub", "state_dir": "state", "artifact_dir": "artifacts", "secret_dir": "secrets", "commands": []any{}})},
 	}
 	return serverFiles, gatewayFiles, policyFiles, nil
 }

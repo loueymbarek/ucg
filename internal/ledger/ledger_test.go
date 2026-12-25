@@ -132,12 +132,12 @@ func TestOneProcessAndNewEpoch(t *testing.T) {
 	if _, err := Open(p); !errors.Is(err, journal.ErrLocked) {
 		t.Fatal("opened twice:", err)
 	}
-	if _, _, err := NewEpoch(p); !errors.Is(err, journal.ErrLocked) {
+	if _, _, _, err := NewEpoch(p); !errors.Is(err, journal.ErrLocked) {
 		t.Fatal("new epoch while running:", err)
 	}
 	old := l.Epoch()
 	l.Close()
-	epoch, archive, err := NewEpoch(p)
+	epoch, archive, _, err := NewEpoch(p)
 	if err != nil || epoch == old {
 		t.Fatal(epoch, err)
 	}

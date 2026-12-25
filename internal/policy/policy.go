@@ -1,11 +1,12 @@
 // Package policy decides whether a release request may proceed.
 //
-// The rules are written in Rego (release.rego) and evaluated by OPA inside the
+// The rules are written in Rego (internal/policyfile/release.rego) and evaluated by OPA inside the
 // server (ADR-0006, ADR-0023). policy.json gives them their data.
 package policy
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,7 +15,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
-	"guardian/internal/ids"
+	"guardian/internal/policyfile"
 )
 
 // Input holds facts established by the server, never claims made by the pipeline.
@@ -40,61 +41,33 @@ type Engine interface {
 }
 
 // Environment is one deployment target and its rules.
-type Environment struct {
-	Gateway  string   `json:"gateway"`
-	Projects []string `json:"projects"`
-	MinLevel int      `json:"min_level"`
-	Mode     string   `json:"mode"` // enforce or observe
-}
+type Environment = policyfile.Environment
 
-// Rules is the policy of one organisation.
+// Rules is the policy of one organisation, ready for decisions.
 type Rules struct {
-	Environments map[string]Environment `json:"environments"`
-
-	// Set by Verify.
-	Content  string    `json:"-"` // hash of the key and of what was signed
-	Signer   string    `json:"-"` // ID of the key
-	SignedAt time.Time `json:"-"`
-	Expires  time.Time `json:"-"`
-
-	version string
-	query   *rego.PreparedEvalQuery
-	limit   time.Duration
+	policyfile.Policy
+	query *rego.PreparedEvalQuery
+	limit time.Duration
 }
 
-// Load parses and checks a policy document. Unknown fields are errors, so a
-// typing mistake can never silently weaken a rule.
-func Load(doc []byte) (*Rules, error) {
-	var r Rules
-	if err := strict(doc, &r); err != nil {
-		return nil, fmt.Errorf("policy: %w", err)
+func prepared(p *policyfile.Policy, err error) (*Rules, error) {
+	if err != nil {
+		return nil, err
 	}
-	if len(r.Environments) == 0 {
-		return nil, fmt.Errorf("policy: no environments")
+	r := &Rules{Policy: *p}
+	if err := r.prepare(policyfile.Rego); err != nil {
+		return nil, err
 	}
-	for name, e := range r.Environments {
-		switch {
-		case !ids.ValidName(name):
-			return nil, fmt.Errorf("policy: invalid environment name %q", name)
-		case !ids.ValidName(e.Gateway):
-			return nil, fmt.Errorf("policy: environment %s needs a valid gateway", name)
-		case e.MinLevel < 1 || e.MinLevel > 4:
-			return nil, fmt.Errorf("policy: environment %s: min_level must be 1 to 4", name)
-		case e.Mode != "enforce" && e.Mode != "observe":
-			return nil, fmt.Errorf("policy: environment %s: mode must be enforce or observe", name)
-		}
-		for _, p := range e.Projects {
-			if !ids.ValidName(p) {
-				return nil, fmt.Errorf("policy: environment %s: invalid project name %q", name, p)
-			}
-		}
-	}
-	r.version = version(releaseRego, doc)
-	return &r, r.prepare(releaseRego)
+	return r, nil
 }
 
-// Version names the exact rules and document that were loaded.
-func (r *Rules) Version() string { return r.version }
+// Load reads a policy document without a signature.
+func Load(doc []byte) (*Rules, error) { return prepared(policyfile.Load(doc)) }
+
+// Verify reads a signed policy: see policyfile.Verify.
+func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Time) (*Rules, error) {
+	return prepared(policyfile.Verify(file, organisation, pub, now))
+}
 
 // recommended is the lowest level for production (SEC-024).
 const recommended = 3
@@ -116,4 +89,9 @@ func (r *Rules) Warnings() (list []string) {
 		list = append(list, name+": "+strings.Join(weak, "; "))
 	}
 	return list
+}
+
+// Denied is the decision of an expired policy.
+func (r *Rules) Denied() Decision {
+	return Decision{Version: r.Version(), ReasonCodes: []string{"POLICY_EXPIRED"}, Reasons: []string{"the policy has expired; the administrator of UCG must sign it again"}}
 }

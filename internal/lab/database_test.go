@@ -47,7 +47,7 @@ func TestLostDatabase(t *testing.T) {
 	if code, err := l.Call("GET", "/api/v1/release-requests/"+waiting.ID, l.Key, nil, nil); err != nil || code != 503 {
 		t.Fatal("status without a database:", code, err)
 	}
-	if g, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err == nil || len(g) != 0 {
+	if g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger()); err == nil || len(g) != 0 {
 		t.Fatal("grants without a database:", g)
 	}
 	deployments(t, l, 0)
@@ -74,7 +74,7 @@ func TestDatabaseLostDuringDeployment(t *testing.T) {
 		t.Fatal(err)
 	}
 	connections(t, l, "false")
-	if o := l.Gateway.Process(ctx, g); o.Refused != nil {
+	if o := l.Gateway.Process(ctx, g, l.Signed["lab-org"]); o.Refused != nil {
 		t.Fatal(o.Refused)
 	}
 	if err := l.Gateway.Once(ctx, l.Client); err == nil {

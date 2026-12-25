@@ -1,4 +1,4 @@
-package policy
+package policyfile
 
 import (
 	"crypto/ed25519"

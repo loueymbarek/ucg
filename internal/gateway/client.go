@@ -71,7 +71,7 @@ func (c *Client) do(req *http.Request, into any) error {
 		return err
 	}
 	defer res.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	b, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
 	if err != nil {
 		return err
 	}
@@ -116,11 +116,12 @@ func (c *Client) CheckLedger(ctx context.Context, l *ledger.Ledger) error {
 	return nil
 }
 
-// Grants asks for the grants addressed to this gateway.
-func (c *Client) Grants(ctx context.Context, l *ledger.Ledger) ([]grant.Envelope, error) {
+// Grants asks for the grants addressed to this gateway, and for the signed policy
+// when there are any.
+func (c *Client) Grants(ctx context.Context, l *ledger.Ledger) ([]grant.Envelope, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", c.Base+"/api/v1/gateways/"+c.ID+"/grants", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	seq, head := l.Position()
 	req.Header.Set("UCG-Ledger-Epoch", l.Epoch())
@@ -128,8 +129,10 @@ func (c *Client) Grants(ctx context.Context, l *ledger.Ledger) ([]grant.Envelope
 	req.Header.Set("UCG-Ledger-Seq", strconv.FormatUint(seq, 10))
 	var out struct {
 		Grants []grant.Envelope `json:"grants"`
+		Policy json.RawMessage  `json:"policy"`
 	}
-	return out.Grants, c.do(req, &out)
+	err = c.do(req, &out)
+	return out.Grants, out.Policy, err
 }
 
 // Report sends one outcome.
@@ -159,7 +162,7 @@ func (g *Gateway) Once(ctx context.Context, c *Client) error {
 	if err := g.report(ctx, c); err != nil {
 		return err
 	}
-	list, err := c.Grants(ctx, g.ledger)
+	list, policy, err := c.Grants(ctx, g.ledger)
 	if err != nil {
 		return err
 	}
@@ -168,7 +171,7 @@ func (g *Gateway) Once(ctx context.Context, c *Client) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		o := g.Process(work, e)
+		o := g.Process(work, e, policy)
 		// A replayed grant already has its outcome in the ledger, and a forged one has no
 		// release: they are only recorded. Any other refusal ends the release, so that the pipeline does not wait for nothing.
 		if o.Refused != nil && (errors.Is(o.Refused, ledger.ErrUsed) || o.Grant.ID == "") {

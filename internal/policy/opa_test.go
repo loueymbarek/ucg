@@ -10,11 +10,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"guardian/internal/policyfile"
 )
 
 // before is the engine that decided until task 1.5. OPA must agree with it.
 func before(r *Rules, in Input) Decision {
-	d := Decision{Version: r.version}
+	d := Decision{Version: r.Version()}
 	env, ok := r.Environments[in.Environment]
 	if !ok {
 		d.Reasons = []string{"environment is not defined in the policy"}
@@ -94,7 +96,11 @@ func TestReasonCodes(t *testing.T) {
 
 // with replaces the Rego text of a small policy.
 func with(rego string) (*Rules, error) {
-	r := &Rules{Environments: map[string]Environment{"production": {Gateway: "g", Projects: []string{"a"}, MinLevel: 1, Mode: "enforce"}}, version: "v"}
+	p, err := policyfile.Load([]byte(`{"environments":{"production":{"gateway":"g","projects":["a"],"min_level":1,"mode":"enforce"}}}`))
+	if err != nil {
+		return nil, err
+	}
+	r := &Rules{Policy: *p}
 	return r, r.prepare(rego)
 }
 
@@ -136,7 +142,7 @@ blocked if sprintf(input.level, []) == "x"`, false},
 			continue
 		}
 		d, err := r.Decide(context.Background(), Input{"a", "production", 1})
-		if d.Allow != c.ok || (err == nil) != c.ok || d.Version != "v" {
+		if d.Allow != c.ok || (err == nil) != c.ok || d.Version != r.Version() {
 			t.Errorf("%s: %+v %v", name, d, err)
 		}
 		if !c.ok && (!slices.Equal(d.ReasonCodes, []string{"POLICY_ERROR"}) || len(d.Reasons) != 1 || d.WouldDeny) {
@@ -168,7 +174,7 @@ func TestForbiddenFunctionsDoNotLoad(t *testing.T) {
 		for n := range allowed {
 			fewer[n] = n != name
 		}
-		if _, err := compile(releaseRego, map[string]any{}, fewer); err == nil {
+		if _, err := compile(policyfile.Rego, map[string]any{}, fewer); err == nil {
 			t.Error("not needed:", name)
 		}
 	}
@@ -224,11 +230,11 @@ func TestManyDecisionsAtOnce(t *testing.T) {
 
 func TestVersionCoversBothFiles(t *testing.T) {
 	doc := []byte(`{"environments":{"p":{"gateway":"g","projects":[],"min_level":1,"mode":"enforce"}}}`)
-	a, b, c, d := version("x", doc), version("y", doc), version("x", append(doc, '\n')), version("x"+string(doc[:1]), doc[1:])
-	if a == b || a == c || a == d || a != version("x", doc) {
+	a, b, c, d := policyfile.Version("x", doc), policyfile.Version("y", doc), policyfile.Version("x", append(doc, '\n')), policyfile.Version("x"+string(doc[:1]), doc[1:])
+	if a == b || a == c || a == d || a != policyfile.Version("x", doc) {
 		t.Error(a, b, c, d)
 	}
-	if r, err := Load(doc); err != nil || r.Version() != version(releaseRego, doc) {
+	if r, err := Load(doc); err != nil || r.Version() != policyfile.Version(policyfile.Rego, doc) {
 		t.Error(err)
 	}
 }
@@ -255,5 +261,31 @@ func BenchmarkDecide(b *testing.B) {
 	}
 	for b.Loop() {
 		_, _ = r.Decide(context.Background(), Input{"a", "p", 1})
+	}
+}
+
+// The gateway checks a policy without OPA. Both must always agree.
+func TestPermitsAgreesWithTheRules(t *testing.T) {
+	r := everything(t)
+	n := 0
+	for name, e := range r.Environments {
+		for _, project := range []string{"a", "b", "c", ""} {
+			for level := range 6 {
+				d, err := r.Decide(context.Background(), Input{project, name, level})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Permits(project, name, e.Gateway, level); (err == nil) != d.Allow {
+					t.Error(project, name, level, d, err)
+				}
+				if r.Permits(project, name, e.Gateway+"x", level) == nil {
+					t.Error("another gateway", name)
+				}
+				n++
+			}
+		}
+	}
+	if d, err := r.Decide(context.Background(), Input{"a", "nowhere", 4}); err != nil || d.Allow || r.Permits("a", "nowhere", "g", 4) == nil || n < 100 {
+		t.Error("an unknown environment, or too few cases", n)
 	}
 }

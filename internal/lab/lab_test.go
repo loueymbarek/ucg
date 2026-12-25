@@ -58,7 +58,7 @@ func grants(t *testing.T, l *Lab, art string) grant.Envelope {
 	if _, code, err := l.Ask("production", art, map[string]string{"replicas": "1"}); err != nil || code != 201 {
 		t.Fatal(code, err)
 	}
-	g, err := l.Client.Grants(ctx, l.Gateway.Ledger())
+	g, _, err := l.Client.Grants(ctx, l.Gateway.Ledger())
 	if err != nil || len(g) == 0 {
 		t.Fatal(len(g), err)
 	}
@@ -121,7 +121,7 @@ func TestReusedGrant(t *testing.T) {
 	done, used := 0, 0
 	for range 20 {
 		wg.Go(func() {
-			o := l.Gateway.Process(ctx, g)
+			o := l.Gateway.Process(ctx, g, l.Signed["lab-org"])
 			mu.Lock()
 			defer mu.Unlock()
 			if o.State == ledger.Succeeded {
@@ -140,7 +140,7 @@ func TestReusedGrant(t *testing.T) {
 
 func reopen(t *testing.T, l *Lab) {
 	t.Helper()
-	g, err := gateway.New(l.Config, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.Secrets, nil)
+	g, err := gateway.New(l.Config, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.PolicyKey.Public().(ed25519.PublicKey), l.Secrets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,11 +201,11 @@ func TestRestoredLedger(t *testing.T) {
 		deployments(t, l, 1)
 	}
 	l.Gateway.Close()
-	if _, _, err := ledger.NewEpoch(path); err != nil {
+	if _, _, _, err := ledger.NewEpoch(path); err != nil {
 		t.Fatal(err)
 	}
 	reopen(t, l)
-	if o := l.Gateway.Process(ctx, pending); !errors.Is(o.Refused, grant.ErrEpoch) {
+	if o := l.Gateway.Process(ctx, pending, l.Signed["lab-org"]); !errors.Is(o.Refused, grant.ErrEpoch) {
 		t.Fatalf("old grant: %+v", o)
 	}
 	release(t, l, "production", art, "succeeded") // work continues in the new epoch
@@ -220,22 +220,22 @@ func TestGatewayIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own, err := b.Grants(ctx, l.Gateway.Ledger())
+	own, _, err := b.Grants(ctx, l.Gateway.Ledger())
 	if err != nil || len(own) != 0 {
 		t.Fatal("gateway B received", len(own), err)
 	}
 	b.ID = "gw-a"
-	if _, err := b.Grants(ctx, l.Gateway.Ledger()); err == nil {
+	if _, _, err := b.Grants(ctx, l.Gateway.Ledger()); err == nil {
 		t.Fatal("gateway B read the grants of gateway A")
 	}
 	other := l.Config
 	other.ID, other.StateDir = "gw-b", filepath.Join(l.Dir, "gateway-b")
-	gb, err := gateway.New(other, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.Secrets, nil)
+	gb, err := gateway.New(other, []ed25519.PublicKey{l.SignKey.Public().(ed25519.PublicKey)}, l.PolicyKey.Public().(ed25519.PublicKey), l.Secrets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gb.Close()
-	if o := gb.Process(ctx, g); !errors.Is(o.Refused, grant.ErrGateway) {
+	if o := gb.Process(ctx, g, l.Signed["lab-org"]); !errors.Is(o.Refused, grant.ErrGateway) {
 		t.Fatalf("gateway B: %+v", o)
 	}
 	for _, path := range []string{"/api/v1/gateways/gw-a/grants", "/api/v1/gateways/gw-a/ledger"} {
@@ -357,7 +357,7 @@ func TestCompromisedServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if o := l.Gateway.Process(ctx, e); o.Refused == nil {
+		if o := l.Gateway.Process(ctx, e, l.Signed["lab-org"]); o.Refused == nil {
 			t.Errorf("%s: %+v", name, o)
 		}
 	}

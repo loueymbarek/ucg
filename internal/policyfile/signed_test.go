@@ -1,4 +1,4 @@
-package policy
+package policyfile
 
 import (
 	"bytes"
@@ -33,7 +33,7 @@ func TestSignAndVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Signer != grant.KeyID(pub) || !r.Expires.Equal(r.SignedAt.Add(24*time.Hour)) || r.Version() != version(releaseRego, []byte(doc)) || len(r.Environments) != 1 {
+	if r.Signer != grant.KeyID(pub) || !r.Expires.Equal(r.SignedAt.Add(24*time.Hour)) || r.Version() != Version(Rego, []byte(doc)) || len(r.Environments) != 1 {
 		t.Errorf("%+v", r)
 	}
 	for after, want := range map[time.Duration]bool{0: false, 24*time.Hour - time.Second: false, 24 * time.Hour: true, 1000 * time.Hour: true} {

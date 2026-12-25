@@ -43,7 +43,8 @@ Old pipeline keys and gateway certificates do not name an organisation, and the 
 2. In `server.json`, replace `"organisation"`, `"signing_key"` and `"policy"` by
    `"organisations": ["<name>"]` and `"organisation_dir": "organisations"`. Keep the same name.
 3. Run `organisation init` for that name, and sign your old policy for it ([policy.md](policy.md)).
-4. On the gateway, replace `gateway.crt`, `gateway.key` and `grant-signing.pub` by the new ones.
+4. On the gateway, replace `gateway.crt`, `gateway.key`, `grant-signing.pub` and `policy-signing.pub` by the new ones,
+   and add `"policy_key": "policy-signing.pub"` to `gateway.json`.
    **Keep its `state` folder**: it remembers which grants were used.
 5. Start the server and the gateway. Make new pipeline keys, then start the pipelines.
 

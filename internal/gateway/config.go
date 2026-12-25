@@ -51,6 +51,7 @@ type Config struct {
 	Cert         string    `json:"cert"`
 	Key          string    `json:"key"`
 	GrantKeys    []string  `json:"grant_keys"`
+	PolicyKey    string    `json:"policy_key"` // the public key of the policies
 	StateDir     string    `json:"state_dir"`
 	ArtifactDir  string    `json:"artifact_dir,omitempty"`
 	Vault        *Vault    `json:"vault,omitempty"`
@@ -77,7 +78,7 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	paths := []*string{&c.CA, &c.Cert, &c.Key, &c.StateDir, &c.ArtifactDir, &c.SecretDir}
+	paths := []*string{&c.CA, &c.Cert, &c.Key, &c.PolicyKey, &c.StateDir, &c.ArtifactDir, &c.SecretDir}
 	if c.Vault != nil {
 		paths = append(paths, &c.Vault.CA)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"guardian/internal/pki"
 	"guardian/internal/policy"
+	"guardian/internal/policyfile"
 )
 
 // policyKeyFiles makes a key that signs policies: first the private file, then the public one.
@@ -55,7 +56,7 @@ func policyKey(args []string) error {
 	if err := writeFiles(*out, files); err != nil {
 		return err
 	}
-	fmt.Printf("Created %s. Keep policy-signing.key there. Copy only policy-signing.pub to the folder of the organisation on the server.\n", *out)
+	fmt.Printf("Created %s. Keep policy-signing.key there. Copy only policy-signing.pub: to the folder of the organisation on the server, and to its gateways.\n", *out)
 	return nil
 }
 
@@ -88,12 +89,12 @@ func policySign(args []string) error {
 	if err != nil {
 		return err
 	}
-	if old, err := os.ReadFile(*out); err == nil && !policy.IsSigned(old) {
+	if old, err := os.ReadFile(*out); err == nil && !policyfile.IsSigned(old) {
 		return fmt.Errorf("%s exists and is not a signed policy; nothing was written", *out)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	signed, err := policy.Sign(doc, *org, key, time.Now(), time.Duration(*days)*24*time.Hour)
+	signed, err := policyfile.Sign(doc, *org, key, time.Now(), time.Duration(*days)*24*time.Hour)
 	if err != nil {
 		return err
 	}
