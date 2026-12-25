@@ -31,6 +31,7 @@ import (
 	"guardian/internal/pki"
 	"guardian/internal/policy"
 	"guardian/internal/server"
+	"guardian/internal/signin"
 	"guardian/internal/store"
 )
 
@@ -59,8 +60,9 @@ const defaultDatabase = "postgres:///ucg?host=/var/run/postgresql&user=ucg_serve
 
 type config struct {
 	Organisations   []string `json:"organisations"`
-	OrganisationDir string   `json:"organisation_dir"` // one folder for each: policy.signed.json, policy-signing.pub and grant-signing.key
+	OrganisationDir string   `json:"organisation_dir"` // one folder for each: policy.signed.json, policy-signing.pub, grant-signing.key, and sign-in.json when people sign in
 	Listen          string   `json:"listen"`
+	Address         string   `json:"public_address"` // https://..., needed when people sign in
 	Cert            string   `json:"cert"`
 	Key             string   `json:"key"`
 	ClientCA        string   `json:"client_ca"`
@@ -286,6 +288,7 @@ func readOrganisation(dir, name string) (o server.Organisation, err error) {
 		return o, err
 	}
 	o.Rules, o.Problem = readPolicy(dir, name)
+	o.SignIn, o.SignInProblem = signin.Read(dir)
 	return o, nil
 }
 
@@ -356,7 +359,7 @@ func serve(args []string) error {
 		o.Store = records
 		organisations[name] = o
 	}
-	s, err := server.New(server.Config{Organisations: organisations, Keys: keyFile(c), Log: slog.Default()})
+	s, err := server.New(server.Config{Organisations: organisations, Keys: keyFile(c), Address: c.Address, Log: slog.Default()})
 	if err != nil {
 		return err
 	}

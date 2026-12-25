@@ -13,14 +13,15 @@
 | FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and obligations; no obligation exists yet ([policy.md](policy.md)) |
 | FR-035 signed policies | Done and tested; one signature for each organisation, with an end date. Nobody has to approve a policy yet |
 | FR-036 CI cannot change policies | Done: no API changes a policy, and the signing key is not on the server |
-| FR-009 audit record | Done for everything that exists: keys, policy, requests, grants, results and refusals; people come with task 1.8 |
+| FR-009 audit record | Done for everything that exists: keys, policy, requests, grants, results, refusals and sign-ins |
 | FR-109 timeline of a release | Done with `ucg-server audit timeline`; approvals and detections join when they exist |
 | FR-150 export of the audit record | Not started; `ucg-server audit verify` checks it |
 | FR-001, 002 several organisations | Done and tested, in the database and through the API |
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
 | FR-130 one organisation at first, more later | Done in the database; `ucg-server organisation add` |
-| FR-008 organisation from the verified identity | Done and tested for pipeline keys and gateway certificates; people come with task 1.8 |
-| FR-003, 004, 005 people, sign-in, roles | Not started |
+| FR-008 organisation from the verified identity | Done and tested for pipeline keys, gateway certificates and people |
+| FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). A signed-in person has no rights yet |
+| FR-004, 005 roles | Not started |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 
 ## Known limits
@@ -36,12 +37,16 @@
 - The server program chooses the organisation. Row-level security stops mistakes in the code, not an
   attacker who controls the whole server.
 - The audit record names who made a pipeline key by the user of the computer. That is a claim, not a
-  proof, until people sign in (task 1.8).
+  proof, until people make keys with their own sign-in and role (after task 1.9).
 - A valid key can make the audit record grow without limit with well-formed requests.
 - Calls without a valid key or certificate, and calls of a gateway that is not in the policy, are only
   in the server's log.
 - All organisations share one database connection. A very busy one can slow down the others; there
   are no limits for each organisation yet.
+- A person who is blocked at the identity provider can keep an open session for up to 8 hours.
+- The certificate that `init` makes does not work in Chromium. People need a normal one ([sign-in.md](sign-in.md)).
+- Anybody who can reach the server can begin sign-ins, and each answer makes UCG call the provider. There is no
+  limit yet. A person who can sign in can make the audit record grow.
 - Vault passwords are fixed ones. The vault does not make a new one for each deployment yet.
 - A deployment program that prints a part of the password, or another form of it such as base64, leaves that in
   the gateway's log.

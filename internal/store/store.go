@@ -119,4 +119,8 @@ type Store interface {
 	HasKey(id string) bool
 	SetPolicy(ctx context.Context, p Policy) error
 	AddRefusal(ctx context.Context, r Refusal) error
+
+	AddSession(ctx context.Context, s Session, created, used time.Time) error
+	Session(ctx context.Context, hash string, created, used, now time.Time) (Session, error)
+	EndSession(ctx context.Context, s Session) error
 }

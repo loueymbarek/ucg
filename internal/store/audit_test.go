@@ -260,18 +260,22 @@ func TestAuditWhileTheServerWrites(t *testing.T) {
 	}
 }
 
-// The database of task 1.3 needs one more migration, and keeps its records.
+// The databases of tasks 1.3 and 1.7 need more migrations, and keep their records.
 func TestUpgradeToCompleteAudit(t *testing.T) {
-	db := database(t)
-	p := open(t, db)
-	fill(t, p)
-	must(t, p.Close())
-	must(t, storetest.Exec(db.Admin, "delete from ucg.schema_migrations where version = 3"))
-	if _, err := start(db); !errors.Is(err, ErrMigration) {
-		t.Fatal(err)
+	for _, version := range []string{"2", "3"} {
+		db := database(t)
+		p := open(t, db)
+		fill(t, p)
+		must(t, p.Close())
+		must(t, storetest.Exec(db.Admin, "drop table ucg.sessions; delete from ucg.schema_migrations where version > "+version))
+		if _, err := start(db); !errors.Is(err, ErrMigration) {
+			t.Fatal(err)
+		}
+		must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"))
+		p = open(t, db)
+		must(t, p.RecordKey(ctx, sampleKey("k1")))
+		must(t, p.AddSession(ctx, sampleSession(1), now, now))
 	}
-	must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"))
-	must(t, open(t, db).RecordKey(ctx, sampleKey("k1")))
 }
 
 // An event that the next start would call damage is never written.
@@ -280,7 +284,7 @@ func TestImpossibleEventIsNotSaved(t *testing.T) {
 	p := open(t, db)
 	must(t, p.RecordKey(ctx, sampleKey("k1")))
 	k := sampleKey("k1")
-	for _, ev := range []event{{Type: "key_created", Key: &k}, {Type: "key_created", Key: &Key{}}, {Type: "key_created"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "k2"}}, {Type: "policy"}, {Type: "refused"}} {
+	for _, ev := range []event{{Type: "key_created", Key: &k}, {Type: "key_created", Key: &Key{}}, {Type: "key_created"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "k2"}}, {Type: "policy"}, {Type: "refused"}, {Type: "signed_in"}, {Type: "signed_in", Person: &signed{Session: "x"}}, {Type: "signed_out"}} {
 		if err := p.tx(ctx, &ev, nothing); err == nil {
 			t.Errorf("saved: %+v", ev)
 		}

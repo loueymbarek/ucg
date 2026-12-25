@@ -51,6 +51,7 @@ type event struct {
 	Policy     string          `json:"policy,omitempty"`
 	Signed     *Policy         `json:"signed,omitempty"`
 	Refusal    *Refusal        `json:"refusal,omitempty"`
+	Person     *signed         `json:"person,omitempty"`
 }
 
 // Postgres is one database. It does all its work on the one connection that holds
@@ -76,6 +77,8 @@ type Organisation struct {
 	unsure  *journal.Entry // saved or not: the connection was lost during commit
 	fail    error
 	admin   admin
+
+	sessions sync.Map // hash of each cookie that is in the database
 }
 
 var _ Store = (*Organisation)(nil)
@@ -106,7 +109,7 @@ func (p *Postgres) Organisation(ctx context.Context, name string) (*Organisation
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := o.check(ctx, tx, nil); err != nil {
+	if err := errors.Join(o.check(ctx, tx, nil), o.loadSessions(ctx, tx)); err != nil {
 		return nil, err
 	}
 	o.checked = p.opened
@@ -226,10 +229,11 @@ func restricted(ctx context.Context, c *pgx.Conn) error {
 			or exists (select from pg_class where relnamespace = 'ucg'::regnamespace and relowner = r.oid)
 			or has_schema_privilege(r.oid, 'ucg', 'CREATE')
 			or exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and (
-				has_table_privilege(r.oid, t.oid, 'DELETE, TRUNCATE, TRIGGER')
+				has_table_privilege(r.oid, t.oid, 'TRUNCATE, TRIGGER')
+				or relname <> 'sessions' and has_table_privilege(r.oid, t.oid, 'DELETE')
 				or exists (select from pg_attribute where attrelid = t.oid and attnum > 0 and not attisdropped and has_column_privilege(r.oid, t.oid, attnum, 'UPDATE')
 					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope',
-						'gateways.epoch', 'gateways.seq', 'gateways.head'))
+						'gateways.epoch', 'gateways.seq', 'gateways.head', 'sessions.used'))
 				or relname in ('organisations', 'schema_migrations') and has_any_column_privilege(r.oid, t.oid, 'INSERT'))))),
 		exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and relname <> 'schema_migrations' and not (
 			relrowsecurity and (relforcerowsecurity or relname = 'organisations') and (
@@ -258,6 +262,16 @@ func closeConn(c *pgx.Conn) {
 	_ = c.Close(ctx)
 }
 
+// release ends a connection on purpose. PostgreSQL frees the lock of a closed
+// connection a moment later, and a server that starts at once would be refused.
+// Never use it when a commit is unsure: then the lock shows that the old work has ended.
+func release(c *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _ = c.Exec(ctx, "select pg_advisory_unlock_all()")
+	closeConn(c)
+}
+
 func (p *Postgres) drop() {
 	if p.conn != nil {
 		closeConn(p.conn)
@@ -269,7 +283,10 @@ func (p *Postgres) drop() {
 func (p *Postgres) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.drop()
+	if p.conn != nil {
+		release(p.conn)
+		p.conn = nil
+	}
 	p.closed = true
 	return nil
 }
@@ -712,7 +729,7 @@ func apply(ev event, releases map[string]*Release, positions map[string]Position
 		r.Status, r.Reason = strings.ToLower(ev.Result.State), ev.Result.Reason
 	case "gateway":
 		positions[ev.Gateway] = Position{ev.Epoch, ev.Seq, ev.Head}
-	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited":
+	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited", "signed_in", "signed_out":
 	default:
 		return false
 	}

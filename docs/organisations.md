@@ -4,7 +4,7 @@ The server learns the organisation only from a verified pipeline key or gateway 
 cannot name one. Two organisations can use the same project, environment and gateway names.
 
 Each has its own folder, `organisations/<name>/` next to `server.json`, with
-`policy.signed.json`, `policy-signing.pub` and `grant-signing.key`. It also has its own gateway, and its own records and audit chain in the database.
+`policy.signed.json`, `policy-signing.pub` and `grant-signing.key`, and `sign-in.json` if its people [sign in](sign-in.md). It also has its own gateway, and its own records and audit chain in the database.
 
 ## Add one
 

@@ -72,3 +72,16 @@ func Exec(address, sql string) error {
 	_, err = c.Exec(ctx, sql)
 	return err
 }
+
+// Text returns the one text that a query gives.
+func Text(address, sql string) (s string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := pgx.Connect(ctx, address)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close(ctx)
+	err = c.QueryRow(ctx, sql).Scan(&s)
+	return s, err
+}

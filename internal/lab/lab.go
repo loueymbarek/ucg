@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"guardian/internal/pki"
 	"guardian/internal/policy"
 	"guardian/internal/server"
+	"guardian/internal/signin"
 	"guardian/internal/store"
 	"guardian/internal/store/storetest"
 )
@@ -80,12 +82,14 @@ type Lab struct {
 	Client     *gateway.Client
 	Secrets    *Secrets
 	Database   storetest.Database
-	Policy     string             // of both organisations. StartServer signs it when it is new
-	PolicyKey  ed25519.PrivateKey // signs the policies of both organisations
-	Signed     map[string][]byte  // the signed policy of each organisation
-	Now        func() time.Time   // of the server; nil is the real time
-	signed     string             // the Policy that is in Signed
-	Engine     policy.Engine      // instead of the policy, only for tests
+	Policy     string                   // of both organisations. StartServer signs it when it is new
+	PolicyKey  ed25519.PrivateKey       // signs the policies of both organisations
+	Signed     map[string][]byte        // the signed policy of each organisation
+	Now        func() time.Time         // of the server; nil is the real time
+	signed     string                   // the Policy that is in Signed
+	SignIn     map[string]signin.Config // of each organisation whose people can sign in
+	Log        *slog.Logger             // of the server
+	Engine     policy.Engine            // instead of the policy, only for tests
 	db         *store.Postgres
 }
 
@@ -188,10 +192,10 @@ func (l *Lab) StartServer() (err error) {
 		} else if !errors.Is(err, store.ErrCorrupt) {
 			return err
 		}
+		if c, there := l.SignIn[name]; there {
+			o.SignIn = &c
+		}
 		organisations[name] = o
-	}
-	if l.Server, err = server.New(server.Config{Organisations: organisations, Keys: l.Keys, Now: l.Now}); err != nil {
-		return err
 	}
 	cert, key, err := l.CA.Server("localhost", "127.0.0.1")
 	if err != nil {
@@ -201,7 +205,12 @@ func (l *Lab) StartServer() (err error) {
 	if err != nil {
 		return err
 	}
-	l.Web = httptest.NewUnstartedServer(l.Server)
+	l.Web = httptest.NewUnstartedServer(nil)
+	if l.Server, err = server.New(server.Config{Organisations: organisations, Keys: l.Keys, Now: l.Now, Log: l.Log, Address: "https://" + l.Web.Listener.Addr().String()}); err != nil {
+		l.Web.Listener.Close()
+		return err
+	}
+	l.Web.Config.Handler = l.Server
 	l.Web.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: l.Pool}
 	l.Web.StartTLS()
 	if l.Client != nil {

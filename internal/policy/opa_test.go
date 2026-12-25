@@ -233,15 +233,17 @@ func TestVersionCoversBothFiles(t *testing.T) {
 	}
 }
 
-// OPA brings many libraries. Only the server may have them.
-func TestOnlyTheServerHasOPA(t *testing.T) {
+// OPA, sign-in and the database bring many libraries. Only the server may have them.
+func TestOnlyTheServerHasLibraries(t *testing.T) {
 	for program, want := range map[string]bool{"ucg": false, "ucg-gateway": false, "ucg-server": true} {
 		out, err := exec.Command("go", "list", "-buildvcs=false", "-deps", "guardian/cmd/"+program).CombinedOutput()
 		if err != nil {
 			t.Fatal(err, string(out))
 		}
-		if got := strings.Contains(string(out), "open-policy-agent"); got != want {
-			t.Error(program, "has OPA:", got)
+		for _, library := range []string{"open-policy-agent", "go-oidc", "oauth2", "go-jose", "pgx"} {
+			if got := strings.Contains(string(out), library); got != want {
+				t.Error(program, "has", library, got)
+			}
 		}
 	}
 }

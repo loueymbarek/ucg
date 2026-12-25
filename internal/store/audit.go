@@ -53,13 +53,15 @@ type revocation struct {
 	By    string    `json:"by,omitempty"`
 }
 
-// Refusal is something that a pipeline key or a gateway tried and that was
-// refused, or a grant that a gateway refused.
+// Refusal is something that a pipeline key, a gateway or a person tried and that
+// was refused, or a grant that a gateway refused.
 type Refusal struct {
 	KeyID   string `json:"key_id,omitempty"`
 	Gateway string `json:"gateway,omitempty"`
 	Release string `json:"release,omitempty"`
 	GrantID string `json:"grant_id,omitempty"`
+	Issuer  string `json:"issuer,omitempty"` // of a sign-in
+	Person  string `json:"person,omitempty"` // at the issuer; empty when it is not known who it was
 	Code    string `json:"code,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 }
@@ -67,6 +69,9 @@ type Refusal struct {
 func (r Refusal) actor() string {
 	if r.KeyID != "" {
 		return "key " + r.KeyID
+	}
+	if r.Issuer != "" {
+		return "person " + r.Person
 	}
 	return "gateway " + r.Gateway
 }
@@ -84,10 +89,12 @@ type admin struct {
 	newest  Policy           // the last signed one; before task 1.6 they were not signed
 	seen    map[Refusal]bool // grants that a gateway refused
 	windows map[string]window
+
+	signedIn map[string]bool // cookies without a sign-out; only while the records are read
 }
 
 func newAdmin() admin {
-	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}}
+	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, signedIn: map[string]bool{}}
 }
 
 func (a *admin) window(r Refusal, at time.Time) window {
@@ -109,6 +116,8 @@ func (a *admin) possible(ev event) bool {
 		return ev.Policy != "" && (ev.Signed == nil || !ev.Signed.SignedAt.Before(a.newest.SignedAt))
 	case "refused", "refusals_limited":
 		return ev.Refusal != nil
+	case "signed_in", "signed_out":
+		return ev.Person != nil && ev.Person.Subject != "" && ev.Person.Session != ""
 	}
 	return true
 }
@@ -134,6 +143,12 @@ func (a *admin) note(ev event, at time.Time) bool {
 			a.policy.Version = ev.Policy
 			a.newest = a.policy
 		}
+	case "signed_in":
+		if a.signedIn != nil {
+			a.signedIn[ev.Person.Session] = true
+		}
+	case "signed_out":
+		delete(a.signedIn, ev.Person.Session)
 	case "refused", "refusals_limited":
 		w := a.window(*ev.Refusal, at)
 		w.n++
@@ -205,16 +220,27 @@ func (o *Organisation) SetPolicy(ctx context.Context, p Policy) error {
 // AddRefusal records a refusal. The same refused grant is recorded once, and
 // each key or gateway has a limit for one hour.
 func (o *Organisation) AddRefusal(ctx context.Context, r Refusal) error {
+	// Anybody can cause a refused sign-in. Over the limit it costs no work of the
+	// database, which the releases need.
+	if r.Issuer != "" && o.limited(r) {
+		return nil
+	}
 	return o.change(ctx, func() (*event, error) {
 		w := o.admin.window(r, stamp())
 		switch {
 		case o.admin.seen[r] || w.n > maxRefusals:
 			return nil, nil
 		case w.n == maxRefusals:
-			return &event{Type: "refusals_limited", Refusal: &Refusal{KeyID: r.KeyID, Gateway: r.Gateway}}, nil
+			return &event{Type: "refusals_limited", Refusal: &Refusal{KeyID: r.KeyID, Gateway: r.Gateway, Issuer: r.Issuer, Person: r.Person}}, nil
 		}
 		return &event{Type: "refused", Refusal: &r}, nil
 	}, nothing)
+}
+
+func (o *Organisation) limited(r Refusal) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.admin.window(r, stamp()).n > maxRefusals
 }
 
 // ---- reading
@@ -310,6 +336,12 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		}
 		return "pipeline key " + id
 	}
+	visitor := func(subject string) string {
+		if subject == "" {
+			return "unknown person"
+		}
+		return "person " + subject
+	}
 	one := func(l AuditEvent) []AuditEvent { return []AuditEvent{l} }
 	switch ev.Type {
 	case "requested":
@@ -336,6 +368,9 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		return one(line("gateway "+ev.Gateway, "deployment "+strings.ToLower(ev.Result.State), "release "+ev.Result.RequestID, ev.Result.Reason))
 	case "refused":
 		r := ev.Refusal
+		if r.Issuer != "" {
+			return one(line(visitor(r.Person), "sign-in refused", "organisation "+o.id, r.Detail, "identity provider "+r.Issuer))
+		}
 		actor, target, detail := "gateway "+r.Gateway, "grant "+r.GrantID, r.Detail
 		if r.GrantID == "" {
 			target = "a grant without a valid signature"
@@ -357,8 +392,13 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		actor := "gateway " + ev.Refusal.Gateway
 		if ev.Refusal.KeyID != "" {
 			actor = pipeline(ev.Refusal.KeyID)
+		} else if ev.Refusal.Issuer != "" {
+			actor = visitor(ev.Refusal.Person)
 		}
 		return one(line(actor, "more refusals, not saved", "until the next hour", fmt.Sprintf("the limit is %d in one hour", maxRefusals)))
+	case "signed_in", "signed_out":
+		p, action := ev.Person, strings.Replace(ev.Type, "_", " ", 1)
+		return one(line(visitor(p.Subject), action, "organisation "+o.id, "identity provider "+p.Issuer, fmt.Sprintf("session %.12s", p.Session)))
 	case "key_created":
 		k := ev.Key
 		return one(line(person(k.By), "key created", "pipeline key "+k.ID, "name "+k.Name, "project "+k.Project, "expires "+k.Expires.UTC().Format(time.RFC3339)))

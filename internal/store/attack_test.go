@@ -98,7 +98,15 @@ func TestAttackTimeoutDuringStatement(t *testing.T) {
 	}
 	must(t, tx.Rollback(ctx))
 	a.timeout = timeout
-	if _, err := b.Release(ctx, "r1"); !errors.Is(err, ErrNotFound) {
+	_, err = b.Release(ctx, "r1")
+	for range 100 { // refused, rightly, until PostgreSQL has ended the old statement
+		if !errors.Is(err, ErrLocked) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		_, err = b.Release(ctx, "r1")
+	}
+	if !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	if _, err := a.Release(ctx, "r1"); err != nil {

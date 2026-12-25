@@ -28,6 +28,7 @@ import (
 	"guardian/internal/ids"
 	"guardian/internal/pki"
 	"guardian/internal/policy"
+	"guardian/internal/signin"
 	"guardian/internal/store"
 )
 
@@ -63,12 +64,16 @@ type Organisation struct {
 	Engine     policy.Engine      // defaults to Rules
 	SigningKey ed25519.PrivateKey // each organisation has its own
 	Store      store.Store        // nil when the records are damaged: every request is refused
+
+	SignIn        *signin.Config // nil: no person can sign in
+	SignInProblem error          // why SignIn cannot be used
 }
 
 // Config wires a server.
 type Config struct {
 	Organisations map[string]Organisation
 	Keys          KeyFile
+	Address       string // https://... of this server, for people
 	Log           *slog.Logger
 	Now           func() time.Time
 }
@@ -77,7 +82,8 @@ type Config struct {
 // belongs to an organisation is reached through it.
 type organisation struct {
 	Organisation
-	name string
+	name     string
+	provider *signin.Provider // nil: no person can sign in
 
 	// A decision and the change that follows it belong together, so only one
 	// request at a time decides. The channel holds one value while one does.
@@ -90,6 +96,7 @@ type Server struct {
 	mux           *http.ServeMux
 	organisations map[string]*organisation
 	wait          time.Duration
+	flows         *flows
 	recorded      sync.Map // key ID to the PipelineKey that the audit record has
 }
 
@@ -144,7 +151,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("GET /api/v1/gateways/{gateway}/ledger", s.position)
 	s.mux.HandleFunc("GET /api/v1/gateways/{gateway}/grants", s.collect)
 	s.mux.HandleFunc("POST /api/v1/gateways/{gateway}/results", s.result)
-	return s, nil
+	return s, s.signIn(cfg)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

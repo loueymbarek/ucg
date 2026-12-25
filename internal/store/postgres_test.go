@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -167,6 +168,41 @@ func TestOneServerForEachDatabase(t *testing.T) {
 	open(t, db)
 }
 
+// slowEnd is a connection whose end PostgreSQL does not notice yet.
+type slowEnd struct{ net.Conn }
+
+func (slowEnd) Close() error { return nil }
+func (c slowEnd) Write(b []byte) (int, error) {
+	if len(b) == 5 && b[0] == 'X' { // the message that ends a connection
+		return 5, nil
+	}
+	return c.Conn.Write(b)
+}
+
+// A stopped server gives the lock back itself, so that the next one can start at once.
+func TestRestartAtOnce(t *testing.T) {
+	db := database(t)
+	p, err := Open(ctx, db.Server)
+	must(t, err)
+	must(t, p.Close())
+	p.cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := new(net.Dialer).DialContext(ctx, network, address)
+		if err == nil {
+			t.Cleanup(func() { c.Close() })
+		}
+		return slowEnd{c}, err
+	}
+	p.conn, err = p.connect(ctx)
+	must(t, err)
+	if _, err := Open(ctx, db.Server); !errors.Is(err, ErrLocked) {
+		t.Fatal("control:", err)
+	}
+	must(t, p.Close())
+	next, err := Open(ctx, db.Server)
+	must(t, err)
+	must(t, next.Close())
+}
+
 func disconnect(t *testing.T, db storetest.Database) {
 	t.Helper()
 	must(t, storetest.Exec(db.Admin, "select pg_terminate_backend(pid, 5000) from pg_stat_activity where application_name = 'ucg-server' and datname = current_database()"))
@@ -321,8 +357,8 @@ func TestMigrations(t *testing.T) {
 		fill(t, o)
 		must(t, o.Close())
 		c := connectAs(t, db.Owner)
-		files := fstest.MapFS{"migrations/0004_bad.sql": {Data: []byte("create table half (); select 1/0")}}
-		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql"} {
+		files := fstest.MapFS{"migrations/0005_bad.sql": {Data: []byte("create table half (); select 1/0")}}
+		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql"} {
 			b, err := migrations.ReadFile(f)
 			must(t, err)
 			files[f] = &fstest.MapFile{Data: b}
@@ -330,7 +366,7 @@ func TestMigrations(t *testing.T) {
 		if err := migrate(ctx, c, files, "org-a"); err == nil {
 			t.Fatal("no error")
 		}
-		files["migrations/0004_bad.sql"].Data = []byte("create table half ()") // it would exist already
+		files["migrations/0005_bad.sql"].Data = []byte("create table half ()") // it would exist already
 		must(t, migrate(ctx, c, files, "org-a"))
 	})
 }

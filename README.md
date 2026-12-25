@@ -60,6 +60,7 @@ Then copy an example for [GitLab CI](examples/gitlab-ci/.gitlab-ci.yml),
 [Jenkins](examples/jenkins/Jenkinsfile) or [any script](examples/plain-script/release.sh).
 
 One server can serve several organisations: see [docs/organisations.md](docs/organisations.md).
+People sign in with the identity provider of their organisation: see [docs/sign-in.md](docs/sign-in.md).
 
 **The gate only works if the pipeline has no other way in.** Remove production
 passwords from your CI variables and change them.
