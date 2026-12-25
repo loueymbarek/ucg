@@ -90,11 +90,12 @@ type admin struct {
 	seen    map[Refusal]bool // grants that a gateway refused
 	windows map[string]window
 
-	signedIn map[string]bool // cookies without a sign-out; only while the records are read
+	members  map[personID]Member
+	signedIn map[string]personID // cookies without a sign-out; only while the records are read
 }
 
 func newAdmin() admin {
-	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, signedIn: map[string]bool{}}
+	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, members: map[personID]Member{}, signedIn: map[string]personID{}}
 }
 
 func (a *admin) window(r Refusal, at time.Time) window {
@@ -116,6 +117,10 @@ func (a *admin) possible(ev event) bool {
 		return ev.Policy != "" && (ev.Signed == nil || !ev.Signed.SignedAt.Before(a.newest.SignedAt))
 	case "refused", "refusals_limited":
 		return ev.Refusal != nil
+	case "member_set":
+		return ev.Member != nil && ev.Member.Issuer != "" && ev.Member.Subject != "" && ev.Member.Role != ""
+	case "member_removed":
+		return ev.Member != nil && a.members[ev.Member.id()].Subject != ""
 	case "signed_in", "signed_out":
 		return ev.Person != nil && ev.Person.Subject != "" && ev.Person.Session != ""
 	}
@@ -145,7 +150,16 @@ func (a *admin) note(ev event, at time.Time) bool {
 		}
 	case "signed_in":
 		if a.signedIn != nil {
-			a.signedIn[ev.Person.Session] = true
+			a.signedIn[ev.Person.Session] = personID{ev.Person.Issuer, ev.Person.Subject}
+		}
+	case "member_set":
+		a.members[ev.Member.id()] = ev.Member.Member
+	case "member_removed":
+		delete(a.members, ev.Member.id())
+		for h, id := range a.signedIn {
+			if id == ev.Member.id() {
+				delete(a.signedIn, h)
+			}
 		}
 	case "signed_out":
 		delete(a.signedIn, ev.Person.Session)
@@ -248,12 +262,12 @@ func (o *Organisation) limited(r Refusal) bool {
 // AuditEvent is one line for a person. The texts can come from a pipeline or a
 // gateway: make them harmless before showing them.
 type AuditEvent struct {
-	Seq    uint64
-	Time   time.Time
-	Actor  string
-	Action string
-	Target string
-	Detail string
+	Seq    uint64    `json:"seq"`
+	Time   time.Time `json:"time"`
+	Actor  string    `json:"actor"`
+	Action string    `json:"action"`
+	Target string    `json:"target"`
+	Detail string    `json:"detail"`
 }
 
 // Chain is the checked audit record of an organisation. Compare it with a copy
@@ -368,6 +382,9 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		return one(line("gateway "+ev.Gateway, "deployment "+strings.ToLower(ev.Result.State), "release "+ev.Result.RequestID, ev.Result.Reason))
 	case "refused":
 		r := ev.Refusal
+		if r.Issuer != "" && r.Code != "" {
+			return one(line(visitor(r.Person), "refused", r.Detail, r.Code))
+		}
 		if r.Issuer != "" {
 			return one(line(visitor(r.Person), "sign-in refused", "organisation "+o.id, r.Detail, "identity provider "+r.Issuer))
 		}
@@ -396,6 +413,19 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 			actor = visitor(ev.Refusal.Person)
 		}
 		return one(line(actor, "more refusals, not saved", "until the next hour", fmt.Sprintf("the limit is %d in one hour", maxRefusals)))
+	case "member_set", "member_removed":
+		m, by := ev.Member, person(ev.Member.By.Computer)
+		if ev.Member.By.Subject != "" {
+			by = visitor(ev.Member.By.Subject)
+		}
+		if ev.Type == "member_removed" {
+			return one(line(by, "member removed", "person "+m.Subject, "was "+string(m.Role)))
+		}
+		scope := "all projects"
+		if !m.AllProjects {
+			scope = "projects " + strings.Join(m.Projects, " ")
+		}
+		return one(line(by, "member changed", "person "+m.Subject, "role "+string(m.Role), scope, "identity provider "+m.Issuer))
 	case "signed_in", "signed_out":
 		p, action := ev.Person, strings.Replace(ev.Type, "_", " ", 1)
 		return one(line(visitor(p.Subject), action, "organisation "+o.id, "identity provider "+p.Issuer, fmt.Sprintf("session %.12s", p.Session)))

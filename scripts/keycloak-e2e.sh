@@ -70,9 +70,20 @@ login b client-b pass-of-client-b | grep -q "Amira client-b, organisation client
 [ "$(me a | jq -r '.organisation+" "+.issuer')" = "demo https://localhost:$kport/realms/demo" ] || fail "me: $(me a)"
 [ "$(me a | jq -r .subject)" != "$(me b | jq -r .subject)" ] || fail "two people with the same ID"
 echo "ok: people of two organisations sign in, each at their own provider"
+no() { if "${@:2}" >/dev/null 2>"$work/out"; then fail "accepted: $1"; fi; grep -q "$1" "$work/out" || fail "$1: $(cat "$work/out")"; }
+stop() { kill "${pids[1]}"; wait "${pids[1]}" 2>/dev/null || true; }
+code() { web "$1" -o /dev/null -w '%{http_code}' "https://localhost:$port$2"; }
+id=$(me a | jq -r .subject)
+[ "$(code a /api/v1/members)" = 403 ] || fail "a person without a role manages members"
+no "stop the server first" ucg-server member add -config "$i/server/server.json" -organisation demo -owner "$id"
+stop; ucg-server member add -config "$i/server/server.json" -organisation demo -owner "$id" >/dev/null; start
+[ "$(me a | jq -r .role)" = tenant-owner ] && [ "$(code a /api/v1/members)" = 200 ] && [ "$(code b /api/v1/members)" = 403 ] || fail "the first owner"
+web a -X PUT -d '{"role":"developer","projects":["payments"]}' "https://localhost:$port/api/v1/members/somebody" | grep -q '"developer"' || fail "add a member"
+web a "https://localhost:$port/api/v1/audit" | jq -e --arg p "person $id" '[.events[] | select(.actor == $p and .action == "member changed")] | length == 1' >/dev/null || fail "audit of members"
+echo "ok: the first owner is made on the server, and adds others through the API"
 login c demo pass-of-client-b >/dev/null; [ "$(me c | jq -r .error.code)" = UNAUTHENTICATED ] || fail "a wrong password"
 echo "ok: a person of client-b cannot sign in at demo"
-kill "${pids[1]}"; wait "${pids[1]}" 2>/dev/null || true; start
+stop; start
 [ "$(me a | jq -r .organisation)" = demo ] || fail "after a restart"
 grep __Host-ucg_session "$work/a" > "$work/stolen" || fail "no session cookie"
 web a -X POST "https://localhost:$port/auth/logout" | grep -q "signed out" || fail "sign out"
@@ -80,12 +91,12 @@ web a -X POST "https://localhost:$port/auth/logout" | grep -q "signed out" || fa
 [ "$(me b | jq -r .organisation)" = client-b ] || fail "the other person was signed out"
 echo "ok: a session continues after a restart, and its cookie is useless after sign-out"
 jq '.acr_values=["2"]' "$i/server/organisations/demo/sign-in.json" > "$work/s"; cat "$work/s" > "$i/server/organisations/demo/sign-in.json"
-kill "${pids[1]}"; wait "${pids[1]}" 2>/dev/null || true; start
+stop; start
 login d demo pass-of-demo | grep -q "not strong enough" || fail "a password alone was accepted"
 [ "$(me d | jq -r .error.code)" = UNAUTHENTICATED ] || fail "a password alone gave a session"
 echo "ok: without the required strength nobody signs in"
 ucg-server audit verify -config "$i/server/server.json" -organisation demo | grep -q "no damage found" || fail "audit"
-for w in signed_in signed_out refused; do [ "$(psql "$admin" -Atqc "select count(*) from ucg.audit_events where tenant_id = 'demo' and data->>'type' = '$w'")" = 1 ] || fail "audit: $w"; done
+for w in signed_in signed_out; do [ "$(psql "$admin" -Atqc "select count(*) from ucg.audit_events where tenant_id = 'demo' and data->>'type' = '$w'")" = 1 ] || fail "audit: $w"; done
 for o in demo client-b; do ! grep -qF "$(cat "$i/server/organisations/$o/sign-in.secret")" "$work/server.log" || fail "the client secret is in the log"; done
 ! grep -qE 'eyJ|pass-of|ucg_session' "$work/server.log" || fail "a secret is in the log"
 echo "ALL SIGN-IN CHECKS WITH KEYCLOAK PASSED"

@@ -381,6 +381,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") == "" && cookie(r, sessionCookie) != "" {
+		s.readRelease(w, r)
+		return
+	}
 	key, o, ok := s.pipeline(w, r)
 	if !ok || !s.admit(w, r, o, key) {
 		return
@@ -622,7 +626,7 @@ func (s *Server) recordRefusal(w http.ResponseWriter, r *http.Request, o *organi
 // refused records a request that is refused anyway. If that fails, the request
 // is still refused.
 func (s *Server) refused(ctx context.Context, o *organisation, r store.Refusal) {
-	s.cfg.Log.Warn("request refused", "organisation", o.name, "key", r.KeyID, "gateway", r.Gateway, "code", r.Code, "detail", r.Detail)
+	s.cfg.Log.Warn("request refused", "organisation", o.name, "key", r.KeyID, "gateway", r.Gateway, "person", r.Person, "code", r.Code, "detail", r.Detail)
 	if err := o.Store.AddRefusal(ctx, r); err != nil {
 		s.log(o, "cannot record a refused request", err)
 	}

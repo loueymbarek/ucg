@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"guardian/internal/roles"
 	"guardian/internal/store/storetest"
 )
 
@@ -262,17 +263,21 @@ func TestAuditWhileTheServerWrites(t *testing.T) {
 
 // The databases of tasks 1.3 and 1.7 need more migrations, and keep their records.
 func TestUpgradeToCompleteAudit(t *testing.T) {
-	for _, version := range []string{"2", "3"} {
+	for _, version := range []string{"2", "3", "4"} {
 		db := database(t)
 		p := open(t, db)
 		fill(t, p)
 		must(t, p.Close())
-		must(t, storetest.Exec(db.Admin, "drop table ucg.sessions; delete from ucg.schema_migrations where version > "+version))
+		must(t, storetest.Exec(db.Admin, "drop table ucg.members; alter table ucg.releases drop column project; "+map[bool]string{true: "drop table ucg.sessions; "}[version != "4"]+"delete from ucg.schema_migrations where version > "+version))
 		if _, err := start(db); !errors.Is(err, ErrMigration) {
 			t.Fatal(err)
 		}
 		must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"))
 		p = open(t, db)
+		// The old releases have their project.
+		if list, err := p.Releases(ctx, roles.Grant{Projects: []string{sample("r1").Request.Project}}, "", 9); err != nil || len(list) != 3 {
+			t.Error(version, len(list), err)
+		}
 		must(t, p.RecordKey(ctx, sampleKey("k1")))
 		must(t, p.AddSession(ctx, sampleSession(1), now, now))
 	}
@@ -284,7 +289,7 @@ func TestImpossibleEventIsNotSaved(t *testing.T) {
 	p := open(t, db)
 	must(t, p.RecordKey(ctx, sampleKey("k1")))
 	k := sampleKey("k1")
-	for _, ev := range []event{{Type: "key_created", Key: &k}, {Type: "key_created", Key: &Key{}}, {Type: "key_created"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "k2"}}, {Type: "policy"}, {Type: "refused"}, {Type: "signed_in"}, {Type: "signed_in", Person: &signed{Session: "x"}}, {Type: "signed_out"}} {
+	for _, ev := range []event{{Type: "key_created", Key: &k}, {Type: "key_created", Key: &Key{}}, {Type: "key_created"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "k2"}}, {Type: "policy"}, {Type: "refused"}, {Type: "signed_in"}, {Type: "signed_in", Person: &signed{Session: "x"}}, {Type: "signed_out"}, {Type: "member_set"}, {Type: "member_set", Member: &memberChange{}}, {Type: "member_removed"}, {Type: "member_removed", Member: &memberChange{Member: member("x", "developer")}}} {
 		if err := p.tx(ctx, &ev, nothing); err == nil {
 			t.Errorf("saved: %+v", ev)
 		}

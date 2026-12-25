@@ -172,6 +172,7 @@ func TestEveryTableIsProtected(t *testing.T) {
 	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	must(t, err)
 	want := []string{"audit_events true true true", "gateways true true true",
+		"members true true true",
 		"organisations true false false", // the owner lists it; the server user sees one row
 		"releases true true true",
 		"schema_migrations false false false", // no data of an organisation
@@ -215,6 +216,7 @@ func TestTooPowerfulUser(t *testing.T) {
 		"member, not inherit":  "alter role USER noinherit; grant ucg_test_owner to USER",
 		"can delete":           "grant delete on ucg.releases to USER",
 		"can delete anything":  "grant pg_write_all_data to USER",
+		"can edit members":     "grant update (role) on ucg.members to USER",
 		"can edit sessions":    "grant update (subject) on ucg.sessions to USER",
 		"can change events":    "grant update (hash) on ucg.audit_events to USER",
 		"can add organisation": "grant insert on ucg.organisations to USER",

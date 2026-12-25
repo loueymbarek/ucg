@@ -56,7 +56,7 @@ func (o *Organisation) AddSession(ctx context.Context, s Session, created, used 
 	for _, h := range old {
 		o.sessions.Delete(h)
 	}
-	o.sessions.Store(s.Hash, true)
+	o.sessions.Store(s.Hash, personID{s.Issuer, s.Subject})
 	return nil
 }
 
@@ -128,8 +128,8 @@ func (o *Organisation) loadSessions(ctx context.Context, tx pgx.Tx) error {
 	rows, _ := tx.Query(ctx, "select cookie_sha256 from sessions")
 	list, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	for _, h := range list {
-		if o.admin.signedIn[h] {
-			o.sessions.Store(h, true)
+		if person, open := o.admin.signedIn[h]; open {
+			o.sessions.Store(h, person)
 		}
 	}
 	o.admin.signedIn = nil // needed only now

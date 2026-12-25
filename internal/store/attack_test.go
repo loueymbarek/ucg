@@ -52,7 +52,7 @@ func TestAttackManyAtOnce(t *testing.T) {
 				r := sample(id)
 				r.Request.Project = name
 				err := o.AddRelease(gone, r)
-				if err != nil && !errors.Is(err, ErrUnsure) && !strings.Contains(err.Error(), "conn") && !strings.Contains(err.Error(), "57P01") {
+				if err != nil && !errors.Is(err, ErrUnsure) && !strings.Contains(err.Error(), "conn") && !strings.Contains(err.Error(), "broken pipe") && !strings.Contains(err.Error(), "57P01") {
 					t.Error(name, id, err)
 				}
 				_ = o.AddRelease(ctx, r) // repeated

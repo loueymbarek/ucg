@@ -291,3 +291,19 @@ func TestPolicySign(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestMemberAddRefusals(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "server.json")
+	doc := `{"organisations":["a"],"organisation_dir":"o","listen":"x","cert":"c","key":"k","client_ca":"ca","state_dir":"s","database":"postgres:///none?host=/nowhere"}`
+	if err := os.WriteFile(config, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for want, args := range map[string][]string{
+		"-owner must be": {}, "ID of a person": {"-owner", "a\nb"}, "must be one of": {"-owner", "x", "-organisation", "b"}, "no sign-in.json": {"-owner", "x"},
+	} {
+		if err := run(append([]string{"member", "add", "-config", config}, args...)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Error(want, err)
+		}
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"guardian/internal/roles"
 	"guardian/internal/signin"
 	"guardian/internal/store"
 )
@@ -45,6 +46,7 @@ type Me struct {
 	Name         string    `json:"name,omitempty"`
 	SignedIn     time.Time `json:"signed_in_at"`
 	Ends         time.Time `json:"session_ends_at"` // earlier without use
+	roles.Grant            // empty without a role
 }
 
 // flow is a sign-in that began. The browser keeps it, encrypted.
@@ -150,6 +152,11 @@ func (s *Server) signIn(cfg Config) (err error) {
 	s.mux.HandleFunc("GET /auth/callback/{organisation}", s.callback)
 	s.mux.HandleFunc("POST /auth/logout", s.logout)
 	s.mux.HandleFunc("GET /api/v1/me", s.me)
+	s.mux.HandleFunc("GET /api/v1/release-requests", s.listReleases)
+	s.mux.HandleFunc("GET /api/v1/audit", s.listEvents)
+	s.mux.HandleFunc("GET /api/v1/members", s.listMembers)
+	s.mux.HandleFunc("PUT /api/v1/members/{subject}", s.setMember)
+	s.mux.HandleFunc("DELETE /api/v1/members/{subject}", s.removeMember)
 	return nil
 }
 
@@ -324,31 +331,54 @@ func (s *Server) person(r *http.Request) (store.Session, *organisation, error) {
 	return who, o, err
 }
 
-func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+// role returns who is signed in and their role, which can be empty.
+func (s *Server) role(r *http.Request) (store.Session, *organisation, roles.Grant, error) {
+	// Another website may lead a person to a page. But it could use a GET of the API
+	// to fill the audit record with refusals of this person.
+	if site := r.Header.Get("Sec-Fetch-Site"); strings.HasPrefix(r.URL.Path, "/api/") && site != "" && site != "same-origin" && site != "none" {
+		return store.Session{}, nil, roles.Grant{}, errWebsite
+	}
 	who, o, err := s.person(r)
+	if err != nil {
+		return who, o, roles.Grant{}, err
+	}
+	m, err := o.Store.Member(r.Context(), who.Issuer, who.Subject)
+	if errors.Is(err, store.ErrNotFound) {
+		return who, o, roles.Grant{}, nil
+	}
+	if err != nil {
+		s.log(o, "cannot read a role", err)
+	}
+	return who, o, m.Grant, err
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	who, o, g, err := s.role(r)
 	switch {
 	case errors.Is(err, errNobody):
 		fail(w, 401, "UNAUTHENTICATED", "sign in first")
+	case errors.Is(err, errWebsite):
+		fail(w, 403, "OTHER_WEBSITE", "another website sent this request")
 	case err != nil:
 		fail(w, 503, "UNAVAILABLE", "UCG cannot check who is signed in now")
 	default:
-		reply(w, 200, Me{o.name, who.Issuer, who.Subject, who.Name, who.Created, who.Created.Add(sessionLife)})
+		reply(w, 200, Me{o.name, who.Issuer, who.Subject, who.Name, who.Created, who.Created.Add(sessionLife), g})
 	}
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	who, o, err := s.person(r)
+	who, o, g, err := s.role(r)
 	switch {
 	case errors.Is(err, errNobody):
 		show(w, 401, page{Title: "You are not signed in", Text: "Open the sign-in address of your organisation. Your administrator knows it."})
 	case err != nil:
 		s.noSignIn(w)
 	default:
-		name := who.Name
-		if name == "" {
-			name = who.Subject
+		role := string(g.Role)
+		if role == "" {
+			role = "none. Give your ID to an owner of your organisation"
 		}
-		show(w, 200, page{Title: "You are signed in", Text: name + ", organisation " + o.name, SignOut: true})
+		show(w, 200, page{Title: "You are signed in", Text: who.Name + ", organisation " + o.name, Person: who.Subject, Role: role})
 	}
 }
 
@@ -374,14 +404,16 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 type page struct {
 	Title, Text string
-	SignOut     bool
+	Person      string // signed in: the ID, the role and a button to sign out
+	Role        string
 	ID          string
 }
 
 var pages = template.Must(template.New("page").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}} - UCG</title></head>
 <body><h1>{{.Title}}</h1><p>{{.Text}}</p>
-{{if .SignOut}}<form method="post" action="/auth/logout"><button>Sign out</button></form>{{end}}{{if .ID}}<p>Reference: {{.ID}}</p>{{end}}</body></html>
+{{if .Person}}<p>Your ID: {{.Person}}</p><p>Your role: {{.Role}}</p>
+<form method="post" action="/auth/logout"><button>Sign out</button></form>{{end}}{{if .ID}}<p>Reference: {{.ID}}</p>{{end}}</body></html>
 `))
 
 func show(w http.ResponseWriter, code int, p page) {

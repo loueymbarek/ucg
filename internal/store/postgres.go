@@ -52,6 +52,7 @@ type event struct {
 	Signed     *Policy         `json:"signed,omitempty"`
 	Refusal    *Refusal        `json:"refusal,omitempty"`
 	Person     *signed         `json:"person,omitempty"`
+	Member     *memberChange   `json:"member,omitempty"`
 }
 
 // Postgres is one database. It does all its work on the one connection that holds
@@ -78,7 +79,7 @@ type Organisation struct {
 	fail    error
 	admin   admin
 
-	sessions sync.Map // hash of each cookie that is in the database
+	sessions sync.Map // hash of each cookie that is in the database, to its personID
 }
 
 var _ Store = (*Organisation)(nil)
@@ -230,7 +231,7 @@ func restricted(ctx context.Context, c *pgx.Conn) error {
 			or has_schema_privilege(r.oid, 'ucg', 'CREATE')
 			or exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and (
 				has_table_privilege(r.oid, t.oid, 'TRUNCATE, TRIGGER')
-				or relname <> 'sessions' and has_table_privilege(r.oid, t.oid, 'DELETE')
+				or relname not in ('sessions', 'members') and has_table_privilege(r.oid, t.oid, 'DELETE')
 				or exists (select from pg_attribute where attrelid = t.oid and attnum > 0 and not attisdropped and has_column_privilege(r.oid, t.oid, attnum, 'UPDATE')
 					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope',
 						'gateways.epoch', 'gateways.seq', 'gateways.head', 'sessions.used'))
@@ -337,6 +338,8 @@ func (o *Organisation) resume(ctx context.Context, tx pgx.Tx) error {
 		if ev, err := decode(*u); err != nil || !o.admin.note(ev, u.Time) {
 			o.fail = fmt.Errorf("%w: event %d", ErrCorrupt, u.Seq)
 			return o.fail
+		} else if ev.Type == "member_removed" {
+			o.forget(ev.Member.id())
 		}
 		o.seq, o.head = seq, head
 	default:
@@ -664,6 +667,13 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.E
 		return fmt.Errorf("%w: the audit events do not name the organisation", ErrCorrupt)
 	}
 
+	people, err := members(ctx, tx, "")
+	if err != nil {
+		return err
+	}
+	if err := o.admin.recorded(people, func(personID) bool { return true }); err != nil {
+		return err
+	}
 	list, err := releases(ctx, tx, "")
 	if err != nil {
 		return err
@@ -729,7 +739,7 @@ func apply(ev event, releases map[string]*Release, positions map[string]Position
 		r.Status, r.Reason = strings.ToLower(ev.Result.State), ev.Result.Reason
 	case "gateway":
 		positions[ev.Gateway] = Position{ev.Epoch, ev.Seq, ev.Head}
-	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited", "signed_in", "signed_out":
+	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited", "signed_in", "signed_out", "member_set", "member_removed":
 	default:
 		return false
 	}

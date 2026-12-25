@@ -5,7 +5,8 @@ before it, so a changed, missing or moved event is found.
 
 **Recorded:** new and revoked pipeline keys, the policy version when it changes, requests with the
 decision, grants, results, refused requests of a valid key, grants that the gateway refused, reports of
-a gateway that the server refused, gateway ledgers, and [sign-ins](sign-in.md) of people.
+a gateway that the server refused, gateway ledgers, [sign-ins](sign-in.md) of people, changes of [members](roles.md) and what people were refused
+because of their role.
 
 ```sh
 ucg-server audit timeline -config server.json -organisation demo -id rel_...
@@ -29,7 +30,7 @@ administrator cannot change.
 - A revoked key stops at once. Its revocation is recorded within about 5 seconds, or when the server
   starts again.
 - "not verified" after a name means: this was the user of the computer that ran the command.
-- For each key and gateway, 60 refusals are saved in one hour. The record says when more were not saved.
+- For each key, gateway and person, 60 refusals are saved in one hour. The record says when more were not saved.
   Well-formed release requests have no limit. Revoke a key that floods the server.
 - A request that is refused stays refused when the refusal cannot be saved. The server's log says so.
 - A release that no gateway collected in time has no last event. Its timeline ends with the decision.

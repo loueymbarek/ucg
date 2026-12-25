@@ -50,6 +50,8 @@ ucg-server policy sign -policy <file> -key <file> -organisation <n> -out <file> 
 ucg-server run -config <file>          run the server
 ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
+ucg-server member add -config <file> [-organisation <o>] -owner <ID>
+                                       make a person a tenant owner; stop the server first
 ucg-server audit timeline -config <file> [-organisation <o>] -id <release>
                                        show who asked for a release and what happened
 ucg-server audit verify -config <file> [-organisation <o>]
@@ -98,6 +100,8 @@ func run(args []string) error {
 		return serve(args[1:])
 	case len(args) >= 2 && args[0] == "key" && (args[1] == "create" || args[1] == "revoke"):
 		return key(args[1], args[2:])
+	case len(args) >= 2 && args[0] == "member" && args[1] == "add":
+		return memberAdd(args[2:])
 	case len(args) >= 2 && args[0] == "audit" && (args[1] == "timeline" || args[1] == "verify"):
 		return audit(args[1], args[2:])
 	}

@@ -8,6 +8,7 @@ import (
 
 	"guardian/internal/grant"
 	"guardian/internal/policy"
+	"guardian/internal/roles"
 )
 
 // Release status values that are stored.
@@ -123,4 +124,11 @@ type Store interface {
 	AddSession(ctx context.Context, s Session, created, used time.Time) error
 	Session(ctx context.Context, hash string, created, used, now time.Time) (Session, error)
 	EndSession(ctx context.Context, s Session) error
+
+	Member(ctx context.Context, issuer, subject string) (Member, error)
+	Members(ctx context.Context, issuer string) ([]Member, error)
+	SetMember(ctx context.Context, by By, m Member) error
+	RemoveMember(ctx context.Context, by By, issuer, subject string) error
+	Releases(ctx context.Context, g roles.Grant, before string, limit int) ([]*Release, error)
+	Events(ctx context.Context, before uint64, limit int) (list []AuditEvent, next uint64, err error)
 }

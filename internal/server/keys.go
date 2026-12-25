@@ -89,7 +89,8 @@ func (k KeyFile) update(change func([]PipelineKey) ([]PipelineKey, error)) error
 }
 
 // person is the user of the computer that runs the command.
-func person() string {
+// ComputerUser is the user who runs this program. That is a claim, not a proof.
+func ComputerUser() string {
 	u, err := user.Current()
 	if err != nil {
 		return fmt.Sprint("user number ", os.Getuid())
@@ -113,7 +114,7 @@ func (k KeyFile) Create(organisation, project, name string, life time.Duration) 
 	token := keyPrefix + id + "_" + hex.EncodeToString(secret)
 	sum := sha256.Sum256([]byte(token))
 	pk := PipelineKey{Organisation: organisation, ID: id, Name: name, Project: project, Hash: hex.EncodeToString(sum[:]), Expires: time.Now().Add(life).UTC().Truncate(time.Second),
-		Created: time.Now().UTC().Truncate(time.Second), CreatedBy: person()}
+		Created: time.Now().UTC().Truncate(time.Second), CreatedBy: ComputerUser()}
 	return token, pk, k.update(func(l []PipelineKey) ([]PipelineKey, error) { return append(l, pk), nil })
 }
 
@@ -123,7 +124,7 @@ func (k KeyFile) Revoke(id string) error {
 		for i := range l {
 			if l[i].ID == id {
 				if !l[i].Revoked {
-					l[i].Revoked, l[i].RevokedAt, l[i].RevokedBy = true, time.Now().UTC().Truncate(time.Second), person()
+					l[i].Revoked, l[i].RevokedAt, l[i].RevokedBy = true, time.Now().UTC().Truncate(time.Second), ComputerUser()
 				}
 				return l, nil
 			}

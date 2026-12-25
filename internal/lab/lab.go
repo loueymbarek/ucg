@@ -82,14 +82,15 @@ type Lab struct {
 	Client     *gateway.Client
 	Secrets    *Secrets
 	Database   storetest.Database
-	Policy     string                   // of both organisations. StartServer signs it when it is new
-	PolicyKey  ed25519.PrivateKey       // signs the policies of both organisations
-	Signed     map[string][]byte        // the signed policy of each organisation
-	Now        func() time.Time         // of the server; nil is the real time
-	signed     string                   // the Policy that is in Signed
-	SignIn     map[string]signin.Config // of each organisation whose people can sign in
-	Log        *slog.Logger             // of the server
-	Engine     policy.Engine            // instead of the policy, only for tests
+	Policy     string                         // of both organisations. StartServer signs it when it is new
+	PolicyKey  ed25519.PrivateKey             // signs the policies of both organisations
+	Signed     map[string][]byte              // the signed policy of each organisation
+	Now        func() time.Time               // of the server; nil is the real time
+	signed     string                         // the Policy that is in Signed
+	SignIn     map[string]signin.Config       // of each organisation whose people can sign in
+	Log        *slog.Logger                   // of the server
+	Engine     policy.Engine                  // instead of the policy, only for tests
+	Stores     map[string]*store.Organisation // of the server that runs now
 	db         *store.Postgres
 }
 
@@ -183,12 +184,13 @@ func (l *Lab) StartServer() (err error) {
 		}
 	}()
 	organisations := map[string]server.Organisation{}
+	l.Stores = map[string]*store.Organisation{}
 	for name, key := range map[string]ed25519.PrivateKey{"lab-org": l.SignKey, "client-b": l.SignKeyB} {
 		o := server.Organisation{Engine: l.Engine, SigningKey: key}
 		o.Rules, o.Problem = policy.Verify(l.Signed[name], name, l.PolicyKey.Public().(ed25519.PublicKey), time.Now())
 		records, err := l.db.Organisation(context.Background(), name)
 		if err == nil {
-			o.Store = records
+			o.Store, l.Stores[name] = records, records
 		} else if !errors.Is(err, store.ErrCorrupt) {
 			return err
 		}

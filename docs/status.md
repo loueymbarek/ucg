@@ -20,8 +20,8 @@
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
 | FR-130 one organisation at first, more later | Done in the database; `ucg-server organisation add` |
 | FR-008 organisation from the verified identity | Done and tested for pipeline keys, gateway certificates and people |
-| FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). A signed-in person has no rights yet |
-| FR-004, 005 roles | Not started |
+| FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). Rights come from roles |
+| FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals come in step 2 |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 
 ## Known limits
@@ -37,7 +37,8 @@
 - The server program chooses the organisation. Row-level security stops mistakes in the code, not an
   attacker who controls the whole server.
 - The audit record names who made a pipeline key by the user of the computer. That is a claim, not a
-  proof, until people make keys with their own sign-in and role (after task 1.9).
+  proof. The same is true for the first tenant owner. Other changes of members name the person who signed in.
+- Pipeline keys and policies are still changed with commands on the server, not by a role.
 - A valid key can make the audit record grow without limit with well-formed requests.
 - Calls without a valid key or certificate, and calls of a gateway that is not in the policy, are only
   in the server's log.

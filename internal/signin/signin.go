@@ -393,7 +393,7 @@ func (p *Provider) person(t *oidc.IDToken, f Flow) (Person, error) {
 		return Person{}, refused("the ID token is not new")
 	}
 	who := Person{Issuer: p.cfg.Issuer, Subject: text("sub")}
-	if who.Subject == "" || len(who.Subject) > 255 || strings.ContainsFunc(who.Subject, func(r rune) bool { return r < ' ' || r > '~' }) {
+	if !ValidSubject(who.Subject) {
 		return Person{}, refused("the ID token has no usable ID of the person")
 	}
 	var amr []string
@@ -408,6 +408,11 @@ func (p *Provider) person(t *oidc.IDToken, f Flow) (Person, error) {
 	}
 	who.Name = clean(who.Name)
 	return who, nil
+}
+
+// ValidSubject reports whether s can be the fixed ID of a person.
+func ValidSubject(s string) bool {
+	return s != "" && len(s) <= 255 && !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' })
 }
 
 // clean makes a name safe to store and short.

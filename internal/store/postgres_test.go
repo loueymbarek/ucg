@@ -357,8 +357,8 @@ func TestMigrations(t *testing.T) {
 		fill(t, o)
 		must(t, o.Close())
 		c := connectAs(t, db.Owner)
-		files := fstest.MapFS{"migrations/0005_bad.sql": {Data: []byte("create table half (); select 1/0")}}
-		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql"} {
+		files := fstest.MapFS{"migrations/0006_bad.sql": {Data: []byte("create table half (); select 1/0")}}
+		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql", "migrations/0005_members.sql"} {
 			b, err := migrations.ReadFile(f)
 			must(t, err)
 			files[f] = &fstest.MapFile{Data: b}
@@ -366,7 +366,7 @@ func TestMigrations(t *testing.T) {
 		if err := migrate(ctx, c, files, "org-a"); err == nil {
 			t.Fatal("no error")
 		}
-		files["migrations/0005_bad.sql"].Data = []byte("create table half ()") // it would exist already
+		files["migrations/0006_bad.sql"].Data = []byte("create table half ()") // it would exist already
 		must(t, migrate(ctx, c, files, "org-a"))
 	})
 }

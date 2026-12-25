@@ -3,8 +3,8 @@
 People sign in at the identity provider of their own organisation, with OpenID Connect. UCG has no
 passwords of people. Tested with Keycloak 26.8.4 (`scripts/keycloak-e2e.sh`) and with Chromium.
 
-For now a signed-in person only sees their own name. Roles come with task 1.9. Releases do not need
-sign-in.
+A person who signed in can do nothing until an owner gives them a [role](roles.md). Releases do not
+need sign-in.
 
 ## Set up
 
