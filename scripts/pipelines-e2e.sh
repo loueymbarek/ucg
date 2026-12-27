@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# The same file goes to production from a real GitLab, a real Jenkins and a plain
+# script, with the files in examples/ (AT-017). Needs Docker, 6 GB of free memory and
+# 10 GB of disk. The first run downloads the programs, only for this test, with fixed
+# versions and checksums. UCG does not ship them. Not a part of check.sh.
+#   UCG_KEEP=1            keeps GitLab for the next run, which is then faster
+#   UCG_SYSTEMS="script"  runs only these systems: gitlab, jenkins, script
+set -euo pipefail
+cd "$(dirname "$0")/.."
+gitlab_image=gitlab/gitlab-ce:19.7.0-ce.0@sha256:ee679d1bf127f7494bf39b8028193b4fab2dc71705856c19fc6f78ef94fc3716
+runner_image=gitlab/gitlab-runner:v19.7.0@sha256:38e4920459df37a1ead36c8d02116c876e584134ce99bfe7dea2e50e7d81afdf
+jenkins_image=jenkins/jenkins:2.580.3-lts-jdk21@sha256:161ec15b027ea80911256552191034bf2aaede1aa39dd06ca1fef60d9b585be5
+systems=(${UCG_SYSTEMS:-gitlab jenkins script})
+has() { [[ " ${systems[*]} " == *" $1 "* ]]; }
+[ -n "${UCG_TEST_DATABASE:-}" ] || { ./scripts/db.sh start; UCG_TEST_DATABASE=$(./scripts/db.sh url); }
+base=${UCG_TEST_PORT:-18600}; gl_port=$base; port=$((base + 10)); fake_port=$((base + 11)); jk_port=$((base + 20))
+work=$(mktemp -d); db=ucg_pipelines_$$; sql=(psql "$UCG_TEST_DATABASE" -Atqc); server_pid=; gateway_pid=; fake_pid=
+own_gitlab=; gitlab=ucg-e2e-gitlab; runner=ucg-e2e-runner-$$; jenkins=ucg-e2e-jenkins-$$
+cleanup() {
+  for p in $server_pid $gateway_pid $fake_pid; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true
+  docker rm -fv "$runner" "$jenkins" >/dev/null 2>&1 || true
+  [ -z "$own_gitlab" ] || [ -n "${UCG_KEEP:-}" ] || docker rm -fv "$gitlab" >/dev/null 2>&1 || true # never the one of another run
+  "${sql[@]}" "drop database if exists $db with (force)" || true; rm -rf "$work"
+}
+trap cleanup EXIT
+fail() { echo "FAILED: $*" >&2; tail -n 15 "$work"/*.log >&2 || true; exit 1; }
+wait_for() { local n=$1; shift; for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && return; sleep 1; done; fail "no answer: $*"; }
+as_me=(--user "$(id -u):$(id -g)" --network host)
+
+# 1. Start GitLab first, because it needs some minutes
+if has gitlab && ! { [ -n "${UCG_KEEP:-}" ] && docker inspect "$gitlab" >/dev/null 2>&1; }; then
+  docker run -d --name "$gitlab" --network host --shm-size 256m -e GITLAB_OMNIBUS_CONFIG="
+    external_url 'http://localhost:$gl_port'
+    gitlab_rails['initial_root_password'] = '$(openssl rand -hex 16)'
+    gitlab_rails['usage_ping_enabled'] = false
+    gitlab_rails['gitlab_kas_enabled'] = false; gitlab_kas['enable'] = false; gitlab_sshd['enable'] = false
+    puma['worker_processes'] = 0; puma['port'] = $((base + 1)); puma['exporter_enabled'] = false
+    sidekiq['concurrency'] = 5; sidekiq['metrics_enabled'] = false; sidekiq['health_checks_enabled'] = false
+    prometheus_monitoring['enable'] = false; registry['enable'] = false; gitlab_pages['enable'] = false" "$gitlab_image" >/dev/null
+  own_gitlab=yes
+fi
+
+# 2. UCG, with one key for each pipeline
+for u in ucg_test_owner ucg_test_server; do
+  "${sql[@]}" "do \$\$ begin create role $u login; exception when duplicate_object or unique_violation then null; end \$\$"
+done
+"${sql[@]}" "create database $db owner ucg_test_owner"
+admin="${UCG_TEST_DATABASE/ucg_test/$db}"; owner="${admin/user=ucg/user=ucg_test_owner}"
+CGO_ENABLED=0 go build -o "$work/bin/" ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
+PATH="$work/bin:$PATH"; i="$work/install"; c=(-config "$i/server/server.json")
+echo "a passphrase for tests" > "$work/pass"; chmod 600 "$work/pass"; P=(-passphrase-file "$work/pass")
+ucg-server init "${P[@]}" -dir "$i" -gateway site-1 -organisation demo -listen "127.0.0.1:$port" -database "${admin/user=ucg/user=ucg_test_server}" >/dev/null
+ucg-server migrate "${c[@]}" -owner "$owner" >/dev/null
+echo '{"environments":{
+  "production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"},
+  "sensitive":{"gateway":"site-1","projects":["payments"],"min_level":2,"mode":"enforce"}}}' > "$i/offline/demo/policy.json"
+policy="$i/server/organisations/demo/policy.signed.json"
+ucg-server policy sign "${P[@]}" -policy "$i/offline/demo/policy.json" -key "$i/offline/demo/policy-signing.key" -organisation demo -out "$policy" >/dev/null
+prod="$work/prod"; artifacts="$i/gateway/artifacts"; mkdir -p "$prod" "$artifacts" "$i/gateway/secrets"
+password=production-$(openssl rand -hex 8); (umask 077; echo "$password" > "$i/gateway/secrets/prod")
+printf '#!/bin/sh\nset -eu\n[ -s "$UCG_CREDENTIAL_FILE" ]\necho "password is $(cat "$UCG_CREDENTIAL_FILE")"\ninstall -m 644 "$1" "$2/app"\necho x >> "$2/log"\n' > "$work/deploy.sh"; chmod 700 "$work/deploy.sh"
+jq --arg s "$work/deploy.sh" --arg p "$prod" '.commands=[("production","sensitive") | {project:"payments",environment:.,artifact:"file",repository:"app.tar",argv:[$s,"{artifact}",$p],credential:"prod",timeout_seconds:30}]' "$i/gateway/gateway.json" > "$work/g"; cat "$work/g" > "$i/gateway/gateway.json"
+declare -A key key_id
+for s in "${systems[@]}"; do key[$s]=$(ucg-server key create "${c[@]}" -organisation demo -project payments -name "$s" 2>"$work/key"); key_id[$s]=$(awk '{print $2}' "$work/key"); done
+address="https://localhost:$port"; ca="$i/server/ca.crt"
+ucg-server run "${c[@]}" 2>>"$work/server.log" & server_pid=$!
+gateway() { ucg-gateway -config "$1" -every 200ms run 2>>"$work/gateway.log" & gateway_pid=$!; }
+wait_for 20 curl -sf --cacert "$ca" "$address/healthz"
+gateway "$i/gateway/gateway.json"
+echo "release 1" > "$work/app.tar"; digest=$(ucg digest "$work/app.tar")
+
+# Each case changes the example, and nothing else. The build puts the file in the
+# folder that the gateway reads.
+build='cp app.tar /artifacts/app.tar'
+change() { # case
+  case $1 in
+    swapped) echo 's/^$/&/' ;;
+    project) echo 's/payments/website/' ;;
+    level) echo 's/production /sensitive /' ;;
+    *) echo 's/^$/&/' ;;
+  esac
+}
+build_of() { [ "$1" = swapped ] && echo "$build && echo backdoor >> /artifacts/app.tar" || echo "$build"; }
+
+# 3. The plain script
+script_run() { # case
+  (cd "$work" && eval "$(build_of "$1" | sed "s#/artifacts/#$artifacts/#g")")
+  local environment=production project=payments; [ "$1" != level ] || environment=sensitive; [ "$1" != project ] || project=website
+  UCG_KEY=${key[script]} UCG_SERVER=$address UCG_CA=$ca examples/plain-script/release.sh $project $environment "$work/app.tar" > "$work/log-script-$1" 2>&1
+}
+
+# 4. GitLab, with a runner that has the ucg program
+gl() { local path=$1; shift; curl -sS --fail-with-body -H "PRIVATE-TOKEN: $token" -H "Content-Type: application/json" "$@" "http://localhost:$gl_port/api/v4/$path"; }
+gitlab_start() {
+  wait_for 600 curl -sf "http://localhost:$gl_port/users/sign_in"
+  token=glpat-$(openssl rand -hex 10)
+  echo "$token" | docker exec -i "$gitlab" gitlab-rails runner 't = User.find_by_username("root").personal_access_tokens.build(name: "e2e", scopes: ["api"], expires_at: 2.days.from_now); t.set_token(STDIN.read.strip); t.save!' >"$work/rails.log" 2>&1 || fail "no token for GitLab, code $?"
+  local r; r=$(gl user/runners -d '{"runner_type":"instance_type","run_untagged":true}' | jq -r .token)
+  mkdir -p "$work/runner"
+  docker run -d --name "$runner" "${as_me[@]}" -e HOME=/work -v "$work/runner:/work" -v "$work/bin/ucg:/usr/local/bin/ucg:ro" -v "$artifacts:/artifacts" --entrypoint sh "$runner_image" \
+    -c 'cd /work && gitlab-runner register -c config.toml --non-interactive --url "$0" --token "$1" --executor shell && exec gitlab-runner run -c config.toml --working-directory /work' "http://localhost:$gl_port" "$r" >/dev/null
+  project=$(gl projects -d "{\"name\":\"payments-$$\"}" | jq -r .id)
+  gl "projects/$project/variables" -d "$(jq -n --arg v "${key[gitlab]}" '{key:"UCG_KEY",value:$v,protected:true,masked:true}')" >/dev/null
+  gl "projects/$project/variables" -d "$(jq -n --rawfile v "$ca" '{key:"UCG_CA",value:$v,variable_type:"file"}')" >/dev/null
+}
+gitlab_run() { # case
+  local branch=main action=update edit; edit=$(change "$1")
+  [ "$1" != good ] || action=create
+  [ "$1" != unprotected ] || { branch=feature; edit='s/== $CI_DEFAULT_BRANCH//'; }
+  { printf 'stages: [build, deploy]\nbuild:\n  stage: build\n  script:\n    - %s\n' "$(build_of "$1")"; sed -e "s#https://ucg.example.tn:8443#$address#" -e "$edit" examples/gitlab-ci/.gitlab-ci.yml; } > "$work/ci.yml"
+  local sha; sha=$(jq -n --arg b $branch --arg m "$1" --arg a $action --rawfile y "$work/ci.yml" --rawfile f "$work/app.tar" \
+    '{branch:$b,commit_message:$m,actions:[{action:$a,file_path:".gitlab-ci.yml",content:$y},{action:$a,file_path:"app.tar",content:$f}]} + (if $b == "main" then {} else {start_branch:"main"} end)' | gl "projects/$project/repository/commits" -d @- | jq -r .id) || fail "commit"
+  local id= status=
+  for _ in $(seq 180); do
+    read -r id status < <(gl "projects/$project/pipelines?sha=$sha&ref=$branch" | jq -r '.[0] | "\(.id) \(.status)"')
+    case $status in success | failed | canceled | skipped) break ;; esac; sleep 1
+  done
+  for j in $(gl "projects/$project/pipelines/$id/jobs" | jq -r '.[] | select(.name == "deploy_production") | .id'); do gl "projects/$project/jobs/$j/trace"; done > "$work/log-gitlab-$1"
+  [ "$status" = success ] && return; [ "$status" = failed ] && return 1; fail "GitLab pipeline: $status"
+}
+
+# 5. Jenkins, with the plugins for pipelines and credentials
+jk() { curl -sS --fail-with-body -b "$work/jar" -c "$work/jar" -u "admin:$jk_password" -H "$crumb" "http://localhost:$jk_port$1" "${@:2}"; }
+jenkins_start() {
+  local d=.dev/jenkins-plugins name version sum; mkdir -p "$d" "$work/jenkins/plugins" "$work/jenkins/init.groovy.d" "$work/secrets"
+  while read -r sum name version; do
+    [ -f "$d/$name-$version" ] || { curl -fsSL --retry 5 -o "$work/download" "https://archives.jenkins.io/plugins/$name/$version/$name.hpi"; mv "$work/download" "$d/$name-$version"; }
+    echo "$sum  $d/$name-$version" | sha256sum -c --quiet || fail "the checksum of the plugin $name is wrong"
+    cp "$d/$name-$version" "$work/jenkins/plugins/$name.jpi"
+  done < scripts/jenkins-plugins.txt
+  jk_password=$(openssl rand -hex 16); crumb="X-None: x"
+  (umask 077; echo -n "$jk_password" > "$work/secrets/admin"; echo -n "${key[jenkins]}" > "$work/secrets/key"; cp "$ca" "$work/secrets/ca.crt")
+  cp scripts/jenkins-init.groovy "$work/jenkins/init.groovy.d/"
+  docker run -d --name "$jenkins" "${as_me[@]}" -v "$work/jenkins:/var/jenkins_home" -v "$work/secrets:/run/test:ro" -v "$work/bin/ucg:/usr/local/bin/ucg:ro" -v "$work/app.tar:/source/app.tar:ro" -v "$artifacts:/artifacts" \
+    -e JAVA_OPTS="-Djenkins.install.runSetupWizard=false -Xmx1g" -e JENKINS_OPTS="--httpPort=$jk_port --httpListenAddress=127.0.0.1" -e JENKINS_SLAVE_AGENT_PORT= "$jenkins_image" >/dev/null
+  wait_for 180 jk /crumbIssuer/api/json
+  crumb=$(jk /crumbIssuer/api/json | jq -r '.crumbRequestField+": "+.crumb')
+}
+jenkins_run() { # case
+  local stage="stage('Build') { steps { sh 'cp /source/app.tar . \&\& $(build_of "$1" | sed 's/&/\\&/g')' } }" job="release-$1" b
+  sed -e "s#https://ucg.example.tn:8443#$address#" -e "$(change "$1")" -e "s#^  stages {#&\n    $stage#" examples/jenkins/Jenkinsfile > "$work/Jenkinsfile"
+  jq -Rrs '"<flow-definition><definition class=\"org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition\"><script>" + @html + "</script><sandbox>true</sandbox></definition></flow-definition>"' "$work/Jenkinsfile" > "$work/job.xml"
+  jk "/createItem?name=$job" -H "Content-Type: application/xml" --data-binary "@$work/job.xml" >/dev/null || fail "Jenkins job"
+  jk "/job/$job/build" -X POST >/dev/null || fail "Jenkins build"
+  for _ in $(seq 120); do b=$(jk "/job/$job/lastBuild/api/json" 2>/dev/null | jq -r 'if .building then "" else .result // "" end' 2>/dev/null) || b=; [ -z "$b" ] || break; sleep 1; done
+  jk "/job/$job/lastBuild/consoleText" > "$work/log-jenkins-$1"
+  [ "$b" = SUCCESS ] && return; [ "$b" = FAILURE ] && return 1; fail "Jenkins build: $b"
+}
+
+for s in "${systems[@]}"; do [ $s = script ] || ${s}_start; done
+echo "ok: running: ${systems[*]}"
+
+deployed() { [ -f "$prod/log" ] && wc -l < "$prod/log" || echo 0; }
+events() { psql "$admin" -Atqc "select data from ucg.audit_events where tenant_id = 'demo' order by seq"; }
+refused() { # case, reason
+  local before s; before=$(deployed)
+  for s in "${systems[@]}"; do
+    if "${s}_run" "$1"; then cat "$work/log-$s-$1"; fail "$s: $1 was accepted"; fi
+    grep -q "$2" "$work/log-$s-$1" || { cat "$work/log-$s-$1"; fail "$s: $1 does not say: $2"; }
+  done
+  [ "$(deployed)" = "$before" ] || fail "$1 reached production"
+}
+same() { # what, number of lines on stdin that must all be equal
+  local all; all=$(cat); [ "$(wc -l <<< "$all")" = ${#systems[@]} ] && [ "$(sort -u <<< "$all" | wc -l)" = 1 ] || fail "$1 are not the same: $all"
+}
+
+# 6. The same good release from each
+for s in "${systems[@]}"; do
+  rm -f "$prod/app"; "${s}_run" good || { cat "$work/log-$s-good"; fail "$s: good release"; }
+  cmp -s "$prod/app" "$work/app.tar" || fail "$s: wrong content in production"
+  grep -q deployed "$work/log-$s-good" || fail "$s: no result in the job log"
+done
+[ "$(deployed)" = ${#systems[@]} ] || fail "deployments: $(deployed)"
+echo "ok: the same file was released from: ${systems[*]}"
+events | jq -c 'select(.type == "requested") | .release | {l: .assurance_level, r: (.request | del(.commit, .run_id)), d: .decision, g: .gateway}' | same "the decisions"
+events | jq -c 'select(.type == "granted") | .envelope.payload | @base64d | fromjson | del(.grant_id, .nonce, .request_id, .pipeline_key_id, .run_id, .commit, .issued_at, .not_before, .expires_at)' | same "the grants"
+[ "$(events | jq -r 'select(.type == "requested") | .release.pipeline_key_id' | sort -u | wc -l)" = ${#systems[@]} ] || fail "the pipelines share a key"
+echo "ok: the decisions and the grants are the same, and only the pipeline is different"
+
+# 7. A hacked server sends the used grants again
+kill "$gateway_pid"; wait "$gateway_pid" 2>/dev/null || true
+events | jq -s --slurpfile p "$policy" '{grants: [.[] | select(.type == "granted") | .envelope], policy: $p[0]}' > "$work/answer"
+python3 scripts/replay-server.py "$fake_port" "$i/server/server.crt" "$i/server/server.key" "$work/answer" "$work/reports" 2>"$work/fake.log" & fake_pid=$!
+jq --arg s "https://localhost:$fake_port" '.server=$s' "$i/gateway/gateway.json" > "$i/gateway/fake.json"
+gateway "$i/gateway/fake.json"
+wait_for 20 sh -c "[ \$(grep -c REFUSED '$work/reports') -ge ${#systems[@]} ]"
+[ "$(jq -r 'select(.state != "REFUSED" or (.reason | contains("already used") | not))' "$work/reports")" = "" ] && [ "$(deployed)" = ${#systems[@]} ] || fail "replay: $(cat "$work/reports")"
+kill "$gateway_pid" "$fake_pid"; wait "$gateway_pid" "$fake_pid" 2>/dev/null || true; fake_pid=
+gateway "$i/gateway/gateway.json"
+echo "ok: a used grant is refused, for each of them"
+
+# 8. What must not work
+refused swapped "artifact swapped"
+echo "ok: a file that was changed after the request is not deployed"
+refused project "another project"
+refused level "needs assurance level L2, the request has L1"
+events | jq -c 'select(.type == "requested" and .release.request.environment == "sensitive") | .release | {l: .assurance_level, d: .decision}' | same "the refusals"
+echo "ok: another project and a level that is too low are refused, for the same reasons"
+if has gitlab; then
+  if gitlab_run unprotected; then fail "a branch without protection got the key"; fi
+  grep -q "UCG_KEY" "$work/log-gitlab-unprotected" || { cat "$work/log-gitlab-unprotected"; fail "unprotected branch"; }
+  echo "ok: GitLab gives the key only to a protected branch"
+fi
+for s in "${systems[@]}"; do ucg-server key revoke "${c[@]}" -id "${key_id[$s]}" >/dev/null; done
+refused revoked "valid pipeline key is required"
+echo "ok: a revoked key is refused at once"
+
+for s in "${systems[@]}"; do ! grep -qF "${key[$s]}" "$work"/log-* "$work/server.log" "$work/gateway.log" || fail "the key of $s is in a log"; done
+! grep -qE "$password|eyJ" "$work"/log-* || fail "a password or a grant is in a job log"
+ucg-server audit verify "${c[@]}" -organisation demo | grep -q "no damage found" || fail "audit"
+echo "ok: no key, grant or password in a job log"
+echo "ALL CHECKS WITH REAL PIPELINES PASSED: ${systems[*]}"

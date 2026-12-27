@@ -8,7 +8,7 @@
 | FR-105, SEC-020 password and grant stay out of the pipeline | Done and tested |
 | FR-104, 105 credentials from a vault | Done and tested with HashiCorp Vault 2.2.3 and OpenBao 2.7.4 ([vault.md](vault.md)). Cloud secret managers: not started |
 | FR-143, SEC-021, SEC-022 registered commands | Done and tested |
-| FR-133, 135 any pipeline, registered key | Done and tested with `ucg` and with `curl` |
+| FR-133, 135 any pipeline, registered key | Done and tested with GitLab CE 19.7.0, Jenkins 2.580.3 and a plain `curl` script ([pipelines.md](pipelines.md)). A different level for each comes with OIDC in step 2 |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and obligations; no obligation exists yet ([policy.md](policy.md)) |
 | FR-035 signed policies | Done and tested; one signature for each organisation, with an end date. Nobody has to approve a policy yet |
