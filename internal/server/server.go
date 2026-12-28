@@ -97,7 +97,8 @@ type Server struct {
 	organisations map[string]*organisation
 	wait          time.Duration
 	flows         *flows
-	recorded      sync.Map // key ID to the PipelineKey that the audit record has
+	trusted       map[string]trusted // by issuer and audience
+	recorded      sync.Map           // key ID to the PipelineKey that the audit record has
 }
 
 // New returns a ready server.
@@ -111,7 +112,7 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Organisations) == 0 {
 		return nil, errors.New("server: at least one organisation is required")
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, wait: turnWait}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, trusted: map[string]trusted{}, wait: turnWait}
 	keys, grantKeys := map[string]string{}, map[string]bool{}
 	for _, o := range cfg.Organisations {
 		if len(o.SigningKey) == ed25519.PrivateKeySize {
@@ -128,6 +129,13 @@ func New(cfg Config) (*Server, error) {
 		keys[string(o.SigningKey)] = name
 		if o.Rules != nil && grantKeys[o.Rules.Signer] {
 			o.Rules, o.Problem = nil, errors.New("the policy is signed with a key for grants; it needs a key that is not on the server")
+		}
+		var systems map[string]trusted
+		if o.Rules != nil {
+			var err error
+			if systems, err = s.systems(o.Rules); err != nil {
+				o.Rules, o.Problem = nil, err
+			}
 		}
 		// Nothing is decided by a policy that is not in the audit record.
 		if o.Store != nil && o.Rules != nil {
@@ -149,6 +157,10 @@ func New(cfg Config) (*Server, error) {
 			}
 		}
 		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1)}
+		for id, t := range systems {
+			t.o = s.organisations[name]
+			s.trusted[id] = t
+		}
 	}
 	s.handle("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]string{"status": "ok"}) })
 	s.handle("POST /api/v1/release-requests", s.create)
@@ -328,7 +340,11 @@ func expire(ctx context.Context, o *organisation, rel *Release, reason string) e
 
 // admit makes sure that the audit record has the key. Call it after the body was
 // read: only then does the server notice that a waiting sender has left.
-func (s *Server) admit(w http.ResponseWriter, r *http.Request, o *organisation, k PipelineKey) bool {
+func (s *Server) admit(w http.ResponseWriter, r *http.Request, o *organisation, a asker) bool {
+	if a.key == nil {
+		return true // the policy names the pipeline, and it is in the audit record
+	}
+	k := *a.key
 	err := s.recordKey(r.Context(), o, k)
 	switch {
 	case err == nil:
@@ -344,25 +360,25 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, o *organisation, 
 	return false
 }
 
-// pipeline returns the verified key and its organisation.
-func (s *Server) pipeline(w http.ResponseWriter, r *http.Request) (PipelineKey, *organisation, bool) {
+// pipeline returns who asks, after checking the key or the identity token, and the organisation.
+func (s *Server) pipeline(w http.ResponseWriter, r *http.Request) (asker, *organisation, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if ok && !strings.HasPrefix(token, keyPrefix) && !strings.HasPrefix(token, ticketPrefix) {
+		return s.identify(w, r, token)
+	}
 	if ok {
 		k, valid, err := s.cfg.Keys.Check(token, s.cfg.Now())
 		if err != nil {
 			s.cfg.Log.Error("cannot read pipeline keys", "error", err, "correlation_id", number(r.Context()))
 			fail(w, 503, "UNAVAILABLE", "UCG cannot check pipeline keys now; nothing was authorized")
-			return k, nil, false
+			return asker{}, nil, false
 		}
 		if o := s.organisations[k.Organisation]; valid && o != nil {
-			if !s.usable(w, r, o) {
-				return k, nil, false
-			}
-			return k, o, true
+			return asker{id: k.ID, projects: []string{k.Project}, level: 1, key: &k}, o, s.usable(w, r, o)
 		}
 	}
-	fail(w, 401, "UNAUTHENTICATED", "a valid pipeline key is required")
-	return PipelineKey{}, nil, false
+	fail(w, 401, "UNAUTHENTICATED", "a valid pipeline key or identity token is required")
+	return asker{}, nil, false
 }
 
 var (
@@ -392,16 +408,16 @@ func check(q ReleaseRequest) error {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
-	key, o, ok := s.pipeline(w, r)
+	who, o, ok := s.pipeline(w, r)
 	if !ok {
 		return
 	}
 	body, tooLarge := io.ReadAll(r.Body)
-	if !s.admit(w, r, o, key) {
+	if !s.admit(w, r, o, who) {
 		return
 	}
 	refuse := func(status int, code, msg, release, detail string) {
-		s.refused(r.Context(), o, store.Refusal{KeyID: key.ID, Release: release, Code: code, Detail: short(detail)})
+		s.refused(r.Context(), o, store.Refusal{KeyID: who.id, Release: release, Code: code, Detail: short(detail)})
 		fail(w, status, code, msg)
 	}
 	if tooLarge != nil {
@@ -419,8 +435,12 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		refuse(400, "INVALID_REQUEST", err.Error(), "", fmt.Sprintf("%s; project %s, environment %s, artifact %s", err, short(q.Project), short(q.Environment), short(q.Artifact)))
 		return
 	}
-	if q.Project != key.Project {
-		refuse(403, "WRONG_PROJECT", "this key belongs to another project", "", fmt.Sprintf("project %s, environment %s, artifact %s", q.Project, q.Environment, q.Artifact))
+	if !who.may(q.Project) {
+		refuse(403, "WRONG_PROJECT", "this key or pipeline belongs to another project", "", fmt.Sprintf("project %s, environment %s, artifact %s", q.Project, q.Environment, q.Artifact))
+		return
+	}
+	if problem := who.complete(&q); problem != "" {
+		refuse(403, "IDENTITY_MISMATCH", problem, "", problem)
 		return
 	}
 	idem := r.Header.Get("Idempotency-Key")
@@ -436,13 +456,14 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer o.unlock()
 	if idem != "" {
-		old, err := o.Store.Repeated(r.Context(), key.ID, idem)
+		old, err := o.Store.Repeated(r.Context(), who.id, idem)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			s.unavailable(w, r, o, err)
 			return
 		}
 		if err == nil {
-			if old.BodyHash != hash {
+			// The token says run and commit, so they can differ although the body is the same.
+			if old.BodyHash != hash || old.Request.RunID != q.RunID || old.Request.Commit != q.Commit {
 				refuse(409, "IDEMPOTENCY_CONFLICT", "this Idempotency-Key was used for a different request", old.ID, fmt.Sprintf("environment %s, artifact %s", q.Environment, q.Artifact))
 				return
 			}
@@ -450,11 +471,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 				s.unavailable(w, r, o, err)
 				return
 			}
-			reply(w, 200, s.view(old))
+			s.accepted(w, 200, o, s.view(old))
 			return
 		}
 	}
-	rel := Release{ID: ids.New("rel_"), KeyID: key.ID, Level: 1, Request: q, Created: s.now(), Status: store.StatusDenied, IdempotencyKey: idem, BodyHash: hash}
+	rel := Release{ID: ids.New("rel_"), KeyID: who.id, Level: who.level, Identity: who.identity, Request: q, Created: s.now(), Status: store.StatusDenied, IdempotencyKey: idem, BodyHash: hash}
 	var err error
 	if o.Rules.Expired(rel.Created) {
 		rel.Decision = o.Rules.Denied()
@@ -468,13 +489,13 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			fail(w, 503, "UNAVAILABLE", "no gateway or policy version for this environment; nothing was authorized")
 			return
 		}
-		n, err := o.Store.Unfinished(r.Context(), key.ID, rel.Created.Add(-pendingLife), rel.Created)
+		n, err := o.Store.Unfinished(r.Context(), who.id, rel.Created.Add(-pendingLife), rel.Created)
 		if err != nil {
 			s.unavailable(w, r, o, err)
 			return
 		}
 		if n >= maxUnfinished {
-			refuse(429, "TOO_MANY_RELEASES", fmt.Sprintf("this key has %d releases that are not finished; try again later", n), "", fmt.Sprintf("%d releases are not finished; environment %s, artifact %s", n, q.Environment, q.Artifact))
+			refuse(429, "TOO_MANY_RELEASES", fmt.Sprintf("this pipeline has %d releases that are not finished; try again later", n), "", fmt.Sprintf("%d releases are not finished; environment %s, artifact %s", n, q.Environment, q.Artifact))
 			return
 		}
 	}
@@ -483,7 +504,20 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.Log.Info("release request", "organisation", o.name, "id", rel.ID, "project", q.Project, "environment", q.Environment, "artifact", q.Artifact, "status", rel.Status, "reasons", rel.Decision.Reasons)
-	reply(w, 201, rel)
+	s.accepted(w, 201, o, rel)
+}
+
+// accepted answers a request. A pipeline with an identity token also gets a ticket
+// to read the result: the token may end before that.
+func (s *Server) accepted(w http.ResponseWriter, status int, o *organisation, rel Release) {
+	ticket := ""
+	if rel.Identity != nil {
+		ticket = o.ticket(&rel)
+	}
+	reply(w, status, struct {
+		Release
+		ReadToken string `json:"read_token,omitempty"`
+	}{rel, ticket})
 }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request) {
@@ -491,14 +525,28 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 		s.readRelease(w, r)
 		return
 	}
-	key, o, ok := s.pipeline(w, r)
-	if !ok || !s.admit(w, r, o, key) {
-		return
+	id := r.PathValue("id")
+	var who asker
+	var o *organisation
+	token, ticket := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "+ticketPrefix)
+	if ticket {
+		if o = s.checkTicket(ticketPrefix+token, id); o == nil {
+			fail(w, 401, "UNAUTHENTICATED", "this read_token is not valid for this release")
+			return
+		}
+		if !s.usable(w, r, o) {
+			return
+		}
+	} else {
+		var ok bool
+		if who, o, ok = s.pipeline(w, r); !ok || !s.admit(w, r, o, who) {
+			return
+		}
 	}
-	rel, err := o.Store.Release(r.Context(), r.PathValue("id"))
-	other := err == nil && rel.Request.Project != key.Project
+	rel, err := o.Store.Release(r.Context(), id)
+	other := err == nil && !ticket && !who.may(rel.Request.Project)
 	if other {
-		s.refused(r.Context(), o, store.Refusal{KeyID: key.ID, Release: rel.ID, Code: "OTHER_PROJECT_RELEASE", Detail: "asked to read a release of another project"})
+		s.refused(r.Context(), o, store.Refusal{KeyID: who.id, Release: rel.ID, Code: "OTHER_PROJECT_RELEASE", Detail: "asked to read a release of another project"})
 	}
 	if errors.Is(err, store.ErrNotFound) || other {
 		fail(w, 404, "NOT_FOUND", "no such release request")
@@ -614,19 +662,19 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		stopped, err := s.stopped(r.Context(), o, keys, rel.KeyID)
+		stopped, err := s.stoppedRelease(r.Context(), o, keys, rel)
 		if err != nil {
 			s.unavailable(w, r, o, err)
 			return
 		}
-		if stopped {
+		if stopped != "" {
 			// The gateway may have a grant already. Nobody can take that back, but it is not sent again.
 			if rel.Status == store.StatusPending {
-				if err := expire(r.Context(), o, rel, "the pipeline key was revoked, or its entry in the key file was changed or removed, before the gateway collected the grant; nothing was deployed"); err != nil {
+				if err := expire(r.Context(), o, rel, stopped); err != nil {
 					s.unavailable(w, r, o, err)
 					return
 				}
-				s.cfg.Log.Warn("release stopped: its pipeline key is revoked", "organisation", o.name, "id", rel.ID, "key", rel.KeyID)
+				s.cfg.Log.Warn("release stopped: its pipeline key was revoked, or its pipeline left the policy", "organisation", o.name, "id", rel.ID, "key", rel.KeyID)
 			}
 			continue
 		}

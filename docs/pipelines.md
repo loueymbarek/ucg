@@ -4,6 +4,9 @@ Any pipeline that can run a program or send a web request works. All follow the 
 Working examples: [GitLab CI](../examples/gitlab-ci/.gitlab-ci.yml), [Jenkins](../examples/jenkins/Jenkinsfile) and
 [a plain script](../examples/plain-script/release.sh).
 
+**Better than a key:** with GitLab, GitHub Actions and Jenkins, the pipeline can prove who it is. Then there is no key to
+steal, and the release has level L2: [identity.md](identity.md). This page is about keys (L1).
+
 ## Before you start
 
 1. **Make one key for each pipeline.** Do not share a key: you could not revoke it for one pipeline only.
@@ -56,7 +59,7 @@ see arguments.
 | Exit code of `ucg` | Meaning |
 |---|---|
 | 0 | deployed |
-| 2 | wrong use, such as a missing `UCG_KEY` |
+| 2 | wrong use, such as a missing `UCG_KEY` or `UCG_TOKEN` |
 | 10 | denied, with the reason |
 | 12 | allowed, but not deployed, for example because the file was changed |
 | 13 | the result is not known. Check production before you ask again. Also when the key was revoked while `ucg` waited |
@@ -70,4 +73,5 @@ Every code except 0 makes the job fail. `release.sh` uses 1 for all of them, and
 
 `./scripts/pipelines-e2e.sh` runs the three examples with real programs: GitLab CE 19.7.0 with a shell runner, and Jenkins
 2.580.3. Only the address changes, plus one deliberate mistake for each check. It needs Docker and about 6 minutes, plus the first download.
-A registered key always gives level L1. Pipelines that prove who they are, for L2 and more, come with step 2.
+GitLab and Jenkins then also prove who they are, without a key. The same check runs in GitHub Actions for GitHub.
+A registered key always gives level L1.

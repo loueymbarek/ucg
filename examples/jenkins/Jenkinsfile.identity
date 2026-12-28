@@ -1,0 +1,21 @@
+// Level L2: Jenkins signs who the job is, with the plugin "OpenID Connect Provider".
+// Needs two credentials: "ucg-oidc" (OpenID Connect id token, with the audience of the
+// signed policy) and "ucg-ca" (secret file).
+pipeline {
+  agent any
+  environment { UCG_SERVER = 'https://ucg.example.tn:8443' }
+  stages {
+    stage('Deploy') {
+      steps {
+        withCredentials([string(credentialsId: 'ucg-oidc', variable: 'UCG_TOKEN'),
+                         file(credentialsId: 'ucg-ca', variable: 'UCG_CA')]) {
+          sh '''
+            DIGEST=$(ucg digest app.tar)
+            ucg release request -project payments -environment production \
+              -artifact "file:app.tar@$DIGEST"
+          '''
+        }
+      }
+    }
+  }
+}

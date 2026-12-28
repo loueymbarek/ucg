@@ -1,0 +1,26 @@
+# Level L2: GitHub signs who the workflow is, and there is no key to steal.
+# "audience" ends with the name of your organisation in UCG, as in the signed policy.
+# The runner needs the ucg program and a way to the UCG server. The build must put app.tar in
+# the artifact folder that the gateway reads. UCG_CA_CERT: a variable with the content of ca.crt.
+name: deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  deploy_production:
+    runs-on: self-hosted
+    permissions:
+      contents: read
+      id-token: write # give this only to the job that deploys: for UCG, all jobs of this file look the same
+    env:
+      UCG_SERVER: https://ucg.example.tn:8443
+      UCG_AUDIENCE: https://ucg.example.tn:8443/my-company
+      UCG_CA_CERT: ${{ vars.UCG_CA_CERT }}
+    steps:
+      - run: |
+          export UCG_CA="$RUNNER_TEMP/ucg-ca.crt"; echo "$UCG_CA_CERT" > "$UCG_CA"
+          export UCG_TOKEN=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$UCG_AUDIENCE" | jq -r .value)
+          ucg release request -project payments -environment production -artifact "file:app.tar@$(ucg digest app.tar)"

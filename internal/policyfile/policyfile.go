@@ -45,6 +45,8 @@ type Environment struct {
 // Policy is the policy of one organisation.
 type Policy struct {
 	Environments map[string]Environment `json:"environments"`
+	CISystems    map[string]CISystem    `json:"ci_systems,omitempty"`
+	Pipelines    map[string]Pipeline    `json:"pipelines,omitempty"`
 
 	// Set by Verify.
 	File     []byte    `json:"-"` // the signed file
@@ -78,11 +80,15 @@ func seal(payload []byte, key ed25519.PrivateKey) []byte {
 
 // Sign checks a policy document and signs it for one organisation.
 func Sign(doc []byte, organisation string, key ed25519.PrivateKey, now time.Time, life time.Duration) ([]byte, error) {
-	if _, err := Load(doc); err != nil {
+	r, err := Load(doc)
+	if err != nil {
 		return nil, err
 	}
 	if !ids.ValidName(organisation) {
 		return nil, fmt.Errorf("%q is not a valid name for an organisation", organisation)
+	}
+	if err := r.audiences(organisation); err != nil {
+		return nil, err
 	}
 	if life <= 0 || life > MaxLife {
 		return nil, errors.New("a policy must be valid for 1 to 366 days")
@@ -148,6 +154,9 @@ func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Ti
 	}
 	r, err := Load([]byte(c.Policy))
 	if err != nil {
+		return nil, err
+	}
+	if err := r.audiences(organisation); err != nil {
 		return nil, err
 	}
 	r.File = file
@@ -217,6 +226,9 @@ func Load(doc []byte) (*Policy, error) {
 				return nil, fmt.Errorf("policy: environment %s: invalid project name %q", name, p)
 			}
 		}
+	}
+	if err := r.checkPipelines(); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
 	}
 	r.version = Version(Rego, doc)
 	return &r, nil

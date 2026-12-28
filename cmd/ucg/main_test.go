@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -68,8 +69,8 @@ func TestRefusedBeforeSending(t *testing.T) {
 		args []string
 		want string
 	}{
-		"no key":          {" ", good, "UCG_KEY and an https:// server"},
-		"plain http":      {"k", append(slices.Clone(good), "-server", "http://127.0.0.1:1"), "UCG_KEY and an https:// server"},
+		"no key":          {" ", good, "UCG_TOKEN or UCG_KEY, and an https:// server"},
+		"plain http":      {"k", append(slices.Clone(good), "-server", "http://127.0.0.1:1"), "UCG_TOKEN or UCG_KEY, and an https:// server"},
 		"extra argument":  {"k", append(slices.Clone(good), "x"), "no extra arguments"},
 		"unknown flag":    {"k", append(slices.Clone(good), "-wrong"), "not defined"},
 		"artifact by tag": {"k", append(slices.Clone(good), "-artifact", "app:latest"), "ucg:"},
@@ -205,5 +206,56 @@ func TestKeyGoesOnlyToTheServer(t *testing.T) {
 	}
 	if code := start(tls.VersionTLS12); code != exitUnavailable {
 		t.Error("TLS 1.2:", code)
+	}
+}
+
+// An identity token asks, and the ticket in the answer reads the result: the token
+// may end before the deployment does.
+func TestIdentityToken(t *testing.T) {
+	t.Setenv("UCG_KEY", "")
+	t.Setenv("UCG_TOKEN", " token\n")
+	// The token says the run, and Jenkins writes it in another way here.
+	for _, n := range []string{"CI_PIPELINE_ID", "GITHUB_RUN_ID"} {
+		t.Setenv(n, "")
+	}
+	t.Setenv("BUILD_TAG", "jenkins-job-1")
+	t.Setenv("CI_COMMIT_SHA", "4f2a9c1")
+	var got []string
+	var run, commit any
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.Header.Get("Authorization"))
+		if r.Method == "POST" {
+			var q map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			run, commit = q["run_id"], q["commit"]
+			io.WriteString(w, `{"id":"r","status":"pending","assurance_level":2,"read_token":"ucgr_x"}`)
+			return
+		}
+		io.WriteString(w, `{"id":"r","status":"`+[]string{"deploying", "succeeded"}[min(len(got)-2, 1)]+`"}`)
+	}))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}
+	var out strings.Builder
+	if code := request(args, &out, &out); code != exitDeployed || !slices.Equal(got, []string{"POST Bearer token", "GET Bearer ucgr_x", "GET Bearer ucgr_x"}) {
+		t.Error(code, got, out.String())
+	}
+	if strings.Contains(out.String(), "ucgr_") || strings.Contains(out.String(), "token") {
+		t.Error("a secret in the log:", out.String())
+	}
+	if run != "" || commit != "4f2a9c1" {
+		t.Error("run and commit:", run, commit)
+	}
+	if request(append(args, "-run", "7"), io.Discard, io.Discard); run != "7" {
+		t.Error("-run was lost:", run)
+	}
+	// With both, nobody would know which level to expect.
+	t.Setenv("UCG_KEY", "k")
+	got = nil
+	if code := request(args, io.Discard, &out); code != exitUsage || len(got) != 0 {
+		t.Error("both were accepted:", code, got)
 	}
 }

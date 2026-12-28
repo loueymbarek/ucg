@@ -47,8 +47,8 @@ go build -o bin/ ./cmd/ucg ./cmd/ucg-server ./cmd/ucg-gateway
 - `data/server-passphrase` opens the server's signing key. Keep it out of the backups of `data/server`:
   see [docs/keys.md](docs/keys.md).
 - `data/offline/my-company/policy.json` lists environments and projects. New installations need
-  level 2, which arrives with OIDC. For a test, set `min_level` to 1. Then sign it: `init` prints the
-  command ([docs/policy.md](docs/policy.md)). The server does not start without a signed policy.
+  level 2: the pipeline proves who it is ([docs/identity.md](docs/identity.md)). For a test with a
+  registered key, set `min_level` to 1. Then sign it: `init` prints the command ([docs/policy.md](docs/policy.md)). The server does not start without a signed policy.
 - `data/gateway/gateway.json` needs at least one registered command.
   See [examples/deploy](examples/deploy). The production password comes from your HashiCorp Vault or
   OpenBao: see [docs/vault.md](docs/vault.md). Files in `secrets` are for tests only.

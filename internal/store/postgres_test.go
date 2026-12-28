@@ -372,8 +372,8 @@ func TestMigrations(t *testing.T) {
 		fill(t, o)
 		must(t, o.Close())
 		c := connectAs(t, db.Owner)
-		files := fstest.MapFS{"migrations/0007_bad.sql": {Data: []byte("create table half (); select 1/0")}}
-		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql", "migrations/0005_members.sql", "migrations/0006_expired.sql"} {
+		files := fstest.MapFS{"migrations/0008_bad.sql": {Data: []byte("create table half (); select 1/0")}}
+		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql", "migrations/0005_members.sql", "migrations/0006_expired.sql", "migrations/0007_identity.sql"} {
 			b, err := migrations.ReadFile(f)
 			must(t, err)
 			files[f] = &fstest.MapFile{Data: b}
@@ -381,7 +381,7 @@ func TestMigrations(t *testing.T) {
 		if err := migrate(ctx, c, files, "org-a"); err == nil {
 			t.Fatal("no error")
 		}
-		files["migrations/0007_bad.sql"].Data = []byte("create table half ()") // it would exist already
+		files["migrations/0008_bad.sql"].Data = []byte("create table half ()") // it would exist already
 		must(t, migrate(ctx, c, files, "org-a"))
 	})
 }
@@ -530,5 +530,27 @@ func TestOpenIsLimited(t *testing.T) {
 	}
 	if l, err = o.Open(ctx, "gw-a", now); err != nil || len(l) != most || l[most-1].ID != fmt.Sprint("r", most+1) {
 		t.Fatal(len(l), err)
+	}
+}
+
+// The database keeps a level above L1 only together with who proved it.
+func TestIdentityIsKept(t *testing.T) {
+	o := open(t, database(t))
+	r := sample("r1")
+	r.KeyID, r.Level, r.Identity = "ci:payments-main", 2, &Identity{Pipeline: "payments-main", CISystem: "gitlab", Issuer: "https://gitlab.example", Project: "42", Branch: "main", PipelineFile: "ci.yml", Run: "7", TokenID: "t"}
+	must(t, o.AddRelease(ctx, r))
+	if got, err := o.Release(ctx, "r1"); err != nil || got.Identity == nil || *got.Identity != *r.Identity {
+		t.Fatal(got, err)
+	}
+	for name, change := range map[string]func(*Release){
+		"L2 with a key":              func(r *Release) { r.Level = 2 },
+		"a pipeline without a proof": func(r *Release) { r.KeyID = "ci:payments-main" },
+		"a key with a proof":         func(r *Release) { r.Identity = &Identity{Pipeline: "a"} },
+	} {
+		bad := sample("bad")
+		change(bad)
+		if o.AddRelease(ctx, bad) == nil {
+			t.Error("saved:", name)
+		}
 	}
 }

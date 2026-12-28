@@ -29,7 +29,7 @@ change cmd/ucg/main.go | conf := &tls.Config{MinVersion: tls.VersionTLS13} | con
 change cmd/ucg/main.go | CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}} | }} | TestKeyGoesOnlyToTheServer
 change internal/gateway/client.go | MinVersion: tls.VersionTLS13, RootCAs: pool, | MinVersion: tls.VersionTLS12, RootCAs: pool, | TestAttackVaultSettingsAndTLS
 change internal/gateway/client.go | CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, |  | TestVaultRefusals
-change internal/signin/signin.go | CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil | }}, nil | TestProviderProblems
+change internal/signin/signin.go | Transport: careful{t}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }} | Transport: careful{t}} | TestProviderProblems
 # The list of allowed signature types in internal/signin is a second protection: the key set of the library
 # refuses the same types, so no test can notice when only the list goes away.
 change internal/server/server.go | r.Body = http.MaxBytesReader(plain, r.Body, maxBody) |  | TestAttackWrapperTooLarge
@@ -59,6 +59,10 @@ change internal/server/server.go | rel.Decision.Allow, rel.Decision.WouldDeny = 
 change internal/server/server.go | rel.Status == store.StatusPending && !o.Rules.Expired(now) { | rel.Status == store.StatusPending { | TestPolicyExpiresWhileTheServerRuns
 change internal/server/server.go | g != nil && g.Epoch == epoch && | g != nil && | TestAnswerToGateway
 change internal/store/postgres.go | const maxOpen = 1000 | const maxOpen = 100000 | TestOpenIsLimited
+change internal/citoken/citoken.go | SupportedSigningAlgs: signin.Algorithms, Now: s.now | SkipExpiryCheck: true, SupportedSigningAlgs: signin.Algorithms, Now: s.now | TestExpiredLater
+change internal/citoken/citoken.go | recent(s.read, keep) | recent(s.read, 1000*keep) | TestOldKeysEnd
+change internal/server/server.go | Level: who.level, Identity | Level: 2, Identity | TestStolenKeyIsNotEnough
+change internal/store/migrations/0007_identity.sql | and (identity is not null or assurance_level = 1) | and true | TestIdentityIsKept
 
 # ---- another check refuses the same
 accept cmd/ucg-server/main.go initialise: !errors.Is(err, os.ErrNotExist) | os.Mkdir refuses a folder that exists; this one only comes before the question for a passphrase
@@ -119,12 +123,21 @@ accept internal/signin/signin.go Finish: errors.As(err, &expired) | chooses the 
 accept internal/signin/signin.go Finish: r.ErrorCode == "invalid_client" | chooses the text of an error
 accept internal/signin/signin.go Finish: r.ErrorCode == "unauthorized_client" | chooses the text of an error
 accept internal/signin/signin.go ask: errors.As(err, &other) | chooses the text of an error
-accept internal/signin/signin.go cause: errors.As(err, &cert) | chooses the text of an error
-accept internal/signin/signin.go cause: errors.As(err, &u) | chooses the text of an error
-accept internal/signin/signin.go cause: errors.As(err, &u) && u.Timeout() | chooses the text of an error
+accept internal/signin/signin.go Cause: errors.As(err, &cert) | chooses the text of an error
+accept internal/signin/signin.go Cause: errors.As(err, &u) | chooses the text of an error
+accept internal/signin/signin.go Cause: errors.As(err, &u) && u.Timeout() | chooses the text of an error
 accept internal/signin/signin.go discover: p.known != nil && age < keep | without it, the server asks the provider more often
 accept internal/store/audit.go lines: name == "" | chooses the text of a line
 accept internal/store/audit.go lines: subject == "" | chooses the text of a line
 accept internal/store/member.go SetMember: seq == 0 | without it, the same row is written again
 accept internal/server/server.go settle: !slices.ContainsFunc(list, func(rel *Release) bool { return late(rel, now) }) | saves waiting for the lock when there is nothing to do
 accept internal/server/server.go late: r.Status == store.StatusPending | the database refuses to expire any other release, and it is read again
+accept internal/citoken/citoken.go parse: json.Unmarshal(b, &set) != nil | without keys, every caller refuses
+accept internal/citoken/citoken.go parse: k.UnmarshalJSON(raw) != nil | a key that was not read is not a public key, and the next check refuses it
+accept internal/citoken/citoken.go parse: !k.Valid() | reading a key already refuses values that cannot be one; this is a second check of the library
+accept internal/citoken/citoken.go Peek: !good | without claims, issuer and audience are empty
+accept internal/citoken/citoken.go object: json.Unmarshal(b, &m) == nil | without an object there are no claims, and every caller refuses that
+accept internal/citoken/citoken.go Verify: !ok | without claims the next check finds a wrong issuer
+accept internal/citoken/citoken.go Verify: claims["iat"] == nil | the library then uses the year 1, and the token is valid for more than 24 hours
+accept internal/citoken/citoken.go ask: !ok | without claims the issuer is wrong
+accept internal/server/identity.go same: i == nil | the database keeps no pipeline without its identity

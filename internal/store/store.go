@@ -38,6 +38,7 @@ type Release struct {
 	ID       string          `json:"id"`
 	KeyID    string          `json:"pipeline_key_id"`
 	Level    int             `json:"assurance_level"`
+	Identity *Identity       `json:"identity,omitempty"` // nil for a registered key
 	Request  ReleaseRequest  `json:"request"`
 	Decision policy.Decision `json:"decision"`
 	Gateway  string          `json:"gateway,omitempty"`
@@ -48,6 +49,19 @@ type Release struct {
 	IdempotencyKey string `json:"-"`
 	BodyHash       string `json:"-"`
 	Grant          *Grant `json:"-"` // nil until a gateway collected it
+}
+
+// Identity is what the verified token of a pipeline said, in the words of its CI system.
+type Identity struct {
+	Pipeline     string `json:"pipeline"`  // name in the policy
+	CISystem     string `json:"ci_system"` // name in the policy
+	Issuer       string `json:"issuer"`
+	Project      string `json:"project"`
+	Branch       string `json:"branch"`
+	PipelineFile string `json:"pipeline_file"`
+	Run          string `json:"run"`
+	Commit       string `json:"commit,omitempty"`
+	TokenID      string `json:"token_id,omitempty"`
 }
 
 // Grant is the one grant that was signed for a release.

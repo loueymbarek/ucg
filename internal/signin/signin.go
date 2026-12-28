@@ -40,8 +40,9 @@ const (
 	maxBytes = 1 << 20 // of one answer
 )
 
-// Only signatures with a private key count. The client secret can never sign a token.
-var algorithms = []string{oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512, oidc.PS256, oidc.PS384, oidc.PS512, oidc.EdDSA}
+// Algorithms are the accepted ones. Only signatures with a private key count: a
+// client secret or a public key can never sign a token.
+var Algorithms = []string{oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512, oidc.PS256, oidc.PS384, oidc.PS512, oidc.EdDSA}
 
 // Config is the registration of UCG at the identity provider of one organisation.
 type Config struct {
@@ -180,11 +181,16 @@ func New(cfg Config, redirect string, now func() time.Time) (*Provider, error) {
 	if !address(redirect) {
 		return nil, errors.New("sign-in: \"public_address\" in server.json must be the https:// address of this server")
 	}
+	return &Provider{cfg: cfg, redirect: redirect, now: now, http: Client(cfg.Roots)}, nil
+}
+
+// Client returns a client for providers: short answers, a time limit, and no
+// redirects. nil means the CAs of this computer.
+func Client(roots *x509.CertPool) *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.Roots}
+	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	t.MaxResponseHeaderBytes = 64 << 10
-	return &Provider{cfg: cfg, redirect: redirect, now: now, http: &http.Client{Timeout: 10 * time.Second, Transport: careful{t},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &http.Client{Timeout: 10 * time.Second, Transport: careful{t}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // careful limits answers. It makes an error of a read that failed, so that its
@@ -207,9 +213,9 @@ func (c careful) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, nil
 }
 
-// cause describes an error of the library without its text, which can repeat
+// Cause describes an error of the library without its text, which can repeat
 // what the provider sent.
-func cause(err error) string {
+func Cause(err error) string {
 	var u *url.Error
 	var cert *tls.CertificateVerificationError
 	switch {
@@ -247,7 +253,7 @@ func (p *Provider) ask() (*known, error) {
 		if errors.As(err, &other) {
 			return nil, unavailable("it has another issuer name than sign-in.json")
 		}
-		return nil, unavailable(cause(err))
+		return nil, unavailable(Cause(err))
 	}
 	var more struct {
 		Keys    string   `json:"jwks_uri"`
@@ -270,7 +276,7 @@ func (p *Provider) ask() (*known, error) {
 	}
 	return &known{
 		oauth:    oauth2.Config{ClientID: p.cfg.ClientID, ClientSecret: p.cfg.Secret, Endpoint: e, RedirectURL: p.redirect, Scopes: []string{oidc.ScopeOpenID, "profile"}},
-		verifier: oidc.NewVerifier(p.cfg.Issuer, keys{oidc.NewRemoteKeySet(ctx, more.Keys)}, &oidc.Config{ClientID: p.cfg.ClientID, SupportedSigningAlgs: algorithms, Now: p.now}),
+		verifier: oidc.NewVerifier(p.cfg.Issuer, keys{oidc.NewRemoteKeySet(ctx, more.Keys)}, &oidc.Config{ClientID: p.cfg.ClientID, SupportedSigningAlgs: Algorithms, Now: p.now}),
 		names:    more.Names,
 	}, nil
 }
@@ -337,7 +343,7 @@ func (p *Provider) Finish(ctx context.Context, f Flow, answer url.Values) (Perso
 		var r *oauth2.RetrieveError
 		switch {
 		case !errors.As(err, &r):
-			return Person{}, unavailable(cause(err))
+			return Person{}, unavailable(Cause(err))
 		case r.ErrorCode == "invalid_grant":
 			return Person{}, refused("the identity provider did not accept the code")
 		case r.ErrorCode == "invalid_client" || r.ErrorCode == "unauthorized_client":

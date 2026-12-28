@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"guardian/internal/journal"
+	"guardian/internal/policyfile"
 )
 
 // maxRefusals is how many refusals of one pipeline key or gateway are saved in
@@ -372,6 +373,9 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		return name + " (not verified)"
 	}
 	pipeline := func(id string) string {
+		if name, identity := strings.CutPrefix(id, policyfile.PipelinePrefix); identity {
+			return "pipeline " + name
+		}
 		if k, there := o.admin.keys[id]; there {
 			return "pipeline key " + id + " (" + k.Name + ")"
 		}
@@ -402,6 +406,12 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		}
 		if q.RunID != "" {
 			detail = append(detail, "run "+q.RunID)
+		}
+		if i := r.Identity; i != nil {
+			detail = append(detail, "proved by "+i.CISystem+" "+i.Issuer+": project "+i.Project, "branch "+i.Branch, "pipeline file "+i.PipelineFile)
+			if i.TokenID != "" {
+				detail = append(detail, "token "+i.TokenID)
+			}
 		}
 		decision := "denied"
 		if r.Decision.Allow {

@@ -189,6 +189,10 @@ func (g *Gateway) permitted(gr grant.Grant, file []byte) error {
 	if gr.PolicyVersion != p.Version() {
 		return errors.New("the release was allowed under another policy version; ask for it again. If this stays, the server and the gateway are different versions of UCG")
 	}
+	// A server cannot raise the level of a key, or of a project without a pipeline in the policy.
+	if err := p.Proves(gr.Project, gr.PipelineKeyID, gr.Level); err != nil {
+		return err
+	}
 	return p.Permits(gr.Project, gr.Environment, g.cfg.ID, gr.Level)
 }
 

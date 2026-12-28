@@ -84,10 +84,11 @@ type Lab struct {
 	Secrets    *Secrets
 	Database   storetest.Database
 	Policy     string                         // of both organisations. StartServer signs it when it is new
+	Policies   map[string]string              // instead of Policy, one for each organisation
 	PolicyKey  ed25519.PrivateKey             // signs the policies of both organisations
 	Signed     map[string][]byte              // the signed policy of each organisation
 	Now        func() time.Time               // of the server; nil is the real time
-	signed     string                         // the Policy that is in Signed
+	signed     string                         // the policies that are in Signed
 	SignIn     map[string]signin.Config       // of each organisation whose people can sign in
 	Log        *slog.Logger                   // of the server
 	Engine     policy.Engine                  // instead of the policy, only for tests
@@ -171,10 +172,14 @@ var wrap func(http.Handler) http.Handler
 // StartServer opens the database and listens. Calling it after StopServer
 // restarts the server from what is in the database.
 func (l *Lab) StartServer() (err error) {
-	if l.signed != l.Policy {
-		l.signed, l.Signed = l.Policy, map[string][]byte{}
+	docs := l.Policies
+	if docs == nil {
+		docs = map[string]string{"lab-org": l.Policy, "client-b": l.Policy}
+	}
+	if now := docs["lab-org"] + docs["client-b"]; l.signed != now {
+		l.signed, l.Signed = now, map[string][]byte{}
 		for _, name := range []string{"lab-org", "client-b"} {
-			if l.Signed[name], err = policyfile.Sign([]byte(l.Policy), name, l.PolicyKey, time.Now(), 24*time.Hour); err != nil {
+			if l.Signed[name], err = policyfile.Sign([]byte(docs[name]), name, l.PolicyKey, time.Now(), 24*time.Hour); err != nil {
 				return err
 			}
 		}

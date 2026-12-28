@@ -25,6 +25,20 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version: 1.27.5}
       - run: JAVA_HOME=$JAVA_HOME_21_X64 PATH=$JAVA_HOME_21_X64/bin:$PATH ./scripts/keycloak-e2e.sh
+  # This job proves who it is to a UCG server that it starts itself (level L2).
+  identity:
+    if: github.event_name == 'push' # a pull request gets no identity token
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: 1.27.5}
+      - run: UCG_SYSTEMS=github ./scripts/pipelines-e2e.sh
   weaknesses-and-secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

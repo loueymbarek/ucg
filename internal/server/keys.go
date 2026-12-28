@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"guardian/internal/ids"
+	"guardian/internal/policyfile"
 )
 
 // PipelineKey identifies one pipeline of one organisation without OIDC. It gives level L1.
@@ -137,7 +138,7 @@ func (k KeyFile) Revoke(id string) error {
 // an organisation was made before task 1.3 and is not valid.
 func (k KeyFile) Check(token string, now time.Time) (PipelineKey, bool, error) {
 	id, _, ok := strings.Cut(strings.TrimPrefix(token, keyPrefix), "_")
-	if !ok || !strings.HasPrefix(token, keyPrefix) {
+	if !ok || !strings.HasPrefix(token, keyPrefix) || strings.HasPrefix(id, policyfile.PipelinePrefix) { // that is the name of an identity
 		return PipelineKey{}, false, nil
 	}
 	l, err := k.load()

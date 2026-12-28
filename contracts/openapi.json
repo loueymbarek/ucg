@@ -39,6 +39,9 @@
     "security": [
      {
       "pipelineKey": []
+     },
+     {
+      "identityToken": []
      }
     ],
     "parameters": [
@@ -257,6 +260,12 @@
      },
      {
       "session": []
+     },
+     {
+      "identityToken": []
+     },
+     {
+      "readToken": []
      }
     ],
     "parameters": [
@@ -1171,6 +1180,16 @@
     "in": "cookie",
     "name": "__Host-ucg_session",
     "description": "The session of a person who signed in"
+   },
+   "identityToken": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "An identity token (OIDC) of a CI system that the signed policy names"
+   },
+   "readToken": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "The read_token of this release"
    }
   },
   "schemas": {
@@ -1193,6 +1212,7 @@
         "enum": [
          "GATEWAY_IDENTITY",
          "IDEMPOTENCY_CONFLICT",
+         "IDENTITY_MISMATCH",
          "INVALID_REQUEST",
          "LAST_OWNER",
          "LEDGER_ROLLBACK",
@@ -1200,6 +1220,7 @@
          "NOT_FOUND",
          "OTHER_WEBSITE",
          "OUTCOME_UNKNOWN",
+         "PIPELINE_NOT_ALLOWED",
          "RESULT_CONFLICT",
          "TOO_LARGE",
          "TOO_MANY_RELEASES",
@@ -1309,10 +1330,12 @@
       "type": "string"
      },
      "pipeline_key_id": {
-      "type": "string"
+      "type": "string",
+      "description": "ID of the registered key, or ci: and the name of the pipeline in the policy"
      },
      "assurance_level": {
-      "type": "integer"
+      "type": "integer",
+      "description": "1: a registered key. 2: a verified identity"
      },
      "request": {
       "$ref": "#/components/schemas/ReleaseRequest"
@@ -1341,6 +1364,13 @@
      },
      "reason": {
       "type": "string"
+     },
+     "identity": {
+      "$ref": "#/components/schemas/Identity"
+     },
+     "read_token": {
+      "type": "string",
+      "description": "Only in the answer to POST with an identity token. It can only read this release, for about 2 hours and 20 minutes"
      }
     },
     "additionalProperties": false
@@ -1573,6 +1603,51 @@
       ]
      },
      "reason": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Identity": {
+    "type": "object",
+    "description": "What the verified identity token of the pipeline said",
+    "required": [
+     "pipeline",
+     "ci_system",
+     "issuer",
+     "project",
+     "branch",
+     "pipeline_file",
+     "run"
+    ],
+    "properties": {
+     "pipeline": {
+      "type": "string",
+      "description": "Name of the pipeline in the policy"
+     },
+     "ci_system": {
+      "type": "string",
+      "description": "Name of the CI system in the policy"
+     },
+     "issuer": {
+      "type": "string"
+     },
+     "project": {
+      "type": "string"
+     },
+     "branch": {
+      "type": "string"
+     },
+     "pipeline_file": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "commit": {
+      "type": "string"
+     },
+     "token_id": {
       "type": "string"
      }
     },

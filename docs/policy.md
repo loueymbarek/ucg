@@ -12,6 +12,8 @@ UCG decides with [OPA](https://www.openpolicyagent.org). There are two parts:
 }}
 ```
 
+`ci_systems` and `pipelines` say which pipelines can prove who they are: [identity.md](identity.md).
+
 ## Change and sign a policy
 
 Do this on the machine that keeps the policy key, not on the server:
@@ -56,7 +58,9 @@ Otherwise nothing is deployed, the release fails, and the reason is in the relea
 After a lost, empty or damaged ledger, or after a restore from a backup, the gateway may know only an older policy, or
 none. The log or `new-epoch` warns when it knows none. Then sign the policy again: the gateway learns the new one with the next grant.
 
-What stays: the gateway believes the server about the level that the pipeline proved. A server that an attacker
+The gateway also refuses a level above L1 for a registered key, or for a project without a pipeline in the policy.
+
+What stays: the gateway believes the server that the identity token was checked. A server that an attacker
 controls can also hide a new policy until the old one expires, or until the gateway gets a grant with the new one.
 
 ## The decision

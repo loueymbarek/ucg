@@ -185,6 +185,11 @@ func TestPolicySignRefuses(t *testing.T) {
 	refuses(t, "no such file", sign("-key", "gone")...)
 	refuses(t, "is a directory", sign("-out", dir)...)
 	refuses(t, "no such file", sign("-out", filepath.Join(dir, "gone", "x"))...)
+	const ci = `{"environments":{"production":{"gateway":"gw","projects":[],"min_level":2,"mode":"enforce"}},"ci_systems":{"gitlab":{"issuer":"https://gitlab.example","audience":"https://ucg.example/ORG","ca":"x","claims":{"project":"a","branch":"b","pipeline_file":"c","run":"d"}}}}`
+	write(t, filepath.Join(offline, "policy.json"), strings.Replace(ci, "ORG", "my-organisation", 1))
+	refuses(t, "CI system gitlab: ca is not a certificate", sign()...)
+	write(t, filepath.Join(offline, "policy.json"), strings.Replace(ci, "ORG", "client-b", 1))
+	refuses(t, "the audience must end with /my-organisation", sign()...)
 	write(t, filepath.Join(offline, "policy.json"), `{"environments":{}, "x":1}`)
 	refuses(t, "", sign()...)
 	absent(t, out)

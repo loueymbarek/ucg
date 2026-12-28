@@ -455,16 +455,17 @@ func (o *Organisation) change(ctx context.Context, decide func() (*event, error)
 // ---- reading
 
 const columns = `select id, pipeline_key_id, coalesce(idempotency_key, ''), body_sha256, assurance_level, request, decision, gateway, created, status, reason,
-	coalesce(grant_id, ''), coalesce(grant_epoch, ''), grant_expires, grant_envelope from releases `
+	coalesce(grant_id, ''), coalesce(grant_epoch, ''), grant_expires, grant_envelope, identity from releases `
 
 func scan(row pgx.Row) (*Release, error) {
 	var (
 		r                           Release
 		g                           Grant
 		request, decision, envelope []byte
+		identity                    []byte
 		expires                     *time.Time
 	)
-	err := row.Scan(&r.ID, &r.KeyID, &r.IdempotencyKey, &r.BodyHash, &r.Level, &request, &decision, &r.Gateway, &r.Created, &r.Status, &r.Reason, &g.ID, &g.Epoch, &expires, &envelope)
+	err := row.Scan(&r.ID, &r.KeyID, &r.IdempotencyKey, &r.BodyHash, &r.Level, &request, &decision, &r.Gateway, &r.Created, &r.Status, &r.Reason, &g.ID, &g.Epoch, &expires, &envelope, &identity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -473,6 +474,9 @@ func scan(row pgx.Row) (*Release, error) {
 	}
 	r.Created = r.Created.UTC()
 	err = errors.Join(json.Unmarshal(request, &r.Request), json.Unmarshal(decision, &r.Decision))
+	if identity != nil {
+		err = errors.Join(err, json.Unmarshal(identity, &r.Identity))
+	}
 	if expires != nil {
 		g.Expires = expires.UTC()
 		err = errors.Join(err, json.Unmarshal(envelope, &g.Envelope))
@@ -566,10 +570,16 @@ func (o *Organisation) AddRelease(ctx context.Context, r *Release) error {
 	if err != nil {
 		return err
 	}
+	var identity []byte // null for a registered key
+	if r.Identity != nil {
+		if identity, err = json.Marshal(r.Identity); err != nil {
+			return err
+		}
+	}
 	return o.tx(ctx, &event{Type: "requested", Release: r, Idem: r.IdempotencyKey, BodyHash: r.BodyHash}, func(ctx context.Context, tx pgx.Tx, seq uint64) error {
-		_, err := tx.Exec(ctx, `insert into releases (tenant_id, id, requested_seq, pipeline_key_id, idempotency_key, body_sha256, assurance_level, request, decision, gateway, created, status, reason)
-			values ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12, $13)`,
-			o.id, r.ID, seq, r.KeyID, r.IdempotencyKey, r.BodyHash, r.Level, request, decision, r.Gateway, r.Created, r.Status, r.Reason)
+		_, err := tx.Exec(ctx, `insert into releases (tenant_id, id, requested_seq, pipeline_key_id, idempotency_key, body_sha256, assurance_level, request, decision, gateway, created, status, reason, identity)
+			values ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			o.id, r.ID, seq, r.KeyID, r.IdempotencyKey, r.BodyHash, r.Level, request, decision, r.Gateway, r.Created, r.Status, r.Reason, identity)
 		return err
 	})
 }

@@ -36,7 +36,8 @@ const usage = `ucg asks UCG for a release.
   ucg digest <file>            print the sha256 digest of a file
   ucg release request [flags]  ask for a release and wait for the result
 
-The pipeline key is read from UCG_KEY. Never put it on the command line.
+UCG_TOKEN is the identity token of the CI system, for level L2. Without one, UCG_KEY is the
+registered key, for level L1. Never put them on the command line.
 `
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -88,6 +89,7 @@ type release struct {
 	Status   string `json:"status"`
 	Reason   string `json:"reason"`
 	Level    int    `json:"assurance_level"`
+	Ticket   string `json:"read_token"` // reads the result, also after the identity token ended
 	Decision struct {
 		Reasons   []string `json:"reasons"`
 		WouldDeny bool     `json:"would_deny"`
@@ -104,16 +106,23 @@ func request(args []string, out, errw io.Writer) int {
 	environment := fs.String("environment", "", "environment")
 	art := fs.String("artifact", "", "artifact with digest: file:<name>@sha256:... or <image>@sha256:...")
 	commit := fs.String("commit", firstEnv("CI_COMMIT_SHA", "GITHUB_SHA", "GIT_COMMIT", "BUILD_SOURCEVERSION", "CIRCLE_SHA1", "BITBUCKET_COMMIT"), "source revision")
-	runID := fs.String("run", firstEnv("CI_PIPELINE_ID", "GITHUB_RUN_ID", "BUILD_TAG", "BUILD_BUILDID", "CIRCLE_WORKFLOW_ID", "BITBUCKET_BUILD_NUMBER"), "pipeline run")
+	runID := fs.String("run", "", "pipeline run; the default comes from the CI system or the identity token")
 	wait := fs.Bool("wait", true, "wait for the result")
 	limit := fs.Duration("timeout", 15*time.Minute, "how long to wait")
 	fs.Var(p, "param", "deployment parameter name=value (can be repeated)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	key := strings.TrimSpace(os.Getenv("UCG_KEY"))
+	key, token := strings.TrimSpace(os.Getenv("UCG_KEY")), strings.TrimSpace(os.Getenv("UCG_TOKEN"))
+	if key != "" && token != "" {
+		fmt.Fprintln(errw, "ucg: set UCG_TOKEN or UCG_KEY, not both")
+		return exitUsage
+	}
+	if key += token; token == "" && *runID == "" { // a token says it, maybe written in another way
+		*runID = firstEnv("CI_PIPELINE_ID", "GITHUB_RUN_ID", "BUILD_TAG", "BUILD_BUILDID", "CIRCLE_WORKFLOW_ID", "BITBUCKET_BUILD_NUMBER")
+	}
 	if fs.NArg() > 0 || key == "" || !strings.HasPrefix(*server, "https://") {
-		fmt.Fprintln(errw, "ucg: UCG_KEY and an https:// server address are required, and no extra arguments")
+		fmt.Fprintln(errw, "ucg: UCG_TOKEN or UCG_KEY, and an https:// server address are required, and no extra arguments")
 		return exitUsage
 	}
 	if _, err := artifact.Parse(*art); err != nil {
@@ -159,6 +168,9 @@ func request(args []string, out, errw io.Writer) int {
 		fmt.Fprintf(out, "observe mode: this would be denied in enforce mode: %s\n", strings.Join(rel.Decision.Reasons, "; "))
 	}
 
+	if rel.Ticket != "" {
+		c.key = rel.Ticket
+	}
 	end := time.Now().Add(*limit)
 	for {
 		switch rel.Status {

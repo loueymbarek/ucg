@@ -1,4 +1,4 @@
-# Status of building step 1
+# Status
 
 What proves each requirement: [step-1-proof.md](step-1-proof.md).
 
@@ -10,7 +10,8 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-105, SEC-020 password and grant stay out of the pipeline | Done and tested |
 | FR-104, 105 credentials from a vault | Done and tested with HashiCorp Vault 2.2.3 and OpenBao 2.7.4 ([vault.md](vault.md)). Cloud secret managers: not started |
 | FR-143, SEC-021, SEC-022 registered commands | Done and tested |
-| FR-133, 135 any pipeline, registered key | Done and tested with GitLab CE 19.7.0, Jenkins 2.580.3 and a plain `curl` script ([pipelines.md](pipelines.md)). A different level for each comes with OIDC in step 2 |
+| FR-133, 135 any pipeline, registered key | Done and tested with GitLab CE 19.7.0, Jenkins 2.580.3 and a plain `curl` script ([pipelines.md](pipelines.md)). |
+| FR-134, SEC-023 pipelines prove who they are | Done and tested with real identity tokens of GitLab CE 19.7.0 and Jenkins 2.580.3 ([identity.md](identity.md)). GitHub Actions: the test runs in this repository on each push, see the job `identity` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and obligations; no obligation exists yet ([policy.md](policy.md)) |
 | FR-035 signed policies | Done and tested; one signature for each organisation, with an end date. Nobody has to approve a policy yet |
@@ -32,11 +33,12 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 
 ## Known limits
 
-- **Registered keys only (L1).** Anyone who steals a key can request a release of any
-  artifact in the gateway's registry folder until the key is revoked.
+- **Anyone who steals a registered key (L1)** can request a release of any artifact in the gateway's registry folder until the key is
+  revoked. A stolen identity token (L2) can do the same for its project, but only until it ends.
+- UCG does not know who may push to the branch that the policy names, or change the Jenkins job. That comes with L3.
 - **No artifact signatures yet.** A compromised server could approve another file with
   the registered name if an attacker can also write to the artifact folder.
-- The gateway checks the signed policy itself (FR-102), but believes the server about the level that the pipeline proved. A
+- The gateway checks the signed policy itself (FR-102), but believes the server that an identity token was checked. A
   server that an attacker controls can hide a new policy from a gateway until the old one expires.
 - The hash chain finds damage and simple edits. It does not stop an administrator who
   rewrites everything. The server checks all records when it starts. While it runs, it checks

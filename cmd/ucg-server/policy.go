@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"guardian/internal/citoken"
 	"guardian/internal/pki"
 	"guardian/internal/policy"
 	"guardian/internal/policyfile"
@@ -102,6 +103,11 @@ func policySign(args []string) error {
 	if err != nil {
 		return err
 	}
+	for name, set := range r.CISystems {
+		if _, err := citoken.New(set, time.Now); err != nil {
+			return fmt.Errorf("policy: CI system %s: %w", name, err)
+		}
+	}
 	if err := replace(*out, signed, nil); err != nil {
 		return err
 	}
@@ -115,6 +121,10 @@ func policySign(args []string) error {
 			mode = ". OBSERVE MODE: a lower level is also allowed"
 		}
 		fmt.Println(printable(fmt.Sprintf("  %s: %s may deploy through %s with level L%d or higher%s", name, projects, e.Gateway, e.MinLevel, mode)))
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Pipelines)) {
+		p := r.Pipelines[name]
+		fmt.Println(printable(fmt.Sprintf("  pipeline %s: proves who it is (L2) for %s, with %s: project %s, branch %s, pipeline file %s", name, strings.Join(p.Projects, ", "), r.CISystems[p.CISystem].Issuer, p.From.Project, p.From.Branch, p.From.PipelineFile)))
 	}
 	for _, w := range r.Warnings() {
 		fmt.Println(printable("WARNING: weaker than recommended for production: " + w))

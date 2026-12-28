@@ -37,6 +37,9 @@ Connect directly, not through a pooler in transaction mode.
 
 ## Upgrade and go back
 
+Upgrade the server and all its gateways together. A gateway refuses a policy with settings that it does not know, so sign
+a policy with new settings only after that.
+
 Stop the server, run `ucg-server migrate` of the new version, and start it. Each migration runs
 completely or not at all. The server refuses to start if one is missing or was edited, or if the
 database was made by a newer version. **Make a backup before each
