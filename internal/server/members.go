@@ -67,7 +67,7 @@ func (s *Server) readRelease(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, c, 404, "NOT_FOUND", "no such release request")
 	case err != nil:
 		s.notNow(w, r, c.o, err)
-	default:
+	case s.settle(w, r, c.o, rel):
 		reply(w, 200, s.view(rel))
 	}
 }
@@ -99,6 +99,9 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 	list, err := c.o.Store.Releases(r.Context(), c.Grant, before, limit)
 	if err != nil {
 		s.notNow(w, r, c.o, err)
+		return
+	}
+	if !s.settle(w, r, c.o, list...) {
 		return
 	}
 	views := make([]Release, len(list))

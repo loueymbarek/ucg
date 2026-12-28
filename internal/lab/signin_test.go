@@ -720,3 +720,21 @@ func TestSecondSignIn(t *testing.T) {
 		t.Error("blocked by an old cookie:", code)
 	}
 }
+
+// Nobody could sign the old session out any more, so it must end first.
+func TestSignInNeedsTheEndOfTheOldSession(t *testing.T) {
+	l, _, _, _ := people(t)
+	b := newBrowser(t, l)
+	b.get("/auth/login/lab-org")
+	before := b.cookie(sessionCookie)
+	if err := storetest.Exec(l.Database.Admin, `create function public.stop() returns trigger language plpgsql as $$ begin raise exception 'full'; end $$;
+		create trigger stop before delete on ucg.sessions for each row execute function public.stop()`); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := b.get("/auth/login/client-b"); code != 503 {
+		t.Error(code, body)
+	}
+	if b.cookie(sessionCookie) != before {
+		t.Error("there is a new session, and the old one still works")
+	}
+}

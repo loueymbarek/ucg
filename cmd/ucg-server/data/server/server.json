@@ -1,0 +1,14 @@
+{
+  "organisations": [
+    "my-organisation"
+  ],
+  "organisation_dir": "organisations",
+  "listen": "127.0.0.1:8443",
+  "public_address": "",
+  "cert": "server.crt",
+  "key": "server.key",
+  "client_ca": "ca.crt",
+  "state_dir": "state",
+  "passphrase_file": "../server-passphrase/passphrase",
+  "database": "postgres:///ucg?host=/var/run/postgresql&user=ucg_server"
+}

@@ -119,6 +119,7 @@ func TestAbandonedRequests(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	time.Sleep(300 * time.Millisecond) // a busy computer needs a moment to tell the server that they left
 	if _, err := c.Exec(ctx, "commit"); err != nil {
 		t.Fatal(err)
 	}

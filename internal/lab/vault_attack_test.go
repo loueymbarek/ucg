@@ -134,6 +134,7 @@ func TestAttackVaultStrangeAnswers(t *testing.T) {
 	ok := `{"data":{"data":{"value":"x"},"metadata":{}}}`
 	for name, body := range map[string]string{
 		"errors field":    `{"errors":["permission denied"],"data":{"data":{"value":"x"}}}`,
+		"errors as text":  `{"errors":"permission denied","data":{"data":{"value":"x"}}}`,
 		"then data null":  `{"data":{"data":{"value":"x"},"data":null}}`,
 		"then data empty": `{"data":{"data":{"value":"x"},"data":{}}}`,
 		"then value null": `{"data":{"data":{"value":"x","value":null}}}`,

@@ -4,6 +4,7 @@ package ledger
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"guardian/internal/journal"
 )
@@ -167,5 +169,140 @@ func TestContains(t *testing.T) {
 	_ = l.Reserve("gr_2", "rel_2", "d")
 	if n, _ := l.Position(); n != seq || l.Contains(seq, head) {
 		t.Fatal("a different history was accepted")
+	}
+}
+
+// Entries with a good hash can still tell an impossible story.
+func TestImpossibleHistory(t *testing.T) {
+	now := time.Now()
+	epoch := event{Type: "epoch", Epoch: "ep_1"}
+	reserve := event{Type: "reserve", GrantID: "gr_1", RequestID: "rel_1"}
+	policyAt := func(at *time.Time, content string) event {
+		return event{Type: "policy", SignedAt: at, Content: content}
+	}
+	for name, list := range map[string][]any{
+		"two epochs":            {epoch, event{Type: "epoch", Epoch: "ep_2"}},
+		"epoch without a name":  {event{Type: "epoch"}},
+		"no epoch":              {reserve, epoch},
+		"grant twice":           {epoch, reserve, event{Type: "reserve", GrantID: "gr_1", RequestID: "rel_2"}},
+		"request twice":         {epoch, reserve, event{Type: "reserve", GrantID: "gr_2", RequestID: "rel_1"}},
+		"policy without time":   {epoch, policyAt(nil, "c")},
+		"policy without text":   {epoch, policyAt(&now, "")},
+		"older policy":          {epoch, policyAt(&now, "c"), policyAt(new(now.Add(-time.Second)), "d")},
+		"outcome, no grant":     {epoch, event{Type: "outcome", GrantID: "gr_1", State: Failed}},
+		"reported, no outcome":  {epoch, reserve, event{Type: "reported", GrantID: "gr_1"}},
+		"something else":        {epoch, "text"},
+		"outcome that is wrong": {epoch, reserve, event{Type: "outcome", GrantID: "gr_1", State: "ODD"}},
+	} {
+		p := filepath.Join(t.TempDir(), "l")
+		j, err := journal.Open(p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range list {
+			if _, err := j.Append(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		j.Close()
+		if l, err := Open(p); err == nil {
+			l.Close()
+			t.Error("accepted:", name)
+		}
+	}
+}
+
+// A wrong call changes nothing, so the ledger can still be opened afterwards.
+func TestWrongCalls(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "l")
+	l := open(t, p)
+	if err := l.Reserve("gr_1", "rel_1", "d"); err != nil {
+		t.Fatal(err)
+	}
+	seq, _ := l.Position()
+	for name, err := range map[string]error{
+		"no grant":            l.Reserve("", "rel_2", "d"),
+		"no request":          l.Reserve("gr_2", "", "d"),
+		"used":                l.Reserve("gr_1", "rel_1", "d"),
+		"finish nothing":      l.Finish("gr_2", Failed, ""),
+		"finish as reserved":  l.Finish("gr_1", Reserved, ""),
+		"report nothing":      l.MarkReported("gr_2"),
+		"report too early":    l.MarkReported("gr_1"),
+		"policy without time": l.UsePolicy(time.Time{}, "c"),
+		"policy without text": l.UsePolicy(time.Now(), ""),
+	} {
+		if err == nil {
+			t.Error("accepted:", name)
+		}
+	}
+	if n, _ := l.Position(); n != seq {
+		t.Error("a wrong call was written")
+	}
+	if err := errors.Join(l.Finish("gr_1", Failed, ""), l.MarkReported("gr_1"), l.MarkReported("gr_1")); err != nil {
+		t.Error(err)
+	}
+	if n, _ := l.Position(); n != seq+2 {
+		t.Error("the same report was written twice")
+	}
+	l.Close()
+	for _, err := range []error{l.Reserve("gr_3", "rel_3", "d"), l.UsePolicy(time.Now(), "c")} {
+		if err == nil {
+			t.Error("accepted without a file")
+		}
+	}
+	if l.Used("gr_3", "rel_3") || l.KnowsPolicy() {
+		t.Error("something is known that is not on disk")
+	}
+	open(t, p)
+}
+
+func TestNoPlaceForTheLedger(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none", "l")
+	if _, err := Open(missing); err == nil {
+		t.Error("no folder")
+	}
+	if _, _, _, err := NewEpoch(missing); err == nil {
+		t.Error("new epoch without a folder")
+	}
+	if l, err := Open("/dev/null"); err == nil { // nothing stays there
+		l.Close()
+		t.Error("a ledger that keeps nothing")
+	}
+}
+
+func TestNewEpochRefuses(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if e, _, _, err := NewEpoch(filepath.Join(file, "ledger")); err == nil || e != "" {
+		t.Error("nobody can tell whether there is a ledger:", e, err)
+	}
+	p := filepath.Join(dir, "ledger")
+	if err := os.MkdirAll(filepath.Join(p+".new", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if e, _, _, err := NewEpoch(p); err == nil || e != "" {
+		t.Error("the place of the new ledger is taken:", e, err)
+	}
+	// Damaged lines are left out, but never hide a newer policy.
+	lines := []byte{}
+	at := time.Now().UTC().Truncate(time.Second)
+	add := func(ev any) {
+		data, _ := json.Marshal(ev)
+		b, _ := json.Marshal(journal.Next(0, "", at, data))
+		lines = append(append(lines, b...), '\n')
+	}
+	lines = append(lines, "damage\n"...)
+	add("text")
+	later := at.Add(time.Hour)
+	add(event{Type: "policy", SignedAt: &later, Content: "new"})
+	add(event{Type: "policy", SignedAt: &at, Content: "old"})
+	if err := os.WriteFile(p, lines, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newestPolicy(p); err != nil || got.content != "new" {
+		t.Error(got, err)
 	}
 }

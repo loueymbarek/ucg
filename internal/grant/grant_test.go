@@ -80,6 +80,11 @@ func TestSignedButWrong(t *testing.T) {
 		"reversed times":     {func(g *Grant) { g.ExpiresAt = g.NotBefore }, ErrContent},
 		"no request":         {func(g *Grant) { g.RequestID = "" }, ErrContent},
 		"no policy version":  {func(g *Grant) { g.PolicyVersion = "" }, ErrContent},
+		"no ID":              {func(g *Grant) { g.ID = "" }, ErrContent},
+		"no nonce":           {func(g *Grant) { g.Nonce = "" }, ErrContent},
+		"odd project":        {func(g *Grant) { g.Project = "../payments" }, ErrContent},
+		"odd environment":    {func(g *Grant) { g.Environment = "" }, ErrContent},
+		"tag, no digest":     {func(g *Grant) { g.Artifact, g.Digest = "reg.tn/app:latest", "" }, ErrContent},
 		"future schema":      {func(g *Grant) { g.SchemaVersion = 2 }, ErrContent},
 		"expired":            {func(g *Grant) { g.NotBefore = g.NotBefore.Add(-time.Hour); g.ExpiresAt = g.ExpiresAt.Add(-time.Hour) }, ErrExpired},
 		"not yet":            {func(g *Grant) { g.NotBefore = g.NotBefore.Add(time.Hour); g.ExpiresAt = g.ExpiresAt.Add(time.Hour) }, ErrExpired},
@@ -115,5 +120,48 @@ func TestUnknownKeyAndFields(t *testing.T) {
 	e.Signature = ed25519.Sign(key, pae(e.Payload))
 	if _, err := Verify(e, want, now); !errors.Is(err, ErrContent) {
 		t.Fatal("unknown field:", err)
+	}
+}
+
+// A gateway that does not know who it is accepts nothing, also not a grant without a name.
+func TestVerifyNeedsToKnowTheGateway(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*Grant, *Expected)
+		want   error
+	}{
+		"organisation": {func(g *Grant, x *Expected) { g.Organisation, x.Organisation = "", "" }, ErrContent},
+		"gateway":      {func(g *Grant, x *Expected) { g.GatewayID, x.GatewayID = "", "" }, ErrGateway},
+		"epoch":        {func(g *Grant, x *Expected) { g.GatewayEpoch, x.Epoch = "", "" }, ErrEpoch},
+	} {
+		g, key, want, now := setup(t)
+		c.change(&g, &want)
+		e, _ := Sign(g, key)
+		if _, err := Verify(e, want, now); !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", name, err, c.want)
+		}
+	}
+}
+
+func TestOddEnvelopes(t *testing.T) {
+	g, key, want, now := setup(t)
+	good, _ := Sign(g, key)
+	e := good
+	e.PayloadType = "application/vnd.other+json"
+	if _, err := Verify(e, want, now); !errors.Is(err, ErrSignature) {
+		t.Error("other type:", err)
+	}
+	e = good
+	e.Payload = append(append([]byte(nil), e.Payload...), " {}"...)
+	e.Signature = ed25519.Sign(key, pae(e.Payload))
+	if _, err := Verify(e, want, now); !errors.Is(err, ErrContent) {
+		t.Error("data after the grant:", err)
+	}
+	want.Keys[good.KeyID] = want.Keys[good.KeyID][:31]
+	if _, err := Verify(good, want, now); !errors.Is(err, ErrSignature) {
+		t.Error("short key:", err)
+	}
+	g.ExpiresAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) // cannot be written
+	if _, err := Sign(g, key); err == nil {
+		t.Error("signed a grant that cannot be written")
 	}
 }

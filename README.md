@@ -79,7 +79,7 @@ passwords from your CI variables and change them.
 | 10 | Denied |
 | 11 | Reserved: waiting for approval |
 | 12 | Not deployed: blocked or failed at the gateway |
-| 13 | Result unknown, or the answer to the request was lost: check before you ask again |
+| 13 | Result unknown, for example because an answer was lost or the key was revoked meanwhile: check before you ask again |
 | 20 | UCG is not available; nothing new was authorized |
 
 ## After restoring a gateway backup
@@ -90,4 +90,4 @@ to work, but it cannot notice a copy that is only one deployment old.
 
 ## What is missing
 
-See [docs/status.md](docs/status.md). Licence: Apache 2.0.
+See [docs/status.md](docs/status.md). What proves each part: [docs/step-1-proof.md](docs/step-1-proof.md). Licence: Apache 2.0.

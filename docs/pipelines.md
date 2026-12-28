@@ -59,8 +59,10 @@ see arguments.
 | 2 | wrong use, such as a missing `UCG_KEY` |
 | 10 | denied, with the reason |
 | 12 | allowed, but not deployed, for example because the file was changed |
-| 13 | the result is not known. Check production before you ask again |
+| 13 | the result is not known. Check production before you ask again. Also when the key was revoked while `ucg` waited |
 | 20 | UCG is not available, and nothing was deployed |
+
+One key can have 20 unfinished releases. The next request ends with code 20 ("try again later").
 
 Every code except 0 makes the job fail. `release.sh` uses 1 for all of them, and shows the reason. The job never sees a grant or the production password.
 

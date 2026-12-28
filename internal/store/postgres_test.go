@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"strings"
@@ -118,12 +119,20 @@ func TestRecordsSurviveReopen(t *testing.T) {
 	if pos, err := p.Position(ctx, "gw-b"); err != nil || pos != (Position{}) {
 		t.Fatal(pos, err)
 	}
-	l, err := p.Open(ctx, "gw-a", now.Add(-time.Second), now)
+	l, err := p.Open(ctx, "gw-a", now)
 	if err != nil || len(l) != 2 || l[0].ID != "r2" || l[1].ID != "r3" {
 		t.Fatal(l, err)
 	}
-	if l, err = p.Open(ctx, "gw-a", now, now.Add(time.Hour)); err != nil || len(l) != 0 {
-		t.Fatal("old releases are still open:", l, err)
+	if l, err = p.Open(ctx, "gw-a", now.Add(time.Hour)); err != nil || len(l) != 1 || l[0].Status != StatusPending {
+		t.Fatal("a grant that expired is still open:", l, err)
+	}
+	for _, c := range []struct {
+		created, now time.Time
+		want         int
+	}{{now.Add(-time.Second), now, 2}, {now, now, 1}, {now, now.Add(time.Hour), 0}} {
+		if n, err := p.Unfinished(ctx, sample("r2").KeyID, c.created, c.now); err != nil || n != c.want {
+			t.Error(n, c, err)
+		}
 	}
 }
 
@@ -280,6 +289,12 @@ func TestEditedDatabaseIsNoticed(t *testing.T) {
 		"release added":   `insert into ucg.releases select 'r9', 5, pipeline_key_id, 'x', body_sha256, assurance_level, request, decision, gateway, created, status, reason, null, null, null, null, tenant_id from ucg.releases where id = 'r3'`,
 		"position":        `update ucg.gateways set seq = 1`,
 		"position lost":   `delete from ucg.gateways`,
+		"position added":  `insert into ucg.gateways (tenant_id, id, epoch, seq, head) values ('org-a', 'gw-z', '', 0, '')`,
+		"release key":     `update ucg.releases set idempotency_key = 'other' where id = 'r3'`,
+		"release body":    `update ucg.releases set body_sha256 = 'other' where id = 'r3'`,
+		"grant epoch":     `update ucg.releases set grant_epoch = 'other' where id = 'r2'`,
+		"grant life":      `update ucg.releases set grant_expires = grant_expires + interval '1 year' where id = 'r2'`,
+		"grant text":      `update ucg.releases set grant_envelope = replace(grant_envelope::text, '"k"', '"x"')::json where id = 'r2'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := database(t)
@@ -308,7 +323,7 @@ func TestNoGrantForEditedRelease(t *testing.T) {
 	must(t, p.AddRelease(ctx, sample("r2")))
 	must(t, storetest.Exec(db.Admin, `update ucg.releases set status = 'pending' where id = 'r1';
 		update ucg.releases set request = replace(request::text, 'production', 'trial')::json where id = 'r2'`))
-	l, err := p.Open(ctx, "gw-a", now.Add(-time.Second), now)
+	l, err := p.Open(ctx, "gw-a", now)
 	if err != nil || len(l) != 2 {
 		t.Fatal(l, err)
 	}
@@ -334,7 +349,7 @@ func TestMigrations(t *testing.T) {
 			if _, err := start(db); !errors.Is(err, ErrMigration) {
 				t.Fatal("server:", err)
 			}
-			if err := Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"); err == nil {
+			if err := Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"); err == nil || name == "newer" && !strings.Contains(err.Error(), "newer version") {
 				t.Fatal("migrate accepted it")
 			}
 		})
@@ -357,8 +372,8 @@ func TestMigrations(t *testing.T) {
 		fill(t, o)
 		must(t, o.Close())
 		c := connectAs(t, db.Owner)
-		files := fstest.MapFS{"migrations/0006_bad.sql": {Data: []byte("create table half (); select 1/0")}}
-		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql", "migrations/0005_members.sql"} {
+		files := fstest.MapFS{"migrations/0007_bad.sql": {Data: []byte("create table half (); select 1/0")}}
+		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql", "migrations/0005_members.sql", "migrations/0006_expired.sql"} {
 			b, err := migrations.ReadFile(f)
 			must(t, err)
 			files[f] = &fstest.MapFile{Data: b}
@@ -366,7 +381,7 @@ func TestMigrations(t *testing.T) {
 		if err := migrate(ctx, c, files, "org-a"); err == nil {
 			t.Fatal("no error")
 		}
-		files["migrations/0006_bad.sql"].Data = []byte("create table half ()") // it would exist already
+		files["migrations/0007_bad.sql"].Data = []byte("create table half ()") // it would exist already
 		must(t, migrate(ctx, c, files, "org-a"))
 	})
 }
@@ -496,5 +511,24 @@ func TestWaitingTooLongKeepsTheConnection(t *testing.T) {
 	}
 	if p.conn != conn || conn.IsClosed() {
 		t.Fatal("a healthy connection was closed")
+	}
+}
+
+// A long list of old releases comes in parts, the oldest first, and gets shorter.
+func TestOpenIsLimited(t *testing.T) {
+	const most = 1000
+	o := open(t, database(t))
+	for i := range most + 2 {
+		must(t, o.AddRelease(ctx, sample(fmt.Sprint("r", i))))
+	}
+	l, err := o.Open(ctx, "gw-a", now)
+	if err != nil || len(l) != most || l[0].ID != "r0" {
+		t.Fatal(len(l), err)
+	}
+	for _, r := range l[:2] {
+		must(t, o.Expire(ctx, r.ID, "late"))
+	}
+	if l, err = o.Open(ctx, "gw-a", now); err != nil || len(l) != most || l[most-1].ID != fmt.Sprint("r", most+1) {
+		t.Fatal(len(l), err)
 	}
 }

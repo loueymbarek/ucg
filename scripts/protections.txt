@@ -1,0 +1,130 @@
+# For scripts/protections.go.
+#
+# change <file> | <text> | <text without the protection> | <test to try first>
+#   Protections that are not a condition in the code.
+# accept <name> | <reason>
+#   Conditions that no test can notice. The reason says why the condition is not the only
+#   protection. When a test begins to notice one, its line must go away.
+
+# ---- the database
+change internal/store/migrations/0001_releases.sql | before update or delete or truncate on audit_events | before truncate on audit_events | TestAuditEventsAreFinal
+change internal/store/migrations/0002_organisations.sql | alter table audit_events enable row level security, force row level security; | alter table audit_events enable row level security; | TestEveryTableIsProtected
+change internal/store/migrations/0002_organisations.sql | create policy organisation on releases      using (tenant_id = current_setting('ucg.tenant', true)) | create policy organisation on releases using (true) | TestAttackManyAtOnce
+change internal/store/migrations/0002_organisations.sql | alter table gateways     enable row level security, force row level security; | alter table gateways force row level security; | TestEveryTableIsProtected
+change internal/store/migrations/0002_organisations.sql | add foreign key (tenant_id, requested_seq) references audit_events (tenant_id, seq); | add check (true); | TestReferencesStayInTheOrganisation
+change internal/store/migrations/0004_sessions.sql | alter table sessions enable row level security, force row level security; | alter table sessions enable row level security; | TestEveryTableIsProtected
+change internal/store/migrations/0005_members.sql | alter table members enable row level security, force row level security; | alter table members enable row level security; | TestEveryTableIsProtected
+change internal/store/migrate.go | grant insert on audit_events, releases, gateways, sessions, members to USER; | grant insert, delete on audit_events, releases, gateways, sessions, members to USER; | TestEveryTableIsProtected
+change internal/store/migrate.go | revoke all on all tables in schema ucg from USER; |  | TestMigrateTakesExtraRightsAway
+change internal/store/postgres.go | "synchronous_commit": "on", |  | TestWritesAreDurable
+change internal/store/postgres.go | where id = $1 and status = 'pending' returning requested_seq | where id = $1 returning requested_seq | TestEachStepHappensOnce
+change internal/store/postgres.go | and grant_id = $4 and gateway = $5 and status = 'deploying'" | and $4 <> '' and gateway = $5 and status = 'deploying'" | TestEachStepHappensOnce
+change internal/store/postgres.go | and grant_id = $4 and gateway = $5 and status | and grant_id = $4 and $5 <> '' and status | TestEachStepHappensOnce
+change internal/store/audit.go | IsoLevel: pgx.RepeatableRead, | IsoLevel: pgx.ReadCommitted, | TestAuditWhileTheServerWrites
+
+# ---- connections
+change cmd/ucg-server/main.go | ClientAuth: tls.VerifyClientCertIfGiven, | ClientAuth: tls.RequestClientCert, | TestServerConnections
+change cmd/ucg-server/main.go | TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, | TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, | TestServerConnections
+change cmd/ucg/main.go | conf := &tls.Config{MinVersion: tls.VersionTLS13} | conf := &tls.Config{MinVersion: tls.VersionTLS12} | TestKeyGoesOnlyToTheServer
+change cmd/ucg/main.go | CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}} | }} | TestKeyGoesOnlyToTheServer
+change internal/gateway/client.go | MinVersion: tls.VersionTLS13, RootCAs: pool, | MinVersion: tls.VersionTLS12, RootCAs: pool, | TestAttackVaultSettingsAndTLS
+change internal/gateway/client.go | CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, |  | TestVaultRefusals
+change internal/signin/signin.go | CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil | }}, nil | TestProviderProblems
+# The list of allowed signature types in internal/signin is a second protection: the key set of the library
+# refuses the same types, so no test can notice when only the list goes away.
+change internal/server/server.go | r.Body = http.MaxBytesReader(plain, r.Body, maxBody) |  | TestAttackWrapperTooLarge
+
+# ---- cookies
+change internal/server/people.go | Secure: true, |  | TestCookiesAndHeaders
+change internal/server/people.go | HttpOnly: true, |  | TestCookiesAndHeaders
+change internal/server/people.go | SameSite: http.SameSiteLaxMode, |  | TestCookiesAndHeaders
+
+# ---- the gateway
+change internal/gateway/gateway.go | c.Dir, c.Env = dir, env | c.Dir, c.Env = dir, append(os.Environ(), env...) | TestCommandGetsOnlyWhatItNeeds
+change internal/gateway/gateway.go | defer os.RemoveAll(dir) |  | TestValidRelease
+change internal/gateway/gateway.go | c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} |  | TestCommandTimeoutIsUnknown
+change internal/gateway/gateway.go | os.WriteFile(file, secret, 0o600) | os.WriteFile(file, secret, 0o644) | TestCommandGetsOnlyWhatItNeeds
+change internal/gateway/vault.go | c.Transport.(*http.Transport).DisableKeepAlives = true |  | TestAttackVaultReadIsNotRepeated
+change internal/journal/journal.go | syscall.Flock(int(j.f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) | syscall.Flock(int(j.f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) | TestOneProcessAndNewEpoch
+
+# ---- keys and rules
+change internal/pki/encrypt.go | iterations       = 600_000 | iterations       = 1000 | TestGuessingIsSlow
+change internal/pki/encrypt.go | minPassphrase = 16 | minPassphrase = 1 | TestEncryptedKey
+change internal/server/keys.go | syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) | syscall.Flock(int(lock.Fd()), syscall.LOCK_SH) | TestKeysAtOnce
+change internal/policyfile/release.rego | default allow := false | default allow := true | TestAttackLargePolicyAndManyRequests
+change internal/policyfile/release.rego | input.level >= data.environments[input.environment].min_level | input.level >= 1 | TestSameDecisionsAsBefore
+change internal/store/postgres.go | reason = $2 where id = $1 and status = 'pending' | reason = $2 where id = $1 | TestExpire
+change internal/server/server.go | if o.Rules.Expired(rel.Created) { | if false { | TestPolicyExpiresWhileTheServerRuns
+change internal/server/server.go | rel.Decision.Allow, rel.Decision.WouldDeny = false, false |  | TestBrokenPolicyDeniesAndIsRecorded
+change internal/server/server.go | rel.Status == store.StatusPending && !o.Rules.Expired(now) { | rel.Status == store.StatusPending { | TestPolicyExpiresWhileTheServerRuns
+change internal/server/server.go | g != nil && g.Epoch == epoch && | g != nil && | TestAnswerToGateway
+change internal/store/postgres.go | const maxOpen = 1000 | const maxOpen = 100000 | TestOpenIsLimited
+
+# ---- another check refuses the same
+accept cmd/ucg-server/main.go initialise: !errors.Is(err, os.ErrNotExist) | os.Mkdir refuses a folder that exists; this one only comes before the question for a passphrase
+accept cmd/ucg-server/main.go initialise: !ids.ValidName(*gw) | the CA refuses the same name, and the command then leaves nothing
+accept cmd/ucg-server/main.go initialise: !ids.ValidName(*org) | the CA refuses the same name, and the command then leaves nothing
+accept cmd/ucg-server/passphrase.go readFile: errors.Is(err, syscall.ELOOP) | the next line refuses every error; this one only explains it
+accept internal/artifact/artifact.go Parse: !ok | without "@" the digest is empty, and the next condition refuses that
+accept internal/gateway/vault.go call: into == nil | without a place for the answer, the next steps refuse
+accept internal/grant/grant.go Verify: !ok | an unknown key has no bytes, and the length of the key is also checked
+accept internal/ledger/ledger.go NewEpoch: err != nil && !errors.Is(err, os.ErrNotExist) | the new file is made with a link, which never replaces a file
+accept internal/ledger/ledger.go NewEpoch: err != nil && !errors.Is(err, os.ErrNotExist) #2 | the new file is made with a link, which never replaces a file
+accept internal/ledger/ledger.go UsePolicy: signedAt.IsZero() | no policy can be newer than nothing with this time, so it is refused as old
+accept internal/ledger/ledger.go newestPolicy: json.Unmarshal(e.Data, &ev) != nil | such an event has no policy
+accept internal/ledger/ledger.go newestPolicy: json.Unmarshal(line, &e) != nil | such an entry does not have its own hash
+accept internal/pki/encrypt.go decrypt: b.Bytes[0] != encryptedVersion | the version is part of what is authenticated, so decryption fails
+accept internal/policyfile/policyfile.go Permits: !there | an environment that is not there has no projects
+accept internal/policyfile/policyfile.go Verify: c.SignedAt.IsZero() | then the end is more than 366 days later, or has passed
+accept internal/policyfile/policyfile.go Verify: len(pub) != ed25519.PublicKeySize | the ID of another key is refused next
+accept internal/server/keys.go Check: !ok | no saved key has this hash
+accept internal/server/keys.go Check: !strings.HasPrefix(token, keyPrefix) | no saved key has this hash
+accept internal/server/people.go open: json.Unmarshal(b, &v) != nil | then the sign-in has no time, and is too old
+accept internal/server/people.go session: !cookieForm.MatchString(value) | no session has the hash of such a cookie
+accept internal/server/server.go gateway: !ok | without an identity the ID is empty, and never the one in the address
+accept internal/signin/signin.go Finish: raw == "" | the library refuses an empty token
+accept internal/signin/signin.go address: u.Fragment == "" | the next condition refuses every "#"
+accept internal/signin/signin.go person: t.Audience[0] != p.cfg.ClientID | the library checks this before
+accept internal/signin/signin.go person: json.Unmarshal(raw, &claims) != nil | the library has read the same text as an object before
+accept internal/signin/signin.go person: t.Claims(&raw) != nil | the library has read the same text before
+accept internal/signin/signin.go person: json.Unmarshal(claims[name], &s) != nil | the text stays empty after this error
+accept internal/store/audit.go SetPolicy: p.SignedAt.IsZero() | such a policy is never newer than the one before
+accept internal/store/audit.go SetPolicy: p.Version == "" | an event without a version is not possible
+accept internal/store/member.go Events: e.Seq != seq | the hash that is compared next covers the number
+accept internal/store/member.go SetMember: m.Issuer == "" | an event without it is not possible
+accept internal/store/member.go SetMember: m.Subject == "" | an event without it is not possible
+accept internal/store/member.go recorded: !there | an empty member is not the same as a row
+accept internal/store/migrate.go Migrate: !ids.ValidName(first) | the database refuses the same names
+accept internal/store/postgres.go AddGrant: errors.Is(err, pgx.ErrNoRows) | the next line refuses every error; this one only explains it
+accept internal/store/postgres.go AddGrant: ev.Release == nil | nothing is not the same as a release
+accept internal/store/postgres.go change: seq != o.seq | the hash that is compared next covers the number
+accept internal/store/postgres.go same: errX == nil | both values have the same type, so the other one fails too
+accept internal/store/postgres.go same: errY == nil | both values have the same type, so the other one fails too
+accept internal/store/postgres.go verify: w == nil | nothing is not the same as a release
+accept internal/store/session.go Session: ev.Person == nil | nothing is not the same as a person
+
+# ---- only when a library or the computer does what it never should
+accept cmd/ucg-server/passphrase.go readFile: !ok | on every Unix system the information has this type
+accept internal/pki/pki.go EncryptFile: !again.Equal(key) | only when encryption itself is broken
+accept internal/policy/opa.go ask: err != io.EOF | the text was made by the line before, and has one value
+accept internal/policy/opa.go ask: len(set[0].Expressions) != 1 | the query has one expression
+
+# ---- not a protection: it chooses a text, or saves work
+accept cmd/ucg-server/main.go audit: action == "timeline" | chooses what is printed after all checks
+accept internal/gateway/vault.go cause: errors.As(err, &cert) | chooses the text of an error
+accept internal/gateway/vault.go cause: errors.As(err, &dial) && dial.Op == "dial" | chooses the text of an error
+accept internal/gateway/vault.go cause: errors.Is(err, context.DeadlineExceeded) | chooses the text of an error
+accept internal/signin/signin.go Finish: errorCode.MatchString(e) | chooses the text; the sign-in is refused in both cases
+accept internal/signin/signin.go Finish: errors.As(err, &expired) | chooses the text; the sign-in is refused in both cases
+accept internal/signin/signin.go Finish: r.ErrorCode == "invalid_client" | chooses the text of an error
+accept internal/signin/signin.go Finish: r.ErrorCode == "unauthorized_client" | chooses the text of an error
+accept internal/signin/signin.go ask: errors.As(err, &other) | chooses the text of an error
+accept internal/signin/signin.go cause: errors.As(err, &cert) | chooses the text of an error
+accept internal/signin/signin.go cause: errors.As(err, &u) | chooses the text of an error
+accept internal/signin/signin.go cause: errors.As(err, &u) && u.Timeout() | chooses the text of an error
+accept internal/signin/signin.go discover: p.known != nil && age < keep | without it, the server asks the provider more often
+accept internal/store/audit.go lines: name == "" | chooses the text of a line
+accept internal/store/audit.go lines: subject == "" | chooses the text of a line
+accept internal/store/member.go SetMember: seq == 0 | without it, the same row is written again
+accept internal/server/server.go settle: !slices.ContainsFunc(list, func(rel *Release) bool { return late(rel, now) }) | saves waiting for the lock when there is nothing to do
+accept internal/server/server.go late: r.Status == store.StatusPending | the database refuses to expire any other release, and it is read again

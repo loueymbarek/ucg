@@ -29,6 +29,9 @@ func TestCarelessPattern(t *testing.T) {
 			t.Errorf("accepted %q", v)
 		}
 	}
+	if c.Commands[0].checkParams(nil) == nil {
+		t.Error("accepted a missing parameter")
+	}
 	if err := c.Commands[0].checkParams(map[string]string{"v": "1.2-x"}); err != nil {
 		t.Error(err)
 	}
@@ -39,6 +42,11 @@ func TestConfigMistakesAreRefused(t *testing.T) {
 		"relative program":    func(m *Command) { m.Argv[0] = "deploy.sh" },
 		"program placeholder": func(m *Command) { m.Argv[0] = "/bin/{project}" },
 		"unknown placeholder": func(m *Command) { m.Argv = append(m.Argv, "{param.x}") },
+		"no project":          func(m *Command) { m.Project = "" },
+		"no environment":      func(m *Command) { m.Environment = "a/b" },
+		"no program":          func(m *Command) { m.Argv = nil },
+		"long timeout":        func(m *Command) { m.TimeoutSeconds = 3601 },
+		"half a placeholder":  func(m *Command) { m.Params = map[string]string{"v": "x"}; m.Argv = append(m.Argv, "{v}") },
 		"no repository":       func(m *Command) { m.Repository = "" },
 		"no timeout":          func(m *Command) { m.TimeoutSeconds = 0 },
 		"bad pattern":         func(m *Command) { m.Params = map[string]string{"v": "("} },
@@ -46,6 +54,17 @@ func TestConfigMistakesAreRefused(t *testing.T) {
 		"secret without dir":  func(m *Command) { m.Credential = "prod" },
 	} {
 		if c := config(change); c.Check() == nil {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+	for name, change := range map[string]func(*Config){
+		"no id":           func(c *Config) { c.ID = "" },
+		"no organisation": func(c *Config) { c.Organisation = "" },
+		"no state folder": func(c *Config) { c.StateDir = "" },
+		"no commands":     func(c *Config) { c.Commands = nil },
+	} {
+		c := config(func(*Command) {})
+		if change(&c); c.Check() == nil {
 			t.Errorf("accepted: %s", name)
 		}
 	}

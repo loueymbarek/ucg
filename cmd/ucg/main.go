@@ -190,7 +190,9 @@ func request(args []string, out, errw io.Writer) int {
 		if err == nil {
 			rel = next
 		} else if !temporary(err) {
-			return explain(err, errw)
+			// The release was accepted before, so this answer says nothing about it.
+			fmt.Fprintf(errw, "ucg: cannot read the result any more: %v. The release was %s and may still be deployed; check it. Release: %s\n", err, rel.Status, rel.ID)
+			return exitUnknown
 		}
 	}
 }
@@ -246,7 +248,11 @@ func (c *client) send(method, path string, body []byte) (release, error) {
 		}
 		return rel, &e.Error
 	}
-	return rel, json.Unmarshal(b, &rel)
+	if err := json.Unmarshal(b, &rel); err != nil || rel.ID == "" {
+		c.unsure = c.unsure || method == "POST"
+		return rel, errors.New("the answer is not from UCG")
+	}
+	return rel, nil
 }
 
 func temporary(err error) bool {

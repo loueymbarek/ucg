@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -25,10 +28,14 @@ func TestExitCodeWithoutAnswer(t *testing.T) {
 		want    int
 	}{
 		"refused":                 {[]http.HandlerFunc{unavailable}, exitUnavailable},
+		"no valid key":            {[]http.HandlerFunc{answer(401, `{"error":{"code":"UNAUTHENTICATED","message":"m"}}`)}, exitDenied},
+		"wrong project":           {[]http.HandlerFunc{answer(403, `{"error":{"code":"WRONG_PROJECT","message":"m"}}`)}, exitDenied},
 		"not confirmed":           {[]http.HandlerFunc{unsure}, exitUnknown},
 		"unsure once":             {[]http.HandlerFunc{unsure, unavailable}, exitUnknown},
 		"connection cut":          {[]http.HandlerFunc{cut, unavailable}, exitUnknown},
 		"proxy timeout":           {[]http.HandlerFunc{answer(504, "<html>")}, exitUnknown},
+		"answer of a proxy":       {[]http.HandlerFunc{answer(200, "<html>"), unavailable}, exitUnknown},
+		"answer without release":  {[]http.HandlerFunc{answer(200, "{}"), unavailable}, exitUnknown},
 		"found with the same key": {[]http.HandlerFunc{unsure, answer(200, `{"id":"r","status":"succeeded"}`)}, exitDeployed},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -51,5 +58,152 @@ func TestExitCodeWithoutAnswer(t *testing.T) {
 				t.Errorf("exit code %d, want %d, %d idempotency keys: %s", got, c.want, len(keys), errw.String())
 			}
 		})
+	}
+}
+
+func TestRefusedBeforeSending(t *testing.T) {
+	good := []string{"-server", "https://127.0.0.1:1", "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}
+	for name, c := range map[string]struct {
+		key  string
+		args []string
+		want string
+	}{
+		"no key":          {" ", good, "UCG_KEY and an https:// server"},
+		"plain http":      {"k", append(slices.Clone(good), "-server", "http://127.0.0.1:1"), "UCG_KEY and an https:// server"},
+		"extra argument":  {"k", append(slices.Clone(good), "x"), "no extra arguments"},
+		"unknown flag":    {"k", append(slices.Clone(good), "-wrong"), "not defined"},
+		"artifact by tag": {"k", append(slices.Clone(good), "-artifact", "app:latest"), "ucg:"},
+		"no CA file":      {"k", append(slices.Clone(good), "-ca", "gone"), "no such file"},
+		"half parameter":  {"k", append(slices.Clone(good), "-param", "a"), "use name=value"},
+		"parameter twice": {"k", append(slices.Clone(good), "-param", "a=1", "-param", "a=2"), "given twice"},
+	} {
+		c0 := os.Getenv("UCG_KEY")
+		os.Setenv("UCG_KEY", c.key)
+		var errw strings.Builder
+		if got := request(c.args, io.Discard, &errw); got != exitUsage || !strings.Contains(errw.String(), c.want) {
+			t.Errorf("%s: exit code %d: %s", name, got, errw.String())
+		}
+		os.Setenv("UCG_KEY", c0)
+	}
+	var errw strings.Builder
+	for _, args := range [][]string{{}, {"digest"}, {"digest", "gone"}, {"release"}} {
+		if run(args, io.Discard, &errw) != exitUsage {
+			t.Error(args)
+		}
+	}
+	if d := os.Getenv("UCG_NONE"); firstEnv("UCG_NONE", "PATH") != os.Getenv("PATH") || firstEnv("UCG_NONE") != d {
+		t.Error("firstEnv")
+	}
+}
+
+func TestWaiting(t *testing.T) {
+	os.Setenv("UCG_KEY", "k")
+	const deploying = `{"id":"r","status":"deploying"}`
+	for name, c := range map[string]struct {
+		reads []string // the answers to GET, the last one repeats; a number is a status
+		flags []string
+		want  int
+		says  string
+	}{
+		"does not wait":     {nil, []string{"-wait=false"}, 0, ""},
+		"waits long enough": {[]string{deploying}, []string{"-timeout", "1ms"}, exitUnknown, "stopped waiting"},
+		"short trouble":     {[]string{"503", deploying, `{"id":"r","status":"succeeded"}`}, nil, exitDeployed, ""},
+		"key was revoked":   {[]string{"401"}, nil, exitUnknown, "may still be deployed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reads := 0
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				answer := deploying
+				if r.Method == "GET" {
+					if len(c.reads) == 0 {
+						t.Error("asked again")
+						return
+					}
+					answer = c.reads[min(reads, len(c.reads)-1)]
+					reads++
+				}
+				if code, err := strconv.Atoi(answer); err == nil {
+					w.WriteHeader(code)
+					return
+				}
+				io.WriteString(w, answer)
+			}))
+			defer srv.Close()
+			ca := filepath.Join(t.TempDir(), "ca.crt")
+			if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var errw strings.Builder
+			args := append([]string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}, c.flags...)
+			if got := request(args, io.Discard, &errw); got != c.want || !strings.Contains(errw.String(), c.says) {
+				t.Errorf("exit code %d, want %d: %s", got, c.want, errw.String())
+			}
+		})
+	}
+}
+
+// A clear refusal is final: the client does not try again.
+func TestFinalRefusalIsNotRepeated(t *testing.T) {
+	os.Setenv("UCG_KEY", "k")
+	n := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { n++; w.WriteHeader(403) }))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := request([]string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}, io.Discard, io.Discard); got != exitDenied || n != 1 {
+		t.Error(got, n)
+	}
+}
+
+func TestCommandLine(t *testing.T) {
+	t.Parallel()
+	os.Setenv("UCG_KEY", "k")
+	file := filepath.Join(t.TempDir(), "app")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errw strings.Builder
+	if code := run([]string{"digest", file}, &out, &errw); code != 0 || !strings.HasPrefix(out.String(), "sha256:e3b0c442") {
+		t.Error(code, out.String(), errw.String())
+	}
+	// Nobody listens there. That is not a refusal, and nothing was authorized.
+	if code := run([]string{"release", "request", "-server", "https://127.0.0.1:1", "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}, &out, &errw); code != exitUnavailable {
+		t.Error(code, errw.String())
+	}
+	if code := explain(&apiError{Status: 429}, io.Discard); code != exitUnavailable {
+		t.Error("too many requests:", code)
+	}
+}
+
+// The key goes only to the server in the settings, and only over TLS 1.3.
+func TestKeyGoesOnlyToTheServer(t *testing.T) {
+	os.Setenv("UCG_KEY", "k")
+	other := 0
+	start := func(max uint16) int {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/other" {
+				other++
+				io.WriteString(w, `{"id":"r","status":"succeeded"}`)
+				return
+			}
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+		}))
+		srv.TLS = &tls.Config{MaxVersion: max}
+		srv.StartTLS()
+		defer srv.Close()
+		ca := filepath.Join(t.TempDir(), "ca.crt")
+		if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return request([]string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}, io.Discard, io.Discard)
+	}
+	if code := start(tls.VersionTLS13); code != exitUsage || other != 0 {
+		t.Error("followed a redirect:", code, other)
+	}
+	if code := start(tls.VersionTLS12); code != exitUnavailable {
+		t.Error("TLS 1.2:", code)
 	}
 }

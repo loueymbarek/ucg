@@ -1,8 +1,10 @@
 # Status of building step 1
 
+What proves each requirement: [step-1-proof.md](step-1-proof.md).
+
 | Requirement | State |
 |---|---|
-| FR-083 artifact named by digest | Done for files; images are passed to the deployment command by digest |
+| FR-083 artifact named by digest | Partly: digest, commit, run and key are saved. References to a provenance come in step 3. Images are passed to the deployment command by digest |
 | FR-101, 102, 103, 141 grant and ledger | Done and tested |
 | FR-142 new epoch after a restore | Done; see the limit below |
 | FR-105, SEC-020 password and grant stay out of the pipeline | Done and tested |
@@ -44,7 +46,11 @@
 - The audit record names who made a pipeline key by the user of the computer. That is a claim, not a
   proof. The same is true for the first tenant owner. Other changes of members name the person who signed in.
 - Pipeline keys and policies are still changed with commands on the server, not by a role.
-- A valid key can make the audit record grow without limit with well-formed requests.
+- A valid key can make the audit record grow with well-formed requests that are denied, or that finish. The gateway
+  can do the same by reporting new ledger positions.
+- A grant that the gateway already has cannot be taken back when the key is revoked. It is valid for at most 11 minutes.
+- Somebody with the database user of the server can set a finished release back to "waiting". The ledger refuses it, but
+  after a new epoch within 10 minutes it is deployed again. The next start of the server notices the change.
 - Calls without a valid key or certificate, and calls of a gateway that is not in the policy, are only
   in the server's log.
 - All organisations share one database connection. A very busy one can slow down the others; there

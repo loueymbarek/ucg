@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -37,7 +36,7 @@ func TestOrganisationsAreSeparate(t *testing.T) {
 			t.Error(name, err)
 		}
 	}
-	if l, err := b.Open(ctx, "gw-a", now.Add(-time.Hour), now); err != nil || len(l) != 0 {
+	if l, err := b.Open(ctx, "gw-a", now); err != nil || len(l) != 0 {
 		t.Error("open releases of the other organisation:", l, err)
 	}
 	if pos, err := b.Position(ctx, "gw-a"); err != nil || pos != (Position{}) {

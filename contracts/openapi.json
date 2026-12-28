@@ -133,6 +133,16 @@
        }
       }
      },
+     "429": {
+      "description": "This key has too many releases that are not finished",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "503": {
       "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
       "content": {
@@ -1192,6 +1202,7 @@
          "OUTCOME_UNKNOWN",
          "RESULT_CONFLICT",
          "TOO_LARGE",
+         "TOO_MANY_RELEASES",
          "UNAUTHENTICATED",
          "UNAVAILABLE",
          "WRONG_PROJECT"

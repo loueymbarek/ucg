@@ -288,12 +288,65 @@ func TestImpossibleEventIsNotSaved(t *testing.T) {
 	db := database(t)
 	p := open(t, db)
 	must(t, p.RecordKey(ctx, sampleKey("k1")))
+	gone := sampleKey("gone")
+	gone.Revoked, gone.RevokedAt = true, now
+	must(t, p.RecordKey(ctx, gone))
+	must(t, p.SetPolicy(ctx, samplePolicy("w", 2)))
 	k := sampleKey("k1")
-	for _, ev := range []event{{Type: "key_created", Key: &k}, {Type: "key_created", Key: &Key{}}, {Type: "key_created"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "k2"}}, {Type: "policy"}, {Type: "refused"}, {Type: "signed_in"}, {Type: "signed_in", Person: &signed{Session: "x"}}, {Type: "signed_out"}, {Type: "member_set"}, {Type: "member_set", Member: &memberChange{}}, {Type: "member_removed"}, {Type: "member_removed", Member: &memberChange{Member: member("x", "developer")}}} {
+	for _, ev := range []event{{Type: "key_created", Key: &k}, {Type: "key_created", Key: &Key{}}, {Type: "key_created"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "k2"}}, {Type: "policy"}, {Type: "refused"}, {Type: "signed_in"}, {Type: "signed_in", Person: &signed{Session: "x"}}, {Type: "signed_out"}, {Type: "member_set"}, {Type: "member_set", Member: &memberChange{}},
+		{Type: "member_set", Member: &memberChange{Member: Member{Subject: "x", Grant: member("x", "developer").Grant}}},
+		{Type: "member_set", Member: &memberChange{Member: Member{Issuer: idp, Grant: member("x", "developer").Grant}}},
+		{Type: "member_set", Member: &memberChange{Member: Member{Issuer: idp, Subject: "x"}}},
+		{Type: "key_revoked"}, {Type: "key_revoked", Revocation: &revocation{KeyID: "gone"}},
+		{Type: "signed_in", Person: &signed{Subject: "x"}}, {Type: "policy", Policy: "v", Signed: new(samplePolicy("v", 1))}, {Type: "member_removed"}, {Type: "member_removed", Member: &memberChange{Member: member("x", "developer")}}} {
 		if err := p.tx(ctx, &ev, nothing); err == nil {
 			t.Errorf("saved: %+v", ev)
 		}
 	}
 	must(t, p.Close())
 	open(t, db)
+}
+
+// Old ledgers have their own limit, also after a restart.
+func TestRollbacksAreLimited(t *testing.T) {
+	db := database(t)
+	o := open(t, db)
+	for i := range maxRefusals + 10 {
+		if i == 7 {
+			o.Close()
+			o = open(t, db)
+		}
+		must(t, o.AddRollback(ctx, "gw-a", Position{"ep", uint64(i), "h"}, "n"))
+	}
+	must(t, o.AddRefusal(ctx, Refusal{Gateway: "gw-a", GrantID: "g", Detail: "x"}))
+	must(t, o.AddRollback(ctx, "gw-b", Position{"ep", 1, "h"}, "n"))
+	list := audit(t, db, "org-a", "")
+	if count(list, "refused") != maxRefusals+2 || count(list, "more refusals, not saved") != 1 {
+		t.Error(count(list, "refused"), count(list, "more refusals, not saved"))
+	}
+}
+
+// An expired release gets no grant any more, and a release with a grant does not expire.
+func TestExpire(t *testing.T) {
+	db := database(t)
+	o := open(t, db)
+	for _, id := range []string{"r1", "r2"} {
+		must(t, o.AddRelease(ctx, sample(id)))
+	}
+	must(t, o.Expire(ctx, "r1", "too late"))
+	must(t, o.AddGrant(ctx, sample("r2"), sampleGrant("g2")))
+	for _, id := range []string{"r1", "r2", "none"} {
+		if err := o.Expire(ctx, id, "again"); !errors.Is(err, ErrNotFound) {
+			t.Error(id, err)
+		}
+	}
+	if err := o.AddGrant(ctx, sample("r1"), sampleGrant("g1")); err == nil {
+		t.Error("an expired release got a grant")
+	}
+	if r, err := o.Release(ctx, "r1"); err != nil || r.Status != StatusExpired || r.Reason != "too late" {
+		t.Error(r, err)
+	}
+	if n := count(audit(t, db, "org-a", "r1"), "not deployed"); n != 1 {
+		t.Error(n)
+	}
 }

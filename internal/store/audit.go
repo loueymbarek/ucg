@@ -67,6 +67,10 @@ type Refusal struct {
 	Number  string `json:"correlation_id,omitempty"` // in the error answer and in the log
 }
 
+// oldLedger is the Code that counts old ledgers apart from the refusals that a
+// gateway reports. Otherwise it could hide an old ledger behind many reports.
+const oldLedger = "LEDGER_ROLLBACK"
+
 // same is the refusal without its number, which is always new.
 func (r Refusal) same() Refusal { r.Number = ""; return r }
 
@@ -76,6 +80,9 @@ func (r Refusal) actor() string {
 	}
 	if r.Issuer != "" {
 		return "person " + r.Person
+	}
+	if r.Code == oldLedger {
+		return "ledger of gateway " + r.Gateway
 	}
 	return "gateway " + r.Gateway
 }
@@ -108,6 +115,22 @@ func (a *admin) window(r Refusal, at time.Time) window {
 		w = window{hour: hour}
 	}
 	return w
+}
+
+// limit returns the event to record for a refusal of r's actor: ev, or once that
+// there are too many in this hour, or nothing.
+func (a *admin) limit(r Refusal, ev event) *event {
+	switch n := a.window(r, stamp()).n; {
+	case n > maxRefusals:
+		return nil
+	case n == maxRefusals:
+		limited := &Refusal{KeyID: r.KeyID, Gateway: r.Gateway, Issuer: r.Issuer, Person: r.Person}
+		if r.Code == oldLedger {
+			limited.Code = oldLedger
+		}
+		return &event{Type: "refusals_limited", Refusal: limited}
+	}
+	return &ev
 }
 
 // possible reports whether an event can come after the ones before it.
@@ -167,10 +190,14 @@ func (a *admin) note(ev event, at time.Time) bool {
 		}
 	case "signed_out":
 		delete(a.signedIn, ev.Person.Session)
-	case "refused", "refusals_limited":
-		w := a.window(*ev.Refusal, at)
+	case "refused", "refusals_limited", "ledger_rollback":
+		r := Refusal{Gateway: ev.Gateway, Code: oldLedger}
+		if ev.Refusal != nil {
+			r = *ev.Refusal
+		}
+		w := a.window(r, at)
 		w.n++
-		a.windows[ev.Refusal.actor()] = w
+		a.windows[r.actor()] = w
 		if ev.Type == "refused" && ev.Refusal.Gateway != "" {
 			a.seen[ev.Refusal.same()] = true
 		}
@@ -244,14 +271,10 @@ func (o *Organisation) AddRefusal(ctx context.Context, r Refusal) error {
 		return nil
 	}
 	return o.change(ctx, func() (*event, error) {
-		w := o.admin.window(r, stamp())
-		switch {
-		case o.admin.seen[r.same()] || w.n > maxRefusals:
+		if o.admin.seen[r.same()] {
 			return nil, nil
-		case w.n == maxRefusals:
-			return &event{Type: "refusals_limited", Refusal: &Refusal{KeyID: r.KeyID, Gateway: r.Gateway, Issuer: r.Issuer, Person: r.Person}}, nil
 		}
-		return &event{Type: "refused", Refusal: &r}, nil
+		return o.admin.limit(r, event{Type: "refused", Refusal: &r}), nil
 	}, nothing)
 }
 
@@ -391,6 +414,8 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		return []AuditEvent{line(pipeline(r.KeyID), "requested", "release "+r.ID, detail...), line("policy "+r.Decision.Version, decision, "release "+r.ID, reasons...)}
 	case "granted":
 		return one(line("server", "grant issued", "grant "+ev.GrantID, "for gateway "+gateways[ev.ID], "valid until "+ev.Expires.UTC().Format(time.RFC3339)))
+	case "expired":
+		return one(line("server", "not deployed", "release "+ev.ID, ev.Reason))
 	case "result":
 		return one(line("gateway "+ev.Gateway, "deployment "+strings.ToLower(ev.Result.State), "release "+ev.Result.RequestID, ev.Result.Reason))
 	case "refused":
@@ -424,6 +449,8 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 			actor = pipeline(ev.Refusal.KeyID)
 		} else if ev.Refusal.Issuer != "" {
 			actor = visitor(ev.Refusal.Person)
+		} else if ev.Refusal.Code == oldLedger {
+			actor = "old ledger of gateway " + ev.Refusal.Gateway
 		}
 		return one(line(actor, "more refusals, not saved", "until the next hour", fmt.Sprintf("the limit is %d in one hour", maxRefusals)))
 	case "member_set", "member_removed":

@@ -32,10 +32,6 @@ import (
 	"guardian/internal/store"
 )
 
-// StatusExpired is shown, never stored: the gateway did not collect the grant in
-// time and nothing was deployed. The other values are in package store.
-const StatusExpired = "expired"
-
 // Refused is written to the log for an organisation with damaged records.
 const Refused = "ORGANISATION REFUSED: its records are damaged. The others continue"
 
@@ -55,6 +51,9 @@ const (
 	turnWait      = 5 * time.Second     // how long a request waits for the ones before it
 	policyWarning = 14 * 24 * time.Hour // how long before its end the log warns
 	maxBody       = 64 << 10
+	maxUnfinished = 20      // releases of one key that wait, or whose grant is still valid
+	maxNew        = 100     // releases that one answer to a gateway changes
+	maxAnswer     = 8 << 20 // grants in one answer; the gateway reads 16 MiB at most
 )
 
 // Organisation is what the server needs to decide for one organisation.
@@ -270,12 +269,59 @@ func (s *Server) now() time.Time { return s.cfg.Now().UTC().Truncate(time.Micros
 func (s *Server) view(r *Release) Release {
 	v, now := *r, s.cfg.Now()
 	switch {
-	case v.Status == store.StatusPending && !now.Before(v.Created.Add(pendingLife)):
-		v.Status, v.Reason = StatusExpired, "the deployment gateway did not collect the grant in time; nothing was deployed"
 	case v.Status == store.StatusDeploying && now.After(v.Grant.Expires.Add(resultWait)):
 		v.Status, v.Reason = store.StatusUnknown, "the gateway never reported a result; check the target"
 	}
 	return v
+}
+
+// late reports whether r waited too long for its gateway.
+func late(r *Release, now time.Time) bool {
+	return r.Status == store.StatusPending && !now.Before(r.Created.Add(pendingLife))
+}
+
+// settle saves that the late ones of these releases are expired, before anybody
+// is told so. Then no gateway can get a grant for them any more, whatever the clock does.
+func (s *Server) settle(w http.ResponseWriter, r *http.Request, o *organisation, list ...*Release) bool {
+	now := s.now()
+	if !slices.ContainsFunc(list, func(rel *Release) bool { return late(rel, now) }) {
+		return true
+	}
+	if !s.lock(o, w, r) {
+		return false
+	}
+	defer o.unlock()
+	for _, rel := range list {
+		if err := expireLate(r.Context(), o, rel, now); err != nil {
+			s.unavailable(w, r, o, err)
+			return false
+		}
+	}
+	return true
+}
+
+// expireLate is settle for one release, when the caller has the lock.
+func expireLate(ctx context.Context, o *organisation, rel *Release, now time.Time) error {
+	if !late(rel, now) {
+		return nil
+	}
+	return expire(ctx, o, rel, "the deployment gateway did not collect the grant in time; nothing was deployed")
+}
+
+// expire ends a pending release. If it is not pending any more, rel becomes what it is now.
+func expire(ctx context.Context, o *organisation, rel *Release, reason string) error {
+	err := o.Store.Expire(ctx, rel.ID, reason)
+	if errors.Is(err, store.ErrNotFound) {
+		now, err := o.Store.Release(ctx, rel.ID)
+		if err == nil {
+			*rel = *now
+		}
+		return err
+	}
+	if err == nil {
+		rel.Status, rel.Reason = store.StatusExpired, reason
+	}
+	return err
 }
 
 // ---- pipeline API
@@ -400,6 +446,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 				refuse(409, "IDEMPOTENCY_CONFLICT", "this Idempotency-Key was used for a different request", old.ID, fmt.Sprintf("environment %s, artifact %s", q.Environment, q.Artifact))
 				return
 			}
+			if err := expireLate(r.Context(), o, old, s.now()); err != nil {
+				s.unavailable(w, r, o, err)
+				return
+			}
 			reply(w, 200, s.view(old))
 			return
 		}
@@ -416,6 +466,15 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		rel.Status, rel.Gateway = store.StatusPending, o.Rules.Environments[q.Environment].Gateway
 		if rel.Gateway == "" || rel.Decision.Version == "" {
 			fail(w, 503, "UNAVAILABLE", "no gateway or policy version for this environment; nothing was authorized")
+			return
+		}
+		n, err := o.Store.Unfinished(r.Context(), key.ID, rel.Created.Add(-pendingLife), rel.Created)
+		if err != nil {
+			s.unavailable(w, r, o, err)
+			return
+		}
+		if n >= maxUnfinished {
+			refuse(429, "TOO_MANY_RELEASES", fmt.Sprintf("this key has %d releases that are not finished; try again later", n), "", fmt.Sprintf("%d releases are not finished; environment %s, artifact %s", n, q.Environment, q.Artifact))
 			return
 		}
 	}
@@ -449,7 +508,9 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, o, err)
 		return
 	}
-	reply(w, 200, s.view(rel))
+	if s.settle(w, r, o, rel) {
+		reply(w, 200, s.view(rel))
+	}
 }
 
 // ---- gateway API
@@ -527,15 +588,50 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := s.now()
-	open, err := o.Store.Open(r.Context(), id, now.Add(-pendingLife), now)
+	open, err := o.Store.Open(r.Context(), id, now)
 	if err != nil {
 		s.unavailable(w, r, o, err)
 		return
 	}
-	out := []grant.Envelope{}
+	keys, err := s.cfg.Keys.load()
+	if err != nil {
+		s.unavailable(w, r, o, err)
+		return
+	}
+	out, size, changed := []grant.Envelope{}, 0, 0
 	for _, rel := range open {
+		if size > maxAnswer || changed >= maxNew {
+			break // the gateway gets the others next time, or when it has reported some of these
+		}
+		if rel.Status == store.StatusPending {
+			changed++
+		}
+		// Nobody may have asked for it. Later the clock could go back, and then it would wait again.
+		if late(rel, now) {
+			if err := expireLate(r.Context(), o, rel, now); err != nil {
+				s.unavailable(w, r, o, err)
+				return
+			}
+			continue
+		}
+		stopped, err := s.stopped(r.Context(), o, keys, rel.KeyID)
+		if err != nil {
+			s.unavailable(w, r, o, err)
+			return
+		}
+		if stopped {
+			// The gateway may have a grant already. Nobody can take that back, but it is not sent again.
+			if rel.Status == store.StatusPending {
+				if err := expire(r.Context(), o, rel, "the pipeline key was revoked, or its entry in the key file was changed or removed, before the gateway collected the grant; nothing was deployed"); err != nil {
+					s.unavailable(w, r, o, err)
+					return
+				}
+				s.cfg.Log.Warn("release stopped: its pipeline key is revoked", "organisation", o.name, "id", rel.ID, "key", rel.KeyID)
+			}
+			continue
+		}
 		g := rel.Grant
-		if s.view(rel).Status == store.StatusPending && !o.Rules.Expired(now) {
+		if rel.Status == store.StatusPending && !o.Rules.Expired(now) {
 			if g, err = s.issue(r.Context(), o, rel, id, epoch, now); err != nil {
 				s.unavailable(w, r, o, err)
 				return
@@ -543,6 +639,7 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		}
 		if g != nil && g.Epoch == epoch && now.Before(g.Expires) {
 			out = append(out, g.Envelope)
+			size += len(g.Envelope.Payload) + 1000 // and its signature
 		}
 	}
 	answer := map[string]any{"grants": out}
@@ -550,6 +647,20 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		answer["policy"] = json.RawMessage(o.Rules.File) // the gateway checks it itself
 	}
 	reply(w, 200, answer)
+}
+
+// stopped reports whether a key was revoked, or is not in the file as it was
+// recorded. The end of a key is no reason: the request was made in time.
+func (s *Server) stopped(ctx context.Context, o *organisation, keys []PipelineKey, id string) (bool, error) {
+	i := slices.IndexFunc(keys, func(k PipelineKey) bool { return k.ID == id && k.Organisation == o.name })
+	if i < 0 {
+		return true, nil
+	}
+	err := s.recordKey(ctx, o, keys[i])
+	if errors.Is(err, store.ErrKey) {
+		return true, nil
+	}
+	return keys[i].Revoked, err
 }
 
 func (s *Server) issue(ctx context.Context, o *organisation, rel *Release, gateway, epoch string, now time.Time) (*store.Grant, error) {

@@ -73,6 +73,10 @@ After restoring an **older** copy, the server has forgotten the newest releases.
 refuses to deploy a request twice, but a pipeline that repeats a forgotten request gets a new release.
 Check the gateway's ledger and production before you start the pipelines again.
 
+**Keys and people come back too.** If you restore the key file from the same time, keys that you revoked since then work
+again, and members that you removed have their role again. Nothing warns you. Keep the newest key
+file when you restore the database, and remove those members again as soon as the server runs.
+
 ## When a change was not confirmed
 
 If the connection breaks at the moment of saving, the server cannot know whether the change was saved.

@@ -4,6 +4,7 @@
 # 10 GB of disk. The first run downloads the programs, only for this test, with fixed
 # versions and checksums. UCG does not ship them. Not a part of check.sh.
 #   UCG_KEEP=1            keeps GitLab for the next run, which is then faster
+#   UCG_LOGS=<folder>     copies the job logs there, also of the refused releases
 #   UCG_SYSTEMS="script"  runs only these systems: gitlab, jenkins, script
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,6 +21,7 @@ cleanup() {
   for p in $server_pid $gateway_pid $fake_pid; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true
   docker rm -fv "$runner" "$jenkins" >/dev/null 2>&1 || true
   [ -z "$own_gitlab" ] || [ -n "${UCG_KEEP:-}" ] || docker rm -fv "$gitlab" >/dev/null 2>&1 || true # never the one of another run
+  [ -z "${UCG_LOGS:-}" ] || cp "$work"/log-* "$work"/reports "$work/gateway.log" "$UCG_LOGS" || true
   "${sql[@]}" "drop database if exists $db with (force)" || true; rm -rf "$work"
 }
 trap cleanup EXIT

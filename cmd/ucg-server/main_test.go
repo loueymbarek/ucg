@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,11 +24,46 @@ const offlinePass = "a passphrase for tests"
 
 func init() { ask = func(string) ([]byte, error) { return []byte(offlinePass), nil } }
 
+var (
+	shared       string // TestMain deletes it
+	installation = sync.OnceValues(func() (string, error) {
+		parent, err := os.MkdirTemp("", "ucg-test-")
+		if err != nil {
+			return "", err
+		}
+		shared = parent
+		return filepath.Join(parent, "data"), run([]string{"init", "-dir", filepath.Join(parent, "data")})
+	})
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if shared != "" {
+		os.RemoveAll(shared)
+	}
+	os.Exit(code)
+}
+
 // install makes an installation and returns a call of "organisation init" on it.
 func install(t *testing.T) (dir, orgs string, add func(name, out, caKey string) error) {
 	t.Helper()
 	dir = filepath.Join(t.TempDir(), "data")
-	if err := run([]string{"init", "-dir", dir}); err != nil {
+	// Encrypting its keys is slow on purpose, so all tests use copies of one installation.
+	first, err := installation()
+	if err == nil {
+		err = os.CopyFS(dir, os.DirFS(first))
+	}
+	if err == nil {
+		err = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+			if err == nil && e.IsDir() {
+				return os.Chmod(p, 0o700)
+			} else if err == nil {
+				return os.Chmod(p, 0o600)
+			}
+			return err
+		})
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	config := filepath.Join(dir, "server", "server.json")

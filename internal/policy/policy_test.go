@@ -33,6 +33,7 @@ func TestLoadRefusesMistakes(t *testing.T) {
 	for _, s := range []string{``, `{}`, `{"environments":{}}`,
 		`{"environments":{"p":{"gateway":"g","projects":[],"min_levle":2,"mode":"enforce"}}}`,
 		`{"environments":{"p":{"gateway":"g","projects":[],"mode":"enforce"}}}`,
+		`{"environments":{"p":{"gateway":"g","projects":[],"min_level":5,"mode":"enforce"}}}`,
 		`{"environments":{"p":{"gateway":"g","projects":[],"min_level":1}}}`,
 		`{"environments":{"p":{"projects":[],"min_level":1,"mode":"enforce"}}}`,
 		`{"environments":{"p":{"gateway":"g","projects":[],"min_level":1,"mode":"enforce"}}} {}`,

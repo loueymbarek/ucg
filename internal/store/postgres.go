@@ -53,6 +53,7 @@ type event struct {
 	Refusal    *Refusal        `json:"refusal,omitempty"`
 	Person     *signed         `json:"person,omitempty"`
 	Member     *memberChange   `json:"member,omitempty"`
+	Reason     string          `json:"reason,omitempty"`         // of an expired release
 	Number     string          `json:"correlation_id,omitempty"` // of a ledger_rollback; a Refusal has its own
 }
 
@@ -512,16 +513,27 @@ func (o *Organisation) Repeated(ctx context.Context, keyID, idempotencyKey strin
 	return o.one(ctx, "where pipeline_key_id = $1 and idempotency_key = $2", keyID, idempotencyKey)
 }
 
-func (o *Organisation) Open(ctx context.Context, gateway string, created, now time.Time) (list []*Release, err error) {
+// maxOpen limits one list. Without it, a gateway that was away for long could have more
+// releases than the database can read in time, and then no call would make progress.
+const maxOpen = 1000
+
+func (o *Organisation) Open(ctx context.Context, gateway string, now time.Time) (list []*Release, err error) {
 	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
-		list, err = releases(ctx, tx, `where gateway = $1 and status in ('pending', 'deploying')
-			and (status = 'pending' and created > $2 or status = 'deploying' and grant_expires > $3) order by requested_seq`, gateway, created, now)
+		list, err = releases(ctx, tx, "where gateway = $1 and (status = 'pending' or status = 'deploying' and grant_expires > $2) order by requested_seq limit $3", gateway, now, maxOpen)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return list, nil
+}
+
+func (o *Organisation) Unfinished(ctx context.Context, keyID string, created, now time.Time) (n int, err error) {
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		return tx.QueryRow(ctx, `select count(*) from releases where pipeline_key_id = $1
+			and (status = 'pending' and created > $2 or status = 'deploying' and grant_expires > $3)`, keyID, created, now).Scan(&n)
+	})
+	return n, err
 }
 
 func releases(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]*Release, error) {
@@ -590,6 +602,16 @@ func (o *Organisation) AddGrant(ctx context.Context, r *Release, g Grant) error 
 	})
 }
 
+func (o *Organisation) Expire(ctx context.Context, id, reason string) error {
+	return o.tx(ctx, &event{Type: "expired", ID: id, Reason: reason}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		tag, err := tx.Exec(ctx, "update releases set status = 'expired', reason = $2 where id = $1 and status = 'pending'", id, reason)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = ErrNotFound
+		}
+		return err
+	})
+}
+
 func (o *Organisation) AddResult(ctx context.Context, gateway string, r Result) error {
 	// PostgreSQL cannot store a zero byte. The event and the table must agree.
 	r.Reason = strings.ReplaceAll(strings.ToValidUTF8(r.Reason, "\uFFFD"), "\x00", "\uFFFD")
@@ -612,7 +634,9 @@ func (o *Organisation) SetPosition(ctx context.Context, gateway string, pos Posi
 }
 
 func (o *Organisation) AddRollback(ctx context.Context, gateway string, pos Position, number string) error {
-	return o.tx(ctx, &event{Type: "ledger_rollback", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq, Number: number}, func(context.Context, pgx.Tx, uint64) error { return nil })
+	return o.change(ctx, func() (*event, error) {
+		return o.admin.limit(Refusal{Gateway: gateway, Code: oldLedger}, event{Type: "ledger_rollback", Gateway: gateway, Epoch: pos.Epoch, Seq: pos.Seq, Number: number}), nil
+	}, nothing)
 }
 
 // ---- checking
@@ -729,6 +753,12 @@ func apply(ev event, releases map[string]*Release, positions map[string]Position
 			return false
 		}
 		r.Status, r.Grant = StatusDeploying, &Grant{ev.GrantID, ev.Epoch, *ev.Expires, *ev.Envelope}
+	case "expired":
+		r := releases[ev.ID]
+		if r == nil || r.Status != StatusPending {
+			return false
+		}
+		r.Status, r.Reason = StatusExpired, ev.Reason
 	case "result":
 		if ev.Result == nil {
 			return false

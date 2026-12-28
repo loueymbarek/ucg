@@ -69,3 +69,36 @@ func TestPolicyKeyIsRequired(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestGatewayDoesNotStart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gateway.json")
+	refuses := func(action, want string) {
+		t.Helper()
+		if err := run(path, action, 1); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want ... %s", action, err, want)
+		}
+	}
+	refuses("run", "no such file")
+	write := func(keys, state string) {
+		doc := `{"id":"g","organisation":"o","server":"https://localhost:1","ca":"c","cert":"c","key":"k","grant_keys":[` + keys + `],"policy_key":"policy.pub","state_dir":"` + state + `","commands":[{"project":"p","environment":"e","artifact":"image","repository":"r","argv":["/bin/true"],"timeout_seconds":1}]}`
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`"grant.pub"`, "state")
+	refuses("run", "grant.pub")
+	pub, _, _ := ed25519.GenerateKey(nil)
+	pem, err := pki.PublicPEM(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "grant.pub"), pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuses("run", "policy.pub")
+	refuses("other", "unknown action")
+	write(`"grant.pub"`, "gateway.json") // a file where the folder should be
+	refuses("ledger", "not a directory")
+	refuses("new-epoch", "not a directory")
+}

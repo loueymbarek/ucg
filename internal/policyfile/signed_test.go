@@ -93,6 +93,7 @@ func TestVerifyRefuses(t *testing.T) {
 		"field twice":       []byte(strings.Replace(string(good), "{", `{"Payload":"",`, 1)),
 		"no signature":      envelope(func(e *grant.Envelope) { e.Signature = nil }),
 		"other type":        envelope(func(e *grant.Envelope) { e.PayloadType = grant.PayloadType }),
+		"other name of key": envelope(func(e *grant.Envelope) { e.KeyID = grant.KeyID(otherPub) }),
 		"other key":         seal(e.Payload, otherKey),
 		"other key, old id": envelope(func(e *grant.Envelope) { e.Signature = ed25519.Sign(otherKey, pae(e.Payload)) }),
 		"schema":            content(func(m map[string]any) { m["schema_version"] = 2 }),
@@ -100,7 +101,9 @@ func TestVerifyRefuses(t *testing.T) {
 		"no end":            content(func(m map[string]any) { delete(m, "expires_at") }),
 		"no start":          content(func(m map[string]any) { delete(m, "signed_at") }),
 		"end before start":  content(func(m map[string]any) { m["expires_at"] = now.Add(-time.Hour) }),
-		"too long":          content(func(m map[string]any) { m["expires_at"] = now.Add(367 * 24 * time.Hour) }),
+		"too long":          content(func(m map[string]any) { m["expires_at"] = now.Add(367 * 24 * time.Hour).Truncate(time.Second) }),
+		"start too exact":   content(func(m map[string]any) { m["signed_at"] = now.Add(-time.Minute).Truncate(time.Second).Add(123456789) }),
+		"for nobody":        content(func(m map[string]any) { m["organisation"] = "" }),
 		"signed later": content(func(m map[string]any) {
 			m["signed_at"], m["expires_at"] = now.Add(time.Hour), now.Add(2*time.Hour)
 		}),
@@ -114,6 +117,9 @@ func TestVerifyRefuses(t *testing.T) {
 	}
 	if _, err := Verify(good, "org-b", pub, now); err == nil {
 		t.Error("accepted the policy of another organisation")
+	}
+	if _, err := Verify(content(func(m map[string]any) { m["organisation"] = "" }), "", pub, now); err == nil {
+		t.Error("accepted a policy without a name, for an organisation without a name")
 	}
 	if _, err := Verify(good, "org-a", otherPub, now); err == nil {
 		t.Error("accepted with another public key")
@@ -161,5 +167,22 @@ func TestLimitsOfAFile(t *testing.T) {
 	}
 	if err := strict(append(bytes.Repeat([]byte(" "), maxFile), '1'), &v); err == nil || !strings.Contains(err.Error(), "large") {
 		t.Error(err)
+	}
+}
+
+func TestIsSigned(t *testing.T) {
+	_, key := keys(t)
+	good, err := Sign([]byte(doc), "org-a", key, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := json.Marshal(grant.Envelope{PayloadType: grant.PayloadType})
+	for name, c := range map[string]struct {
+		file string
+		want bool
+	}{"signed": {string(good), true}, "plain": {doc, false}, "a grant": {string(g), false}, "nothing": {"", false}, "data after": {string(good) + "{}", false}} {
+		if IsSigned([]byte(c.file)) != c.want {
+			t.Error(name)
+		}
 	}
 }

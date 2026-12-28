@@ -3,6 +3,9 @@
 package signin
 
 import (
+	"context"
+	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,5 +97,24 @@ func TestClean(t *testing.T) {
 		if got := clean(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
+	}
+}
+
+// A sign-in without its secrets is refused before anybody is asked.
+func TestFlowWithoutItsSecrets(t *testing.T) {
+	c := Config{Issuer: "https://127.0.0.1:1", ClientID: "ucg", Secret: "s"}
+	p, err := New(c, "https://ucg.example/auth/callback", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]Flow{"state": {Nonce: "n", Verifier: "v"}, "nonce": {State: "s", Verifier: "v"}, "verifier": {State: "s", Nonce: "n"}} {
+		var no *Refused
+		if _, err := p.Finish(context.Background(), f, url.Values{"state": {f.State}, "code": {"c"}}); !errors.As(err, &no) {
+			t.Error("without", name, err)
+		}
+	}
+	c.AMR = []string{}
+	if c.Check() == nil {
+		t.Error("an empty list of methods")
 	}
 }

@@ -15,6 +15,7 @@ import (
 const (
 	StatusDenied    = "denied"
 	StatusPending   = "pending"   // allowed, waiting for the gateway
+	StatusExpired   = "expired"   // the gateway got no grant, and never will
 	StatusDeploying = "deploying" // the gateway has the grant
 	StatusSucceeded = "succeeded"
 	StatusFailed    = "failed"
@@ -100,19 +101,26 @@ type Store interface {
 	Release(ctx context.Context, id string) (*Release, error)
 	// Repeated finds the release that a pipeline key already made with an idempotency key.
 	Repeated(ctx context.Context, keyID, idempotencyKey string) (*Release, error)
-	// Open lists, oldest first, the releases of a gateway that were created after
-	// the given time and wait for a grant, or whose grant has not expired at now.
-	Open(ctx context.Context, gateway string, created, now time.Time) ([]*Release, error)
+	// Open lists, oldest first and at most 1000, the releases of a gateway that wait for a grant, or
+	// whose grant has not expired at now.
+	Open(ctx context.Context, gateway string, now time.Time) ([]*Release, error)
+	// Unfinished counts the releases of a pipeline key that were created after the
+	// given time and wait for a grant, or whose grant has not expired at now.
+	Unfinished(ctx context.Context, keyID string, created, now time.Time) (int, error)
 	// Position returns an empty position for a gateway that never called.
 	Position(ctx context.Context, gateway string) (Position, error)
 
 	AddRelease(ctx context.Context, r *Release) error
 	// AddGrant records the grant of a pending release, once.
 	AddGrant(ctx context.Context, r *Release, g Grant) error
+	// Expire records that a pending release will never get a grant. It returns
+	// ErrNotFound when the release is not pending any more.
+	Expire(ctx context.Context, id, reason string) error
 	// AddResult records the result of a release that is being deployed, once.
 	AddResult(ctx context.Context, gateway string, r Result) error
 	SetPosition(ctx context.Context, gateway string, p Position) error
-	// AddRollback records that a gateway showed an old ledger.
+	// AddRollback records that a gateway showed an old ledger. It has
+	// a limit for one hour of its own.
 	AddRollback(ctx context.Context, gateway string, p Position, number string) error
 
 	// RecordKey, SetPolicy and AddRefusal only write to the audit record.

@@ -131,6 +131,7 @@ func TestStrangeAnswersAreDenied(t *testing.T) {
 		"denied and would deny": {`decision := {"allow": false, "would_deny": true, "reasons": [{"code": "X", "text": "x"}], "obligations": []}`, false},
 		"would deny, no reason": {`decision := {"allow": true, "would_deny": true, "reasons": [], "obligations": []}`, false},
 		"reason without code":   {`decision := {"allow": true, "would_deny": true, "reasons": [{"code": "", "text": "x"}], "obligations": []}`, false},
+		"reason without text":   {`decision := {"allow": true, "would_deny": true, "reasons": [{"code": "X", "text": ""}], "obligations": []}`, false},
 		"unknown obligation":    {`decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": ["CALL_SOMEONE"]}`, false},
 		"two different answers": {"decision := " + good + "\ndecision := " + strings.Replace(good, "[]", `[{"code": "X", "text": "x"}]`, 1), false},
 		"error in a function": {"decision := " + good + ` if not blocked

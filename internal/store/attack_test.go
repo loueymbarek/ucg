@@ -68,7 +68,7 @@ func TestAttackManyAtOnce(t *testing.T) {
 	}
 	wg.Wait()
 	for name, o := range orgs {
-		list, err := o.Open(ctx, "gw-a", now.Add(-time.Hour), now)
+		list, err := o.Open(ctx, "gw-a", now)
 		must(t, err)
 		for _, r := range list {
 			if r.Request.Project != name {

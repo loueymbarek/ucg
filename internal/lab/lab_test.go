@@ -407,3 +407,19 @@ func TestCommandTimeoutIsUnknown(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	deployments(t, l, 0) // the background child was stopped too
 }
+
+// FR-141: without a line in the ledger there is no deployment, and nobody reads the password.
+func TestLedgerThatCannotBeWritten(t *testing.T) {
+	l, art := build(t)
+	release(t, l, "production", art, "succeeded")
+	reads := l.Secrets.Reads.Load()
+	e := grants(t, l, art)
+	l.Gateway.Ledger().Close()
+	if o := l.Gateway.Process(ctx, e, l.Signed["lab-org"]); o.Refused == nil || errors.Is(o.Refused, ledger.ErrUsed) {
+		t.Errorf("%+v", o)
+	}
+	deployments(t, l, 1)
+	if n := l.Secrets.Reads.Load(); n != reads {
+		t.Error("the password was read")
+	}
+}

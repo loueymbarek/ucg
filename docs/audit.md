@@ -27,15 +27,17 @@ administrator cannot change.
   while the records of its first client are damaged, or that client is not in `server.json`.
 - Always use `key revoke`. A key that is deleted from the file by hand also stops, but no revocation is
   recorded.
-- A revoked key stops at once. Its revocation is recorded within about 5 seconds, or when the server
+- A revoked key stops at once, and so do its releases that wait for the gateway. A release whose grant the gateway
+  already has can still be deployed: look at its timeline. The revocation is recorded within about 5 seconds, or when the server
   starts again.
 - "not verified" after a name means: this was the user of the computer that ran the command.
-- For each key, gateway and person, 60 refusals are saved in one hour. The record says when more were not saved.
-  Well-formed release requests have no limit. Revoke a key that floods the server.
+- For each key, gateway and person, 60 refusals are saved in one hour, and for each gateway also 60 old ledgers. The record says when more were not saved.
+  A key can have 20 unfinished releases, but the number of requests in one hour has no limit. Revoke a key that floods the server.
 - An error answer has a `correlation_id`. Search for it in the server's log to find the cause. A recorded refusal
   has the same number: "error number ...".
 - A request that is refused stays refused when the refusal cannot be saved. The server's log says so.
-- A release that no gateway collected in time has no last event. Its timeline ends with the decision.
+- "Not deployed" at the end of a timeline: no gateway collected the release in 10 minutes, or its key was revoked. The first
+  one is written when somebody asks for the result, or when the gateway comes back.
 
 ## Upgrade from task 1.3
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sync"
@@ -48,23 +49,24 @@ func attackOldRefused(t *testing.T, path string, old time.Time) {
 
 // The disk is full while new-epoch writes the policy, and the operator runs it again.
 func TestAttackNewEpochInterrupted(t *testing.T) {
+	const child = "UCG_FULL_DISK"
+	if path := os.Getenv(child); path != "" {
+		signal.Ignore(syscall.SIGXFSZ)
+		// Room for the epoch entry, but not for the policy entry.
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 300, Max: 300}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := NewEpoch(path); !errors.Is(err, syscall.EFBIG) {
+			t.Fatal("the write did not fail:", err)
+		}
+		return
+	}
 	path, old, _ := attackLedger(t)
-	var was syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was); err != nil {
-		t.Fatal(err)
-	}
-	signal.Ignore(syscall.SIGXFSZ)
-	defer signal.Reset(syscall.SIGXFSZ)
-	// Room for the epoch entry, but not for the policy entry.
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 300, Max: was.Max}); err != nil {
-		t.Fatal(err)
-	}
-	_, _, _, first := NewEpoch(path)
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &was); err != nil {
-		t.Fatal(err)
-	}
-	if first == nil {
-		t.Fatal("the write did not fail")
+	// In a process of its own, because the limit is also for the log of the tests.
+	c := exec.Command(os.Args[0], "-test.run=^TestAttackNewEpochInterrupted$", "-test.v")
+	c.Env = append(os.Environ(), child+"="+path)
+	if out, err := c.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("--- PASS")) {
+		t.Fatalf("%v\n%s", err, out)
 	}
 	attackOldRefused(t, path, old) // the old ledger is still in place
 	if _, _, _, err := NewEpoch(path); err != nil {

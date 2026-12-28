@@ -110,3 +110,10 @@ func TestReadPassphrase(t *testing.T) {
 		t.Error("everybody can read it")
 	}
 }
+
+// A stolen file must be slow to try passphrases on. Do not make this number smaller.
+func TestGuessingIsSlow(t *testing.T) {
+	if iterations < 600_000 {
+		t.Error(iterations)
+	}
+}

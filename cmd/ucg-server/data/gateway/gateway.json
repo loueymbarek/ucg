@@ -1,0 +1,16 @@
+{
+  "artifact_dir": "artifacts",
+  "ca": "ca.crt",
+  "cert": "gateway.crt",
+  "commands": [],
+  "grant_keys": [
+    "grant-signing.pub"
+  ],
+  "id": "gateway-1",
+  "key": "gateway.key",
+  "organisation": "my-organisation",
+  "policy_key": "policy-signing.pub",
+  "secret_dir": "secrets",
+  "server": "https://localhost:8443",
+  "state_dir": "state"
+}

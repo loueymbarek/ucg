@@ -1,0 +1,10 @@
+{
+  "environments": {
+    "production": {
+      "gateway": "gateway-1",
+      "projects": [],
+      "min_level": 2,
+      "mode": "enforce"
+    }
+  }
+}
