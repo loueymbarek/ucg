@@ -58,7 +58,7 @@ ucg-server run -config <file>          run the server
 ucg-server encrypt -key <file>         encrypt a signing key of an earlier version
 ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
-ucg-server member add -config <file> [-organisation <o>] -owner <ID>
+ucg-server member add -config <file> [-organisation <o>] -owner <ID> [-approves <environments>] [-account <issuer>=<claim>:<value>]
                                        make a person a tenant owner; stop the server first
 ucg-server audit timeline -config <file> [-organisation <o>] -id <release>
                                        show who asked for a release and what happened

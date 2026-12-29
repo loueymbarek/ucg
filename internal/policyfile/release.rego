@@ -1,6 +1,7 @@
 # Decides whether a release may proceed. UCG has this file built in.
 #
-# input            facts that the server checked itself: project, environment, level
+# input            facts that the server checked itself: project, environment, level, and
+#                  whether the pipeline's identity says who started the run
 # data.environments the environments of policy.json
 #
 # Everything is denied unless a rule below allows it. The server also denies when
@@ -11,7 +12,8 @@ decision := {
 	"allow": allow,
 	"would_deny": would_deny,
 	"reasons": reasons,
-	"obligations": [],
+	"approvals": approvals,
+	"obligations": obligations,
 }
 
 default allow := false
@@ -20,12 +22,47 @@ allow if level_is_enough
 
 allow if would_deny
 
-# The mode only relaxes the level. The environment must exist and list the project.
+# The mode only relaxes the level and the approvals. The environment must exist and list the project.
 default would_deny := false
 
 would_deny if {
 	level_is_too_low
 	mode_allows_it
+}
+
+would_deny if {
+	level_is_enough
+	approvals >= 1
+	mode_allows_it
+}
+
+# How many people must approve. When nobody knows who started the run, two different
+# people are needed: at least one of them is then not the requester.
+approvals := 0 if not project_is_listed
+
+approvals := data.environments[input.environment].approvals if {
+	project_is_listed
+	input.starter_known
+}
+
+approvals := 0 if {
+	project_is_listed
+	not input.starter_known
+	data.environments[input.environment].approvals == 0
+}
+
+approvals := 2 if {
+	project_is_listed
+	not input.starter_known
+	data.environments[input.environment].approvals >= 1
+}
+
+default obligations := []
+
+obligations := ["HUMAN_APPROVAL"] if {
+	level_is_enough
+	approvals >= 1
+	not mode_allows_it
 }
 
 mode_allows_it if data.environments[input.environment].mode in {"observe", "warn"}
@@ -66,9 +103,32 @@ reasons := [{
 	not project_is_listed
 }
 
-reasons := [{
+level_reason := {
 	"code": "LEVEL_TOO_LOW",
 	"text": sprintf("this environment needs assurance level L%d, the request has L%d", [data.environments[input.environment].min_level, input.level]),
-}] if {
+}
+
+approval_reason := {
+	"code": "APPROVAL_MISSING",
+	"text": sprintf("this environment needs %d human approval(s), and this mode does not wait for them", [approvals]),
+}
+
+approval_is_missing if {
+	mode_allows_it
+	approvals >= 1
+}
+
+reasons := [level_reason] if {
 	level_is_too_low
+	not approval_is_missing
+}
+
+reasons := [level_reason, approval_reason] if {
+	level_is_too_low
+	approval_is_missing
+}
+
+reasons := [approval_reason] if {
+	level_is_enough
+	approval_is_missing
 }

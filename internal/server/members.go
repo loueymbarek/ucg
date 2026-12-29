@@ -208,6 +208,8 @@ func (s *Server) changed(w http.ResponseWriter, r *http.Request, c caller, err e
 		return true
 	case errors.Is(err, store.ErrNotAllowed): // the role was lost a moment ago
 		s.refuse(w, r, c, 403, "NOT_ALLOWED", "your role does not allow this")
+	case errors.Is(err, store.ErrOwnApprovals):
+		s.refuse(w, r, c, 403, "OWN_APPROVALS", err.Error())
 	case errors.Is(err, store.ErrLastOwner):
 		fail(w, 409, "LAST_OWNER", err.Error())
 	case errors.Is(err, store.ErrNotFound):

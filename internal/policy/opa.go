@@ -60,6 +60,7 @@ type answer struct {
 		Code string `json:"code"`
 		Text string `json:"text"`
 	} `json:"reasons"`
+	Approvals   *int      `json:"approvals"`
 	Obligations *[]string `json:"obligations"`
 }
 
@@ -80,7 +81,7 @@ func (r *Rules) ask(ctx context.Context, in Input) (Decision, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.limit)
 	defer cancel()
-	set, err := r.query.Eval(ctx, rego.EvalInput(map[string]any{"project": in.Project, "environment": in.Environment, "level": in.Level}))
+	set, err := r.query.Eval(ctx, rego.EvalInput(map[string]any{"project": in.Project, "environment": in.Environment, "level": in.Level, "starter_known": in.StarterKnown}))
 	if err != nil {
 		return Decision{}, err
 	}
@@ -100,18 +101,28 @@ func (r *Rules) ask(ctx context.Context, in Input) (Decision, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return Decision{}, errors.New("data after the decision")
 	}
-	if a.Allow == nil || a.WouldDeny == nil || a.Reasons == nil || a.Obligations == nil {
+	if a.Allow == nil || a.WouldDeny == nil || a.Reasons == nil || a.Approvals == nil || a.Obligations == nil {
 		return Decision{}, errors.New("the decision is not complete")
 	}
 	// A reason is there exactly when something is wrong, and only the mode can allow it then.
 	if clean := *a.Allow && !*a.WouldDeny; clean != (len(*a.Reasons) == 0) || *a.WouldDeny && !*a.Allow {
 		return Decision{}, errors.New("the decision contradicts itself")
 	}
-	// The server cannot fulfil any obligation yet. Allowing without it would be less safe.
-	if len(*a.Obligations) != 0 {
+	// Allowing without an obligation that the server does not know would be less safe.
+	d := Decision{Allow: *a.Allow, WouldDeny: *a.WouldDeny, Version: r.Version(), Approvals: *a.Approvals}
+	if d.Approvals > 0 {
+		d.ApprovalMinutes = r.Environments[in.Environment].ApprovalMinutes
+	}
+	waits := len(*a.Obligations) == 1 && (*a.Obligations)[0] == HumanApproval
+	if len(*a.Obligations) != 0 && !waits {
 		return Decision{}, fmt.Errorf("unknown obligation %q", *a.Obligations)
 	}
-	d := Decision{Allow: *a.Allow, WouldDeny: *a.WouldDeny, Version: r.Version()}
+	if d.Approvals < 0 || d.Approvals > 2 || waits != (d.Allow && !d.WouldDeny && d.Approvals > 0) || waits && d.ApprovalMinutes < 1 {
+		return Decision{}, errors.New("the approvals of the decision do not fit")
+	}
+	if waits {
+		d.Obligations = []string{HumanApproval}
+	}
 	for _, reason := range *a.Reasons {
 		if reason.Code == "" || reason.Text == "" {
 			return Decision{}, errors.New("a reason is not complete")

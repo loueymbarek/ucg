@@ -153,6 +153,7 @@ func (s *Server) signIn(cfg Config) (err error) {
 	s.handle("POST /auth/logout", s.logout)
 	s.handle("GET /api/v1/me", s.me)
 	s.handle("GET /api/v1/release-requests", s.listReleases)
+	s.handle("POST /api/v1/release-requests/{id}/approvals", s.answer)
 	s.handle("GET /api/v1/audit", s.listEvents)
 	s.handle("GET /api/v1/members", s.listMembers)
 	s.handle("PUT /api/v1/members/{subject}", s.setMember)

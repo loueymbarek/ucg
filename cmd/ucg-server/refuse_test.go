@@ -277,8 +277,15 @@ func TestServerDoesNotStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuses(t, "stop the server first", member...)
+	refuses(t, "issuer=claim:value", append(member, "-account", "https://gitlab.example")...)
+	refuses(t, "-account twice", append(member, "-account", "https://a.example=x:1", "-account", "https://a.example=x:2")...)
 	refuses(t, store.ErrLocked.Error(), server...)
 	p.Close()
+	refuses(t, "approves is not valid", append(member, "-approves", "production,")...)
+	refuses(t, "accounts must look like", append(member, "-account", "https://a.example=1")...)
+	if text := shown(t, append(member, "-approves", "production,test", "-account", "https://a.example=user_id:1")...); !strings.Contains(text, "may approve releases in production, test") {
+		t.Error(text)
+	}
 	if err := run(member); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +427,7 @@ func TestSignShowsWhomThePolicyTrusts(t *testing.T) {
 	seen := map[string]string{}
 	for _, system := range []string{
 		audience + claims, audience + claims + `,"require":{"protected":"true"}`, audience + claims + `,"require":{"protected":"false"}`,
-		audience + strings.Replace(claims, `"c"`, `"x"`, 1), audience + strings.Replace(claims, `"d"`, `"d","commit":"e"`, 1),
+		audience + strings.Replace(claims, `"d"`, `"d","starter":"e"`, 1), audience + strings.Replace(claims, `"c"`, `"x"`, 1), audience + strings.Replace(claims, `"d"`, `"d","commit":"e"`, 1),
 		`"audience":"https://other.example/my-organisation",` + claims, audience + keys("one") + claims, audience + keys("two") + claims,
 	} {
 		text := sign(system)

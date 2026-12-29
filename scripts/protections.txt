@@ -53,9 +53,9 @@ change internal/pki/encrypt.go | minPassphrase = 16 | minPassphrase = 1 | TestEn
 change internal/server/keys.go | syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) | syscall.Flock(int(lock.Fd()), syscall.LOCK_SH) | TestKeysAtOnce
 change internal/policyfile/release.rego | default allow := false | default allow := true | TestAttackLargePolicyAndManyRequests
 change internal/policyfile/release.rego | input.level >= data.environments[input.environment].min_level | input.level >= 1 | TestSameDecisionsAsBefore
-change internal/store/postgres.go | reason = $2 where id = $1 and status = 'pending' | reason = $2 where id = $1 | TestExpire
+change internal/store/postgres.go | reason = $2 where id = $1 and status in ('pending', 'waiting_approval') | reason = $2 where id = $1 | TestExpire
 change internal/server/server.go | if o.Rules.Expired(rel.Created) { | if false { | TestPolicyExpiresWhileTheServerRuns
-change internal/server/server.go | rel.Decision.Allow, rel.Decision.WouldDeny = false, false |  | TestBrokenPolicyDeniesAndIsRecorded
+change internal/server/server.go | rel.Decision.Allow, rel.Decision.WouldDeny, rel.Decision.Obligations = false, false, nil |  | TestBrokenPolicyDeniesAndIsRecorded
 change internal/server/server.go | rel.Status == store.StatusPending && !o.Rules.Expired(now) { | rel.Status == store.StatusPending { | TestPolicyExpiresWhileTheServerRuns
 change internal/server/server.go | g != nil && g.Epoch == epoch && | g != nil && | TestAnswerToGateway
 change internal/store/postgres.go | const maxOpen = 1000 | const maxOpen = 100000 | TestOpenIsLimited
@@ -65,6 +65,8 @@ change internal/server/server.go | Level: who.level, Identity | Level: 2, Identi
 change internal/store/migrations/0007_identity.sql | and (identity is not null or assurance_level = 1) | and true | TestIdentityIsKept
 change internal/policyfile/release.rego | .mode in {"observe", "warn"} | .mode in {"observe", "warn", "enforce"} | TestSameDecisionsAsBefore
 change internal/policyfile/release.rego | not input.project in data.environments[input.environment].canary | true | TestSameDecisionsAsBefore
+change internal/policyfile/release.rego | approvals := 2 if | approvals := 1 if | TestAttackPermitsAgreesWithRego
+change internal/policyfile/release.rego | obligations := ["HUMAN_APPROVAL"] | obligations := [] | TestAttackPermitsAgreesWithRego
 
 # ---- another check refuses the same
 accept cmd/ucg-server/main.go initialise: !errors.Is(err, os.ErrNotExist) | os.Mkdir refuses a folder that exists; this one only comes before the question for a passphrase
@@ -83,6 +85,7 @@ accept internal/pki/encrypt.go decrypt: b.Bytes[0] != encryptedVersion | the ver
 accept internal/policyfile/policyfile.go Permits: !there | an environment that is not there has no projects
 accept internal/policyfile/policyfile.go Verify: c.SignedAt.IsZero() | then the end is more than 366 days later, or has passed
 accept internal/policyfile/policyfile.go Verify: len(pub) != ed25519.PublicKeySize | the ID of another key is refused next
+accept internal/server/server.go late: (r.Status == store.StatusPending || r.Status == store.StatusWaiting) | the database refuses to expire any other release, and it is read again
 accept internal/server/keys.go Check: !ok | no saved key has this hash
 accept internal/server/keys.go Check: !strings.HasPrefix(token, keyPrefix) | no saved key has this hash
 accept internal/server/people.go open: json.Unmarshal(b, &v) != nil | then the sign-in has no time, and is too old
@@ -106,6 +109,7 @@ accept internal/store/postgres.go AddGrant: ev.Release == nil | nothing is not t
 accept internal/store/postgres.go change: seq != o.seq | the hash that is compared next covers the number
 accept internal/store/postgres.go same: errX == nil | both values have the same type, so the other one fails too
 accept internal/store/postgres.go same: errY == nil | both values have the same type, so the other one fails too
+accept internal/store/approval.go approved: ev.Approval == nil | the record is intact, and every "approved" event that is written has one
 accept internal/store/postgres.go verify: w == nil | nothing is not the same as a release
 accept internal/store/session.go Session: ev.Person == nil | nothing is not the same as a person
 
@@ -133,7 +137,6 @@ accept internal/store/audit.go lines: name == "" | chooses the text of a line
 accept internal/store/audit.go lines: subject == "" | chooses the text of a line
 accept internal/store/member.go SetMember: seq == 0 | without it, the same row is written again
 accept internal/server/server.go settle: !slices.ContainsFunc(list, func(rel *Release) bool { return late(rel, now) }) | saves waiting for the lock when there is nothing to do
-accept internal/server/server.go late: r.Status == store.StatusPending | the database refuses to expire any other release, and it is read again
 accept internal/citoken/citoken.go parse: json.Unmarshal(b, &set) != nil | without keys, every caller refuses
 accept internal/citoken/citoken.go parse: k.UnmarshalJSON(raw) != nil | a key that was not read is not a public key, and the next check refuses it
 accept internal/citoken/citoken.go parse: !k.Valid() | reading a key already refuses values that cannot be one; this is a second check of the library

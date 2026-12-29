@@ -23,7 +23,7 @@ func TestAttackDuplicateKeysAreRefused(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		d, _ := r.Decide(context.Background(), Input{"a", "production", 1})
+		d, _ := r.Decide(context.Background(), Input{Project: "a", Environment: "production", Level: 1})
 		t.Errorf("%s: loaded, and L1 gets allow=%v would_deny=%v", name, d.Allow, d.WouldDeny)
 	}
 }
@@ -49,9 +49,9 @@ func TestAttackLargePolicyAndManyRequests(t *testing.T) {
 	}
 	before := heap()
 	for i := range 1500 {
-		in, want := Input{fmt.Sprintf("p%d", i), "mode", 1}, true
+		in, want := Input{Project: fmt.Sprintf("p%d", i), Environment: "mode", Level: 1}, true
 		if i%2 == 1 {
-			in, want = Input{"a", fmt.Sprintf("x%d", i), 1}, false
+			in, want = Input{Project: "a", Environment: fmt.Sprintf("x%d", i), Level: 1}, false
 		}
 		if d, err := r.Decide(context.Background(), in); err != nil || d.Allow != want {
 			t.Fatal(in, d, err)

@@ -34,7 +34,8 @@ type Claims struct {
 	Branch       string `json:"branch"`
 	PipelineFile string `json:"pipeline_file"`
 	Run          string `json:"run"`
-	Commit       string `json:"commit,omitempty"` // optional: some systems do not say it
+	Commit       string `json:"commit,omitempty"`  // optional: some systems do not say it
+	Starter      string `json:"starter,omitempty"` // the person who started the run; optional, too
 }
 
 // Source is where a pipeline comes from, in the words of its CI system.
@@ -73,7 +74,7 @@ func (r *Policy) checkPipelines() error {
 			return fmt.Errorf("CI system %s: issuer and audience must be https:// addresses", name)
 		case systems[id] != "":
 			return fmt.Errorf("CI systems %s and %s have the same issuer and audience", name, systems[id])
-		case !Plain(c.Project, 200) || !Plain(c.Branch, 200) || !Plain(c.PipelineFile, 200) || !Plain(c.Run, 200) || c.Commit != "" && !Plain(c.Commit, 200):
+		case !Plain(c.Project, 200) || !Plain(c.Branch, 200) || !Plain(c.PipelineFile, 200) || !Plain(c.Run, 200) || c.Commit != "" && !Plain(c.Commit, 200) || c.Starter != "" && !Plain(c.Starter, 200):
 			return fmt.Errorf("CI system %s: claims must name project, branch, pipeline_file and run", name)
 		case string(s.Keys) == "null":
 			return fmt.Errorf("CI system %s: keys are empty", name)

@@ -4,7 +4,9 @@ package roles
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 
 	"guardian/internal/ids"
 )
@@ -29,29 +31,39 @@ var All = []Role{TenantOwner, SecurityAdmin, SecurityAnalyst, PlatformEngineer, 
 type Action int
 
 const (
-	ManageMembers Action = iota + 1 // concerns the whole organisation
-	ReadAudit                       // concerns the whole organisation
-	ReadReleases                    // concerns a project
+	ManageMembers   Action = iota + 1 // concerns the whole organisation
+	ReadAudit                         // concerns the whole organisation
+	ReadReleases                      // concerns a project
+	ApproveReleases                   // concerns a project, and the environments in Grant.Approves
 )
 
 // may is the whole table. What is not here is refused.
 var may = map[Role][]Action{
-	TenantOwner:      {ManageMembers, ReadAudit, ReadReleases},
-	SecurityAdmin:    {ReadAudit, ReadReleases},
+	TenantOwner:      {ManageMembers, ReadAudit, ReadReleases, ApproveReleases},
+	SecurityAdmin:    {ReadAudit, ReadReleases, ApproveReleases},
 	SecurityAnalyst:  {ReadReleases},
-	PlatformEngineer: {ReadReleases},
+	PlatformEngineer: {ReadReleases, ApproveReleases},
 	Developer:        {ReadReleases},
 	Auditor:          {ReadAudit, ReadReleases},
 	BillingViewer:    {},
 }
 
-const maxProjects = 100
+const maxProjects = 100 // and environments
+
+// account is the claim of an identity token and its value, such as user_id:42. It
+// has no spaces: a typing mistake must not look like another person.
+var account = regexp.MustCompile(`\A[!-~]+:[!-~]+\z`)
 
 // Grant is a role with the projects it is for. An empty one gives nothing.
 type Grant struct {
 	Role        Role     `json:"role"`
 	Projects    []string `json:"projects,omitempty"`
 	AllProjects bool     `json:"all_projects,omitempty"`
+
+	// Approves lists the environments whose releases this person may approve. Accounts says who
+	// the person is in each CI system, by its issuer: nobody approves their own release.
+	Approves []string          `json:"approves,omitempty"`
+	Accounts map[string]string `json:"accounts,omitempty"`
 }
 
 // Check refuses a grant that is not clear.
@@ -73,13 +85,29 @@ func (g Grant) Check() error {
 			return errors.New("a project is not valid or is there twice")
 		}
 	}
+	if len(g.Approves) > 0 && !slices.Contains(may[g.Role], ApproveReleases) {
+		return fmt.Errorf("%s cannot approve releases", g.Role)
+	}
+	if len(g.Approves) > maxProjects || len(g.Accounts) > maxProjects {
+		return fmt.Errorf("more than %d environments or accounts", maxProjects)
+	}
+	for i, e := range g.Approves {
+		if !ids.ValidName(e) || slices.Contains(g.Approves[:i], e) {
+			return errors.New("an environment in approves is not valid or is there twice")
+		}
+	}
+	for issuer, name := range g.Accounts {
+		if !strings.HasPrefix(issuer, "https://") || len(issuer)+len(name) > 500 || !account.MatchString(name) {
+			return errors.New("accounts must look like {\"https://gitlab.example.com\": \"user_id:42\"}, with the issuer of the CI system")
+		}
+	}
 	return nil
 }
 
 // May reports whether the action is possible at all. An action for the whole
-// organisation needs all projects. For ReadReleases, also ask In.
+// organisation needs all projects. For the others, also ask In.
 func (g Grant) May(a Action) bool {
-	return slices.Contains(may[g.Role], a) && (g.AllProjects || a == ReadReleases && len(g.Projects) > 0)
+	return slices.Contains(may[g.Role], a) && (g.AllProjects || (a == ReadReleases || a == ApproveReleases) && len(g.Projects) > 0)
 }
 
 // In reports whether the action is allowed for a project.

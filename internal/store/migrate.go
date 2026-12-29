@@ -96,7 +96,7 @@ func Migrate(ctx context.Context, owner, serverUser, first string) error {
 		grant usage on schema ucg to USER;
 		grant select on schema_migrations, organisations, audit_events, releases, gateways, sessions, members to USER;
 		grant insert on audit_events, releases, gateways, sessions, members to USER;
-		grant update (status, reason, grant_id, grant_epoch, grant_expires, grant_envelope) on releases to USER;
+		grant update (status, reason, grant_id, grant_epoch, grant_expires, grant_envelope, approvals) on releases to USER;
 		grant update (epoch, seq, head) on gateways to USER;
 		grant update (used), delete on sessions to USER;
 		grant delete on members to USER;

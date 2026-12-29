@@ -95,9 +95,10 @@ func (s *Server) identify(w http.ResponseWriter, r *http.Request, raw string) (a
 		fail(w, 403, "PIPELINE_NOT_ALLOWED", short(reason+": "+from))
 		return asker{}, nil, false
 	}
+	starter := t.o.Rules.CISystems[t.name].Claims.Starter
 	return asker{id: policyfile.PipelinePrefix + name, projects: t.o.Rules.Pipelines[name].Projects, level: 2,
 		identity: &store.Identity{Pipeline: name, CISystem: t.name, Issuer: issuer, Project: token.From.Project, Branch: token.From.Branch,
-			PipelineFile: token.From.PipelineFile, Run: token.Run, Commit: token.Commit, TokenID: token.ID}}, t.o, true
+			PipelineFile: token.From.PipelineFile, Run: token.Run, Commit: token.Commit, TokenID: token.ID, StarterClaim: starter, Starter: token.Starter}}, t.o, true
 }
 
 // complete puts commit and run of the token into the request. It reports what
@@ -140,7 +141,7 @@ func (o *organisation) same(rel *Release) bool {
 
 const (
 	ticketPrefix = "ucgr_"
-	ticketLife   = pendingLife + grant.MaxLifetime + resultWait
+	ticketLife   = 10*time.Minute + grant.MaxLifetime + resultWait // and the time for approvals
 )
 
 func (o *organisation) proof(content string) string {
@@ -153,7 +154,8 @@ func (o *organisation) proof(content string) string {
 }
 
 func (o *organisation) ticket(rel *Release) string {
-	content := fmt.Sprintf("%s.%s.%d", o.name, rel.ID, rel.Created.Add(ticketLife).Unix())
+	end := rel.Created.Add(ticketLife + time.Duration(rel.Decision.ApprovalMinutes)*time.Minute)
+	content := fmt.Sprintf("%s.%s.%d", o.name, rel.ID, end.Unix())
 	return ticketPrefix + content + "." + o.proof(content)
 }
 
@@ -181,6 +183,9 @@ func (s *Server) checkTicket(token, id string) *organisation {
 
 // stoppedRelease says why a release must not get a grant any more, or returns nothing.
 func (s *Server) stoppedRelease(ctx context.Context, o *organisation, keys []PipelineKey, rel *Release) (reason string, err error) {
+	if o.outdated(rel) {
+		return policyChanged, nil
+	}
 	if strings.HasPrefix(rel.KeyID, policyfile.PipelinePrefix) {
 		if !o.same(rel) {
 			return "the policy does not have this pipeline any more; nothing was deployed", nil

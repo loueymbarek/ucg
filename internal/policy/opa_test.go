@@ -70,7 +70,7 @@ func TestSameDecisionsAsBefore(t *testing.T) {
 	for _, env := range names {
 		for _, project := range []string{"", "a", "b", "c", "A", "a "} {
 			for level := -1; level <= 6; level++ {
-				in := Input{project, env, level}
+				in := Input{Project: project, Environment: env, Level: level}
 				got, err := r.Decide(context.Background(), in)
 				if err != nil {
 					t.Fatal(in, err)
@@ -94,7 +94,7 @@ func TestSameDecisionsAsBefore(t *testing.T) {
 func TestReasonCodes(t *testing.T) {
 	r := everything(t)
 	for want, in := range map[string]Input{
-		"ENVIRONMENT_UNKNOWN": {"a", "nowhere", 4}, "PROJECT_NOT_ALLOWED": {"c", "enforce-1-2", 4}, "LEVEL_TOO_LOW": {"a", "observe-2-1", 1}, "": {"a", "enforce-1-1", 1},
+		"ENVIRONMENT_UNKNOWN": {Project: "a", Environment: "nowhere", Level: 4}, "PROJECT_NOT_ALLOWED": {Project: "c", Environment: "enforce-1-2", Level: 4}, "LEVEL_TOO_LOW": {Project: "a", Environment: "observe-2-1", Level: 1}, "": {Project: "a", Environment: "enforce-1-1", Level: 1},
 	} {
 		if d, err := r.Decide(context.Background(), in); err != nil || strings.Join(d.ReasonCodes, ",") != want {
 			t.Error(want, d, err)
@@ -116,7 +116,7 @@ const header = "package ucg.release\n"
 
 // Whatever OPA answers, only a complete and consistent answer can allow.
 func TestStrangeAnswersAreDenied(t *testing.T) {
-	good := `{"allow": true, "would_deny": false, "reasons": [], "obligations": []}`
+	good := `{"allow": true, "would_deny": false, "reasons": [], "approvals": 0, "obligations": []}`
 	for name, c := range map[string]struct {
 		rego string
 		ok   bool
@@ -127,20 +127,28 @@ func TestStrangeAnswersAreDenied(t *testing.T) {
 		"true":                  {"decision := true", false},
 		"null":                  {"decision := null", false},
 		"only allow":            {`decision := {"allow": true}`, false},
-		"no allow":              {`decision := {"would_deny": false, "reasons": [], "obligations": []}`, false},
-		"no would_deny":         {`decision := {"allow": true, "reasons": [], "obligations": []}`, false},
-		"no reasons":            {`decision := {"allow": true, "would_deny": false, "obligations": []}`, false},
-		"no obligations":        {`decision := {"allow": true, "would_deny": false, "reasons": []}`, false},
-		"allow is text":         {`decision := {"allow": "true", "would_deny": false, "reasons": [], "obligations": []}`, false},
-		"unknown field":         {`decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": [], "but": "no"}`, false},
-		"null reasons":          {`decision := {"allow": true, "would_deny": false, "reasons": null, "obligations": []}`, false},
-		"allowed with a reason": {`decision := {"allow": true, "would_deny": false, "reasons": [{"code": "X", "text": "x"}], "obligations": []}`, false},
-		"denied without reason": {`decision := {"allow": false, "would_deny": false, "reasons": [], "obligations": []}`, false},
-		"denied and would deny": {`decision := {"allow": false, "would_deny": true, "reasons": [{"code": "X", "text": "x"}], "obligations": []}`, false},
-		"would deny, no reason": {`decision := {"allow": true, "would_deny": true, "reasons": [], "obligations": []}`, false},
-		"reason without code":   {`decision := {"allow": true, "would_deny": true, "reasons": [{"code": "", "text": "x"}], "obligations": []}`, false},
-		"reason without text":   {`decision := {"allow": true, "would_deny": true, "reasons": [{"code": "X", "text": ""}], "obligations": []}`, false},
-		"unknown obligation":    {`decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": ["CALL_SOMEONE"]}`, false},
+		"no allow":              {`decision := {"would_deny": false, "reasons": [], "approvals": 0, "obligations": []}`, false},
+		"no would_deny":         {`decision := {"allow": true, "reasons": [], "approvals": 0, "obligations": []}`, false},
+		"no reasons":            {`decision := {"allow": true, "would_deny": false, "approvals": 0, "obligations": []}`, false},
+		"no obligations":        {`decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 0}`, false},
+		"allow is text":         {`decision := {"allow": "true", "would_deny": false, "reasons": [], "approvals": 0, "obligations": []}`, false},
+		"unknown field":         {`decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 0, "obligations": [], "but": "no"}`, false},
+		"null reasons":          {`decision := {"allow": true, "would_deny": false, "reasons": null, "approvals": 0, "obligations": []}`, false},
+		"allowed with a reason": {`decision := {"allow": true, "would_deny": false, "reasons": [{"code": "X", "text": "x"}], "approvals": 0, "obligations": []}`, false},
+		"denied without reason": {`decision := {"allow": false, "would_deny": false, "reasons": [], "approvals": 0, "obligations": []}`, false},
+		"denied and would deny": {`decision := {"allow": false, "would_deny": true, "reasons": [{"code": "X", "text": "x"}], "approvals": 0, "obligations": []}`, false},
+		"would deny, no reason": {`decision := {"allow": true, "would_deny": true, "reasons": [], "approvals": 0, "obligations": []}`, false},
+		"reason without code":   {`decision := {"allow": true, "would_deny": true, "reasons": [{"code": "", "text": "x"}], "approvals": 0, "obligations": []}`, false},
+		"reason without text":   {`decision := {"allow": true, "would_deny": true, "reasons": [{"code": "X", "text": ""}], "approvals": 0, "obligations": []}`, false},
+		"no approvals":          {`decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": []}`, false},
+		"waits for nobody":      {`decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 0, "obligations": ["HUMAN_APPROVAL"]}`, false},
+		"does not wait":         {`decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 1, "obligations": []}`, false},
+		"waits without end":     {`decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 1, "obligations": ["HUMAN_APPROVAL"]}`, false},
+		"too many approvals":    {`decision := {"allow": false, "would_deny": false, "reasons": [{"code": "X", "text": "x"}], "approvals": 3, "obligations": []}`, false},
+		"negative approvals":    {`decision := {"allow": false, "would_deny": false, "reasons": [{"code": "X", "text": "x"}], "approvals": -1, "obligations": []}`, false},
+		"denied, but waits":     {`decision := {"allow": false, "would_deny": false, "reasons": [{"code": "X", "text": "x"}], "approvals": 1, "obligations": ["HUMAN_APPROVAL"]}`, false},
+		"two obligations":       {`decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 1, "obligations": ["HUMAN_APPROVAL", "CALL_SOMEONE"]}`, false},
+		"unknown obligation":    {`decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 0, "obligations": ["CALL_SOMEONE"]}`, false},
 		"two different answers": {"decision := " + good + "\ndecision := " + strings.Replace(good, "[]", `[{"code": "X", "text": "x"}]`, 1), false},
 		"error in a function": {"decision := " + good + ` if not blocked
 blocked if sprintf(input.level, []) == "x"`, false},
@@ -150,7 +158,7 @@ blocked if sprintf(input.level, []) == "x"`, false},
 			t.Error(name, err)
 			continue
 		}
-		d, err := r.Decide(context.Background(), Input{"a", "production", 1})
+		d, err := r.Decide(context.Background(), Input{Project: "a", Environment: "production", Level: 1})
 		if d.Allow != c.ok || (err == nil) != c.ok || d.Version != r.Version() {
 			t.Errorf("%s: %+v %v", name, d, err)
 		}
@@ -192,13 +200,13 @@ func TestForbiddenFunctionsDoNotLoad(t *testing.T) {
 func TestSlowPolicyIsDenied(t *testing.T) {
 	r, err := with(header + `n := [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 slow if { some a in n; some b in n; some c in n; some d in n; some e in n; some f in n; some g in n; [a,b,c,d,e,f,g] == [2,1,1,1,1,1,2] }
-decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": []} if not slow`)
+decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 0, "obligations": []} if not slow`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.limit = 50 * time.Millisecond
 	start := time.Now()
-	d, err := r.Decide(context.Background(), Input{"a", "production", 1})
+	d, err := r.Decide(context.Background(), Input{Project: "a", Environment: "production", Level: 1})
 	if d.Allow || err == nil || time.Since(start) > 5*time.Second {
 		t.Error(d, err, time.Since(start))
 	}
@@ -211,12 +219,12 @@ func TestDecisionWithoutTheSender(t *testing.T) {
 	// Long enough to notice the cancelled context.
 	r, err := with(header + `n := [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 slow if { some a in n; some b in n; some c in n; some d in n; [a,b,c,d] == [2,1,1,2] }
-decision := {"allow": true, "would_deny": false, "reasons": [], "obligations": []} if not slow`)
+decision := {"allow": true, "would_deny": false, "reasons": [], "approvals": 0, "obligations": []} if not slow`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.limit = 30 * time.Second
-	if d, err := r.Decide(ctx, Input{"a", "production", 1}); err != nil || !d.Allow {
+	if d, err := r.Decide(ctx, Input{Project: "a", Environment: "production", Level: 1}); err != nil || !d.Allow {
 		t.Error(d, err)
 	}
 }
@@ -227,7 +235,7 @@ func TestManyDecisionsAtOnce(t *testing.T) {
 	for i := range 40 {
 		wg.Go(func() {
 			for level := range 6 {
-				in := Input{[]string{"a", "b", "c"}[i%3], fmt.Sprintf("observe-%d-%d", i%4+1, i%3), level}
+				in := Input{Project: []string{"a", "b", "c"}[i%3], Environment: fmt.Sprintf("observe-%d-%d", i%4+1, i%3), Level: level}
 				if d, err := r.Decide(context.Background(), in); err != nil || d.Allow != before(r, in).Allow || d.WouldDeny != before(r, in).WouldDeny {
 					t.Error(in, d, err)
 				}
@@ -269,7 +277,7 @@ func BenchmarkDecide(b *testing.B) {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		_, _ = r.Decide(context.Background(), Input{"a", "p", 1})
+		_, _ = r.Decide(context.Background(), Input{Project: "a", Environment: "p", Level: 1})
 	}
 }
 
@@ -280,7 +288,7 @@ func TestPermitsAgreesWithTheRules(t *testing.T) {
 	for name, e := range r.Environments {
 		for _, project := range []string{"a", "b", "c", ""} {
 			for level := range 6 {
-				d, err := r.Decide(context.Background(), Input{project, name, level})
+				d, err := r.Decide(context.Background(), Input{Project: project, Environment: name, Level: level})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -294,7 +302,7 @@ func TestPermitsAgreesWithTheRules(t *testing.T) {
 			}
 		}
 	}
-	if d, err := r.Decide(context.Background(), Input{"a", "nowhere", 4}); err != nil || d.Allow || r.Permits("a", "nowhere", "g", 4) == nil || n < 100 {
+	if d, err := r.Decide(context.Background(), Input{Project: "a", Environment: "nowhere", Level: 4}); err != nil || d.Allow || r.Permits("a", "nowhere", "g", 4) == nil || n < 100 {
 		t.Error("an unknown environment, or too few cases", n)
 	}
 }

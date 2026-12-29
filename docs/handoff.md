@@ -19,7 +19,9 @@ changed (all of them: about 15 minutes), and do not edit Go files meanwhile.
 **Step 2** (`docs/plan/step-2.md`): 2.1 is built. Pipelines prove who they are with identity tokens (`docs/identity.md`, ADR-0031): the
 settings are in the signed policy, the checks in `internal/citoken`, the answers in `internal/server/identity.go`.
 2.2 is built: four modes (`policyfile.Enforces` and `release.rego`), and the signed policies in the audit record (ADR-0032).
-**Next:** 2.3, when the owner asks for it.
+2.3 is built: approvals (`docs/approvals.md`, ADR-0033). The rules ask for them with an obligation; who may answer is decided in
+`internal/store/approval.go`, in the same step as the audit event. `Release.Until` says when a waiting release ends.
+**Next:** 2.4, when the owner asks for it.
 **Open problems:** a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints
 much less. Tests need `UCG_TEST_DATABASE`; each test makes its own database.

@@ -23,19 +23,30 @@ type Input struct {
 	Project     string
 	Environment string
 	Level       int
+	// StarterKnown says that the pipeline's identity names the person who started the run.
+	StarterKnown bool
 }
+
+// HumanApproval is the obligation to wait for people.
+const HumanApproval = "HUMAN_APPROVAL"
 
 // Decision is the result, with reasons in plain language.
 type Decision struct {
 	Allow       bool     `json:"allow"`
 	Reasons     []string `json:"reasons,omitempty"`
 	ReasonCodes []string `json:"reason_codes,omitempty"` // one for each reason; they do not change
-	Obligations []string `json:"obligations,omitempty"`  // what must also be done; none exist yet
+	Obligations []string `json:"obligations,omitempty"`  // what must also be done: HumanApproval or nothing
 	WouldDeny   bool     `json:"would_deny,omitempty"`   // allowed only because of the mode
 	Mode        string   `json:"mode,omitempty"`         // of the environment, when the policy has it
 	MinLevel    int      `json:"min_level,omitempty"`    // that the environment needs
 	Version     string   `json:"policy_version"`
+
+	Approvals       int `json:"approvals,omitempty"`        // how many people must approve
+	ApprovalMinutes int `json:"approval_minutes,omitempty"` // how long the release waits for them
 }
+
+// Waits reports whether a release needs approvals before it is deployed.
+func (d Decision) Waits() bool { return slices.Contains(d.Obligations, HumanApproval) }
 
 // Engine evaluates a request. With an error, the decision is a denial.
 type Engine interface {
@@ -83,14 +94,20 @@ func (r *Rules) Warnings() (list []string) {
 		if e.MinLevel < recommended {
 			weak = append(weak, fmt.Sprintf("it accepts level L%d, and L%d is recommended", e.MinLevel, recommended))
 		}
+		noWait := ""
+		if e.Approvals > 0 {
+			noWait = " and does not wait for approvals"
+		}
 		switch e.Mode {
 		case "observe", "warn":
-			weak = append(weak, e.Mode+" mode accepts every level")
+			weak = append(weak, e.Mode+" mode accepts every level"+noWait)
 		case "canary":
-			weak = append(weak, "canary mode accepts every level, except for "+strings.Join(e.Canary, ", "))
+			weak = append(weak, "canary mode accepts every level"+noWait+", except for "+strings.Join(e.Canary, ", "))
 		}
-		// A policy cannot require these two yet.
-		weak = append(weak, "no security evidence is required", "no human approval is required")
+		weak = append(weak, "no security evidence is required") // a policy cannot require it yet
+		if e.Approvals == 0 {
+			weak = append(weak, "no human approval is required")
+		}
 		list = append(list, name+": "+strings.Join(weak, "; "))
 	}
 	return list

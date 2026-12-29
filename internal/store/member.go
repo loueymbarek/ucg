@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +16,8 @@ import (
 var (
 	// ErrNotAllowed means that this person may not change members (any more).
 	ErrNotAllowed = errors.New("only a tenant owner can change members")
+	// ErrOwnApprovals means that somebody changes what they may approve, or their own accounts.
+	ErrOwnApprovals = errors.New("nobody can change their own approves and accounts; another owner must do it")
 	// ErrLastOwner means that nobody would be left who can change members.
 	ErrLastOwner = errors.New("this is the last tenant owner; add another one first")
 )
@@ -62,6 +66,9 @@ func (o *Organisation) lastOwner(id personID) bool {
 	return true
 }
 
+// approvals is the part of a role that decides about approvals.
+func approvals(m Member) roles.Grant { return roles.Grant{Approves: m.Approves, Accounts: m.Accounts} }
+
 const removeMember = "delete from members where issuer = $1 and subject = $2"
 
 // SetMember gives a person a role, instead of the one before.
@@ -78,6 +85,8 @@ func (o *Organisation) SetMember(ctx context.Context, by By, m Member) error {
 			return nil, ErrNotAllowed
 		case there && same(old, m):
 			return nil, nil
+		case by.Subject != "" && personID{by.Issuer, by.Subject} == m.id() && !same(approvals(old), approvals(m)):
+			return nil, ErrOwnApprovals
 		case o.lastOwner(m.id()) && !m.May(roles.ManageMembers):
 			return nil, ErrLastOwner
 		}
@@ -89,12 +98,15 @@ func (o *Organisation) SetMember(ctx context.Context, by By, m Member) error {
 		if _, err := tx.Exec(ctx, removeMember, m.Issuer, m.Subject); err != nil {
 			return err
 		}
-		projects := m.Projects
-		if projects == nil {
-			projects = []string{}
+		accounts := []byte("{}")
+		if len(m.Accounts) > 0 {
+			var err error
+			if accounts, err = json.Marshal(m.Accounts); err != nil {
+				return err
+			}
 		}
-		_, err := tx.Exec(ctx, "insert into members (tenant_id, issuer, subject, role, projects, all_projects) values ($1, $2, $3, $4, $5, $6)",
-			o.id, m.Issuer, m.Subject, string(m.Role), projects, m.AllProjects)
+		_, err := tx.Exec(ctx, "insert into members (tenant_id, issuer, subject, role, projects, all_projects, approves, accounts) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+			o.id, m.Issuer, m.Subject, string(m.Role), append([]string{}, m.Projects...), m.AllProjects, append([]string{}, m.Approves...), accounts)
 		return err
 	})
 }
@@ -139,14 +151,21 @@ func (o *Organisation) forget(id personID) {
 }
 
 func members(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]Member, error) {
-	rows, _ := tx.Query(ctx, "select issuer, subject, role, projects, all_projects from members "+where, args...)
+	rows, _ := tx.Query(ctx, "select issuer, subject, role, projects, all_projects, approves, accounts from members "+where, args...)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (m Member, err error) {
-		if err := row.Scan(&m.Issuer, &m.Subject, &m.Role, &m.Projects, &m.AllProjects); err != nil {
+		var accounts []byte
+		if err := row.Scan(&m.Issuer, &m.Subject, &m.Role, &m.Projects, &m.AllProjects, &m.Approves, &accounts); err != nil || json.Unmarshal(accounts, &m.Accounts) != nil {
 			// UCG never writes such a row. Only this organisation stops.
 			return m, fmt.Errorf("%w: a member cannot be read", ErrCorrupt)
 		}
 		if len(m.Projects) == 0 {
 			m.Projects = nil
+		}
+		if len(m.Approves) == 0 {
+			m.Approves = nil
+		}
+		if len(m.Accounts) == 0 {
+			m.Accounts = nil
 		}
 		return m, nil
 	})
@@ -264,7 +283,7 @@ func (o *Organisation) Events(ctx context.Context, before uint64, limit int) (li
 				return fmt.Errorf("%w: audit event %d", ErrCorrupt, seq)
 			}
 			seq, hash = e.Seq-1, e.Prev
-			if ev.Type == "granted" || ev.Type == "result" || ev.Type == "expired" {
+			if slices.Contains([]string{"granted", "result", "expired", "approved", "rejected"}, ev.Type) {
 				var r origin
 				if err := tx.QueryRow(ctx, "select gateway, assurance_level from releases where id = $1", ev.release()).Scan(&r.gateway, &r.level); err != nil {
 					return err

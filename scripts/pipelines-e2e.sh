@@ -66,6 +66,7 @@ ucg-server init "${P[@]}" -dir "$i" -gateway site-1 -organisation demo -listen "
 ucg-server migrate "${c[@]}" -owner "$owner" >/dev/null
 echo '{"environments":{
   "production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"},
+  "approved":{"gateway":"site-1","projects":["payments"],"min_level":2,"mode":"enforce","approvals":1},
   "sensitive":{"gateway":"site-1","projects":["payments"],"min_level":2,"mode":"enforce"}}}' > "$i/offline/demo/policy.json"
 policy="$i/server/organisations/demo/policy.signed.json"
 sign() { ucg-server policy sign "${P[@]}" -policy "$i/offline/demo/policy.json" -key "$i/offline/demo/policy-signing.key" -organisation demo -out "$policy" >"$work/sign.log"; }
@@ -122,6 +123,7 @@ gitlab_start() {
 gitlab_run() { # case
   local branch=main action=update edit example=.gitlab-ci.yml; edit=$(change "$1")
   case $1 in identity*) example=identity.gitlab-ci.yml; edit='s/production /sensitive /' ;; esac
+  [ "$1" != identity-approval ] || edit='s/-environment production /-environment approved -timeout 15s /'
   [ "$1" != identity-branch ] || { branch=other; edit+='; s/== $CI_DEFAULT_BRANCH//'; }
   [ "$1" != good ] || action=create
   [ "$1" != unprotected ] || { branch=feature; edit='s/== $CI_DEFAULT_BRANCH//'; }
@@ -240,7 +242,7 @@ for s in "${systems[@]}"; do
       identities+=(gitlab); gl "projects/$project/variables/UCG_KEY" -X DELETE # ucg refuses a key and a token together
       path=$(gl "projects/$project" | jq -r .path_with_namespace)
       trust gitlab "$(jq -n --arg i "https://localhost:$gl_port" --rawfile ca $gl_ca '{issuer: $i, ca: $ca, require: {ref_protected: "true"},
-        claims: {project: "project_id", branch: "ref_path", pipeline_file: "ci_config_ref_uri", run: "pipeline_id", commit: "sha"}}')" \
+        claims: {project: "project_id", branch: "ref_path", pipeline_file: "ci_config_ref_uri", run: "pipeline_id", commit: "sha", starter: "user_id"}}')" \
         "$project" refs/heads/main "localhost:$gl_port/$path//.gitlab-ci.yml@refs/heads/main" ;;
     jenkins) # The address of a job stands for all three. This Jenkins has no https, so the policy has its keys
       identities+=(jenkins); job="https://localhost:$jk_port/job/release-identity/"
@@ -248,14 +250,15 @@ for s in "${systems[@]}"; do
     github)
       identities+=(github)
       trust github '{"issuer": "https://token.actions.githubusercontent.com", "require": {"event_name": "push"},
-        "claims": {"project": "repository_id", "branch": "ref", "pipeline_file": "workflow_ref", "run": "run_id", "commit": "sha"}}' "$GITHUB_REPOSITORY_ID" "$GITHUB_REF" "$GITHUB_WORKFLOW_REF" ;;
+        "claims": {"project": "repository_id", "branch": "ref", "pipeline_file": "workflow_ref", "run": "run_id", "commit": "sha", "starter": "actor_id"}}' "$GITHUB_REPOSITORY_ID" "$GITHUB_REF" "$GITHUB_WORKFLOW_REF" ;;
   esac
 done
 github_run() { # case
   local for=$audience; [ "$1" != identity-audience ] || for=$address/other
   (cd "$work" && eval "$(build_of "$1" | sed "s#/artifacts/#$artifacts/#g")")
+  local where=(sensitive); [ "$1" != identity-approval ] || where=(approved -timeout 15s)
   local token; token=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$for" | jq -r .value)
-  UCG_TOKEN=$token UCG_SERVER=$address UCG_CA=$ca ucg release request -project payments -environment sensitive -artifact "file:app.tar@$digest" > "$work/log-github-$1" 2>&1
+  UCG_TOKEN=$token UCG_SERVER=$address UCG_CA=$ca ucg release request -project payments -environment "${where[@]}" -artifact "file:app.tar@$digest" > "$work/log-github-$1" 2>&1
 }
 if [ ${#identities[@]} -gt 0 ]; then
   jq --argjson s "$settings" '. + $s' "$i/offline/demo/policy.json" > "$work/g"; cat "$work/g" > "$i/offline/demo/policy.json"
@@ -272,6 +275,13 @@ if [ ${#identities[@]} -gt 0 ]; then
   ! has jenkins || refused identity-other "does not know this pipeline" jenkins
   ! has github || refused identity-audience "valid pipeline key or identity token" github
   echo "ok: another branch, another job or another audience is refused"
+  for s in "${identities[@]}"; do # the token of Jenkins does not say who started the job
+    case $s in gitlab) starter=user_id:$(gl user | jq -r .id) ;; github) starter=actor_id:$GITHUB_ACTOR_ID ;; *) continue ;; esac
+    refused identity-approval "stopped waiting while the release was waiting_approval" $s
+    id=$(events | jq -r --arg s $s 'select(.type == "requested") | .release | select(.request.environment == "approved" and .identity.ci_system == $s) | .id')
+    ucg-server audit timeline "${c[@]}" -organisation demo -id "$id" | grep -q "started by $starter" || fail "$s: who started it"
+    echo "ok: a release from $s waits for a person who did not start it ($starter)"
+  done
 fi
 
 for s in "${keyed[@]}"; do ! grep -qF "${key[$s]}" "$work"/log-* "$work/server.log" "$work/gateway.log" || fail "the key of $s is in a log"; done

@@ -14,13 +14,17 @@ import (
 // Release status values that are stored.
 const (
 	StatusDenied    = "denied"
-	StatusPending   = "pending"   // allowed, waiting for the gateway
-	StatusExpired   = "expired"   // the gateway got no grant, and never will
-	StatusDeploying = "deploying" // the gateway has the grant
+	StatusWaiting   = "waiting_approval" // people must approve it first
+	StatusRejected  = "rejected"         // by one of them
+	StatusPending   = "pending"          // allowed, waiting for the gateway
+	StatusExpired   = "expired"          // the gateway got no grant, and never will
+	StatusDeploying = "deploying"        // the gateway has the grant
 	StatusSucceeded = "succeeded"
 	StatusFailed    = "failed"
 	StatusUnknown   = "unknown"
 )
+
+const pendingLife = 10 * time.Minute // how long an allowed release waits for its gateway
 
 // ReleaseRequest is what a pipeline sends.
 type ReleaseRequest struct {
@@ -46,9 +50,22 @@ type Release struct {
 	Status   string          `json:"status"`
 	Reason   string          `json:"reason,omitempty"`
 
+	Approvals []Approval `json:"approvals,omitempty"` // not shown to a pipeline
+
 	IdempotencyKey string `json:"-"`
 	BodyHash       string `json:"-"`
 	Grant          *Grant `json:"-"` // nil until a gateway collected it
+}
+
+// Until is when a release stops waiting for people, or for its gateway.
+func (r *Release) Until() time.Time {
+	if r.Status == StatusWaiting {
+		return r.Created.Add(time.Duration(r.Decision.ApprovalMinutes) * time.Minute)
+	}
+	if n := len(r.Approvals); n > 0 {
+		return r.Approvals[n-1].Time.Add(pendingLife)
+	}
+	return r.Created.Add(pendingLife)
 }
 
 // Identity is what the verified token of a pipeline said, in the words of its CI system.
@@ -62,7 +79,13 @@ type Identity struct {
 	Run          string `json:"run"`
 	Commit       string `json:"commit,omitempty"`
 	TokenID      string `json:"token_id,omitempty"`
+
+	StarterClaim string `json:"starter_claim,omitempty"` // name of the claim in the token
+	Starter      string `json:"starter,omitempty"`       // the person who started the run
 }
+
+// KnowsStarter reports whether it is known who started the run.
+func (i *Identity) KnowsStarter() bool { return i != nil && i.StarterClaim != "" && i.Starter != "" }
 
 // Grant is the one grant that was signed for a release.
 type Grant struct {
@@ -118,17 +141,24 @@ type Store interface {
 	// Open lists, oldest first and at most 1000, the releases of a gateway that wait for a grant, or
 	// whose grant has not expired at now.
 	Open(ctx context.Context, gateway string, now time.Time) ([]*Release, error)
-	// Unfinished counts the releases of a pipeline key that were created after the
-	// given time and wait for a grant, or whose grant has not expired at now.
-	Unfinished(ctx context.Context, keyID string, created, now time.Time) (int, error)
+	// Waiting lists, oldest first and at most 100, the releases of a gateway that wait for people.
+	Waiting(ctx context.Context, gateway string) ([]*Release, error)
+	// Unfinished lists, newest first and at most 100, the releases of a pipeline key that wait
+	// for people or for a grant, or whose grant has not expired at now.
+	Unfinished(ctx context.Context, keyID string, now time.Time) ([]*Release, error)
 	// Position returns an empty position for a gateway that never called.
 	Position(ctx context.Context, gateway string) (Position, error)
 
 	AddRelease(ctx context.Context, r *Release) error
-	// AddGrant records the grant of a pending release, once.
+	// Answer records that a person approves or rejects a waiting release.
+	Answer(ctx context.Context, r *Release, a Approval, approve bool) error
+	// StillApproved returns ErrNotApproved when r needs approvals and they do not count any more.
+	StillApproved(ctx context.Context, r *Release) error
+	// AddGrant records the grant of a pending release, once. It returns ErrNotApproved when
+	// approvals are needed and do not count any more.
 	AddGrant(ctx context.Context, r *Release, g Grant) error
-	// Expire records that a pending release will never get a grant. It returns
-	// ErrNotFound when the release is not pending any more.
+	// Expire records that a waiting or pending release will never get a grant. It returns
+	// ErrNotFound when the release is neither any more.
 	Expire(ctx context.Context, id, reason string) error
 	// AddResult records the result of a release that is being deployed, once.
 	AddResult(ctx context.Context, gateway string, r Result) error

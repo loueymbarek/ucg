@@ -125,11 +125,20 @@ func TestApply(t *testing.T) {
 		"expired, no such":   {[]event{{Type: "expired", ID: "r1"}}, false},
 		"expired too late":   {[]event{requested("r1"), granted(same), {Type: "expired", ID: "r1"}}, false},
 		"unknown":            {[]event{{Type: "odd"}}, false},
+		"approved":           {[]event{waiting("r1"), answered("approved", true), granted(same)}, true},
+		"one of two":         {[]event{waiting("r1"), answered("approved", false), granted(same)}, false},
+		"approved later":     {[]event{waiting("r1"), answered("approved", false), answered("approved", true), granted(same)}, true},
+		"not approved":       {[]event{waiting("r1"), granted(same)}, false},
+		"rejected":           {[]event{waiting("r1"), answered("rejected", false), answered("approved", true)}, false},
+		"approved, no such":  {[]event{answered("approved", true)}, false},
+		"nobody waited":      {[]event{requested("r1"), answered("approved", true)}, false},
+		"approved by nobody": {[]event{waiting("r1"), {Type: "approved", ID: "r1"}}, false},
+		"waited too long":    {[]event{waiting("r1"), {Type: "expired", ID: "r1"}, answered("approved", true)}, false},
 	} {
 		releases, positions := map[string]*Release{}, map[string]Position{}
 		for i, ev := range c.events {
 			want := c.ok || i < len(c.events)-1
-			if got := apply(ev, releases, positions); got != want {
+			if got := apply(uint64(i+1), ev, releases, positions); got != want {
 				t.Errorf("%s: event %d: %v", name, i, got)
 				break
 			}
@@ -312,7 +321,7 @@ func TestEveryStepCanFail(t *testing.T) {
 			return o.AddResult(ctx, "gw-a", Result{RequestID: "r2", GrantID: "g2", State: "FAILED"})
 		},
 		"Expire":      func(string) error { return o.Expire(ctx, "late", "too late") },
-		"Unfinished":  func(string) error { _, err := o.Unfinished(ctx, "k1", now.Add(-time.Hour), now); return err },
+		"Unfinished":  func(string) error { _, err := o.Unfinished(ctx, "k1", now); return err },
 		"AddRollback": func(string) error { return o.AddRollback(ctx, "gw-a", Position{"ep", 1, "h"}, "n") },
 		"SetPosition": func(string) error { return o.SetPosition(ctx, "gw-a", Position{"ep", uint64(100 + step), "h"}) },
 		"RecordKey":   func(id string) error { return o.RecordKey(ctx, sampleKey(id)) },
@@ -376,4 +385,14 @@ func TestEveryStepCanFail(t *testing.T) {
 			t.Error("it never finished")
 		})
 	}
+}
+
+func waiting(id string) event {
+	r := sample(id)
+	r.Status = StatusWaiting
+	return event{Type: "requested", Release: r}
+}
+
+func answered(what string, enough bool) event {
+	return event{Type: what, ID: "r1", Approval: &Approval{Issuer: idp, Person: "p"}, Enough: enough}
 }

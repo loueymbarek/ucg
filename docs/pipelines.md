@@ -60,7 +60,8 @@ see arguments.
 |---|---|
 | 0 | deployed |
 | 2 | wrong use, such as a missing `UCG_KEY` or `UCG_TOKEN` |
-| 10 | denied, with the reason |
+| 10 | denied by the policy, or rejected by a person, with the reason |
+| 11 | people did not approve it in time. It still waits, and may be deployed later: [approvals.md](approvals.md) |
 | 12 | allowed, but not deployed, for example because the file was changed |
 | 13 | the result is not known. Check production before you ask again. Also when the key was revoked while `ucg` waited |
 | 20 | UCG is not available, and nothing was deployed |

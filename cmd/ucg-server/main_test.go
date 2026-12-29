@@ -474,7 +474,7 @@ func TestGoingBackToAPolicy(t *testing.T) {
 	}
 	const first = `{"environments": {"production": {"gateway":"gw","projects":["pay","web"],"min_level":2,"mode":"canary","canary":["pay"]}}}`
 	write(t, doc, first+"\n")
-	if text := shown(t, sign(doc)...); !strings.Contains(text, "CANARY MODE: a lower level is blocked only for pay\n") {
+	if text := shown(t, sign(doc)...); !strings.Contains(text, "CANARY MODE: a lower level or a missing approval blocks only pay\n") {
 		t.Error(text)
 	}
 	use()

@@ -16,7 +16,7 @@ Add two parts to `policy.json`, [sign it](policy.md), copy it to the server and 
      "issuer": "https://gitlab.example.tn",
      "audience": "https://ucg.example.tn:8443/my-company",
      "claims": {"project": "project_id", "branch": "ref_path", "pipeline_file": "ci_config_ref_uri",
-                "run": "pipeline_id", "commit": "sha"},
+                "run": "pipeline_id", "commit": "sha", "starter": "user_id"},
      "require": {"ref_protected": "true"}}},
  "pipelines": {
    "payments-main": {
@@ -30,7 +30,7 @@ Add two parts to `policy.json`, [sign it](policy.md), copy it to the server and 
 |---|---|
 | `issuer` | the address of the CI system, exactly as in its tokens |
 | `audience` | for whom the token is. Any https address that **ends with the name of your organisation** in UCG. UCG never opens it |
-| `claims` | the names of the claims that say project, branch, pipeline file and run. `commit` is optional |
+| `claims` | the names of the claims that say project, branch, pipeline file and run. `commit` is optional, and so is `starter`: who started the run, for [approvals](approvals.md) |
 | `require` | optional: claims that must have exactly this value |
 | `ca` | optional: the certificate of a private CA, as PEM text. Then only this CA is believed for this system |
 | `keys` | optional: the public keys (JWKS), when the server cannot reach the CI system. When the CI system changes its key, sign the policy again |
@@ -50,6 +50,7 @@ The server must reach the issuer over https, unless `keys` is there.
 | `pipeline_file` | `ci_config_ref_uri` | `workflow_ref` | `sub` |
 | `run` | `pipeline_id` | `run_id` | `build_number` |
 | `commit` | `sha` | `sha` | leave it out |
+| `starter` | `user_id` | `actor_id` | leave it out |
 | `require` | `"ref_protected": "true"` | `"event_name": "push"` | |
 | Example | [identity.gitlab-ci.yml](../examples/gitlab-ci/identity.gitlab-ci.yml) | [deploy.yml](../examples/github-actions/deploy.yml) | [Jenkinsfile.identity](../examples/jenkins/Jenkinsfile.identity) |
 

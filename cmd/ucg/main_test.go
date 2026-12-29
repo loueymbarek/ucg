@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -285,6 +286,63 @@ func TestModeInTheJobLog(t *testing.T) {
 		code := request([]string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}, &out, &errw)
 		if code != exitDeployed || !strings.Contains(out.String(), c.line) || errw.String() != c.warning {
 			t.Errorf("%s: %d %q %q", name, code, out.String(), errw.String())
+		}
+	}
+}
+
+// Section 6.5 of the book: 11 while people have not approved, 10 when one of them says no.
+func TestWaitingForPeople(t *testing.T) {
+	dir := t.TempDir()
+	var all sync.WaitGroup
+	t.Setenv("UCG_KEY", "k")
+	t.Setenv("UCG_TOKEN", "")
+	const waiting = "waiting_approval"
+	const text = "waiting for approval: release r needs 2 approval(s) in UCG\n"
+	for name, c := range map[string]struct {
+		states  []string
+		code    int
+		out, no string
+	}{
+		"approved":            {[]string{waiting, waiting, "deploying", "succeeded"}, exitDeployed, text + "approved\ndeployed\n", ""},
+		"rejected":            {[]string{waiting, "rejected"}, exitDenied, text, "denied: # #why\n"},
+		"nobody answers":      {[]string{waiting}, exitWaiting, text, "stopped waiting while the release was waiting_approval"},
+		"too late":            {[]string{waiting, "expired"}, exitWaiting, text, "not deployed: # #why\n"},
+		"no gateway":          {[]string{"pending", "expired"}, exitUnavailable, "", "not deployed: # #why\n"},
+		"approved, then late": {[]string{waiting, "pending", "expired"}, exitUnavailable, text + "approved\n", "not deployed: # #why\n"},
+		"approved, then slow": {[]string{waiting, "pending"}, exitUnknown, text + "approved\n", "stopped waiting while the release was pending"},
+	} {
+		all.Add(1)
+		go func() { // each case waits some seconds
+			defer all.Done()
+			states := c.states
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, `{"id":"r","status":"`+states[0]+`","reason":"##why","decision":{"allow":true,"approvals":2}}`)
+				if len(states) > 1 {
+					states = states[1:]
+				}
+			}))
+			defer srv.Close()
+			ca := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+			if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+				t.Error(err)
+				return
+			}
+			var out, errw strings.Builder
+			code := request([]string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64), "-timeout", "2500ms"}, &out, &errw)
+			if code != c.code || !strings.HasSuffix(out.String(), c.out) || !strings.HasPrefix(errw.String(), c.no) || c.no == "" && errw.String() != "" {
+				t.Errorf("%s: %d %q %q", name, code, out.String(), errw.String())
+			}
+		}()
+	}
+	all.Wait()
+}
+
+// Azure Pipelines and GitHub run "##vso[...]" and "##[...]" also in the middle of a line. A
+// person writes a part of the reason.
+func TestReasonIsNoCommandForTheCISystem(t *testing.T) {
+	for in, want := range map[string]string{"a ##vso[task.x]b": "a # #vso[task.x]b", "####[x": "# # # #[x", "issue #5": "issue #5", "": ""} {
+		if got := harmless(in); got != want {
+			t.Errorf("%q: %q", in, got)
 		}
 	}
 }

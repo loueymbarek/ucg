@@ -49,6 +49,7 @@ type Token struct {
 	From    policyfile.Source
 	Run     string
 	Commit  string
+	Starter string // the person who started the run, if the policy names a claim for it
 	ID      string // for the audit record; not every system has one
 	Problem string // a required claim has another value: the pipeline is refused
 }
@@ -198,6 +199,11 @@ func (s *System) Verify(ctx context.Context, raw string) (Token, error) {
 	if c.Commit != "" {
 		if out.Commit = value(claims[c.Commit]); !plain.MatchString(out.Commit) {
 			return Token{}, refused("does not say the commit")
+		}
+	}
+	if c.Starter != "" {
+		if out.Starter = value(claims[c.Starter]); !policyfile.Plain(out.Starter, 200) {
+			return Token{}, refused("does not say who started the run")
 		}
 	}
 	if id := value(claims["jti"]); plain.MatchString(id) {

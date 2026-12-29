@@ -45,6 +45,9 @@ func (b *brokenStore) call(name string) error {
 	if name == b.broken {
 		return errDisk
 	}
+	if "unsure "+name == b.broken {
+		return store.ErrUnsure
+	}
 	return nil
 }
 
@@ -89,12 +92,32 @@ func (b *brokenStore) Open(context.Context, string, time.Time) (list []*store.Re
 	return list, b.call("Open")
 }
 
-func (b *brokenStore) Unfinished(context.Context, string, time.Time, time.Time) (int, error) {
-	return len(b.releases), b.call("Unfinished")
+func (b *brokenStore) Unfinished(context.Context, string, time.Time) (list []*store.Release, err error) {
+	for _, r := range b.releases {
+		list = append(list, r)
+	}
+	return list, b.call("Unfinished")
+}
+
+func (b *brokenStore) Answer(context.Context, *store.Release, store.Approval, bool) error {
+	return b.save("Answer")
+}
+
+func (b *brokenStore) Waiting(context.Context, string) (list []*store.Release, err error) {
+	for _, r := range b.releases {
+		if r.Status == store.StatusWaiting {
+			list = append(list, r)
+		}
+	}
+	return list, b.call("Waiting")
+}
+
+func (b *brokenStore) StillApproved(context.Context, *store.Release) error {
+	return b.call("StillApproved")
 }
 
 func (b *brokenStore) Expire(_ context.Context, id, _ string) error {
-	if r := b.releases[id]; r == nil || r.Status != store.StatusPending {
+	if r := b.releases[id]; r == nil || r.Status != store.StatusPending && r.Status != store.StatusWaiting {
 		return store.ErrNotFound
 	}
 	return b.save("Expire")
@@ -134,7 +157,7 @@ func (b *brokenStore) Session(context.Context, string, time.Time, time.Time, tim
 	return store.Session{Issuer: "https://idp", Subject: "ana"}, nil
 }
 func (b *brokenStore) Member(context.Context, string, string) (store.Member, error) {
-	return store.Member{Grant: roles.Grant{Role: roles.TenantOwner, AllProjects: true}}, nil
+	return store.Member{Grant: roles.Grant{Role: roles.TenantOwner, AllProjects: true}}, b.call("Member")
 }
 func (b *brokenStore) Members(context.Context, string) ([]store.Member, error) {
 	return nil, b.call("Members")
@@ -262,6 +285,7 @@ func TestEveryDatabaseFailureRefuses(t *testing.T) {
 		{"Position", asGateway, "GET", gateway + "grants", nil, "AddGrant"},
 		{"SetPosition", asGateway, "GET", gateway + "grants", nil, "AddGrant"},
 		{"Open", asGateway, "GET", gateway + "grants", nil, "AddGrant"},
+		{"Waiting", asGateway, "GET", gateway + "grants", nil, "AddGrant"},
 		{"AddGrant", asGateway, "GET", gateway + "grants", nil, "AddGrant"},
 		{"Release", asGateway, "POST", gateway + "results", func(r *store.Release) string { return result(r, "SUCCEEDED") }, "AddResult"},
 		{"AddResult", asGateway, "POST", gateway + "results", func(r *store.Release) string { return result(r, "SUCCEEDED") }, "AddResult"},
@@ -555,7 +579,7 @@ func TestExpiredIsSavedFirst(t *testing.T) {
 		for _, broken := range []string{"", "Expire"} {
 			x := newRig(t)
 			r := x.pending()
-			r.Created = r.Created.Add(-pendingLife)
+			r.Created = r.Created.Add(-10 * time.Minute)
 			x.store.broken = broken
 			code, out := x.do(c.who, c.method, strings.Replace(c.path, "ID", r.ID, 1), goodRequest, "Idempotency-Key", c.idem)
 			if broken == "" && (code != 200 || !strings.Contains(out, `"status":"expired"`) || !x.store.has("Expire")) {
@@ -568,7 +592,7 @@ func TestExpiredIsSavedFirst(t *testing.T) {
 	}
 	x := newRig(t)
 	r := x.pending()
-	r.Created = r.Created.Add(-pendingLife)
+	r.Created = r.Created.Add(-10 * time.Minute)
 	o := x.s.organisations["org"]
 	o.turn <- struct{}{} // another request decides
 	if code, out := x.do(asPipeline, "GET", release+"/"+r.ID, ""); code != 503 || x.store.has("Expire") {
@@ -645,5 +669,75 @@ func TestUnsureChangeOfAMember(t *testing.T) {
 	ok := x.s.changed(w, httptest.NewRequest("PUT", "/", nil), caller{o: x.s.organisations["org"]}, store.ErrUnsure)
 	if ok || w.Code != 503 || !strings.Contains(w.Body.String(), "OUTCOME_UNKNOWN") {
 		t.Error(ok, w.Code, w.Body)
+	}
+}
+
+// Rule 4 for the answers of people.
+func TestAnswerWithoutDatabase(t *testing.T) {
+	for _, broken := range []string{"", "Member", "Release", "Expire", "Answer"} {
+		x := newRig(t)
+		r := x.pending()
+		r.Status, r.Decision.ApprovalMinutes = store.StatusWaiting, 60
+		if broken == "Expire" {
+			r.Created = r.Created.Add(-time.Hour)
+		}
+		x.store.saved, x.store.broken = nil, broken
+		code, out := x.do(asPerson, "POST", "/api/v1/release-requests/"+r.ID+"/approvals", `{"decision":"approve"}`)
+		if want := map[bool]int{true: 200, false: 503}[broken == ""]; code != want || strings.Contains(out, errDisk.Error()) {
+			t.Error(broken, code, out)
+		}
+		if x.store.has("Answer") != (broken == "") {
+			t.Error(broken, "saved:", x.store.saved)
+		}
+	}
+}
+
+// A grant whose answer was lost is sent again only when the approvals still count.
+func TestGrantIsNotSentAgainWithoutTheDatabase(t *testing.T) {
+	x := newRig(t)
+	r := x.pending()
+	r.Decision.Approvals, r.Decision.Obligations = 1, []string{policy.HumanApproval}
+	for _, c := range []struct {
+		broken string
+		code   int
+		grant  bool
+	}{{"", 200, true}, {"", 200, true}, {"StillApproved", 503, false}} {
+		x.store.broken = c.broken
+		if code, out := x.do(asGateway, "GET", "/api/v1/gateways/gw/grants", ""); code != c.code || strings.Contains(out, `"payload"`) != c.grant {
+			t.Error(c.broken, code, out)
+		}
+	}
+}
+
+func TestAnswerIsRefused(t *testing.T) {
+	x := newRig(t)
+	r, o := x.pending(), x.s.organisations["org"]
+	r.Status, r.Decision.ApprovalMinutes = store.StatusWaiting, 60
+	x.store.saved = nil
+	is := func(code int, text string) {
+		t.Helper()
+		if got, out := x.do(asPerson, "POST", "/api/v1/release-requests/"+r.ID+"/approvals", `{"decision":"approve"}`); got != code || !strings.Contains(out, text) {
+			t.Error(got, out)
+		}
+	}
+	x.store.broken = "unsure Answer"
+	is(503, "OUTCOME_UNKNOWN")
+	x.store.broken = ""
+	o.turn <- struct{}{} // another request decides
+	is(503, "")
+	o.unlock()
+	rules := o.Rules
+	o.Rules = nil
+	is(503, "UNAVAILABLE")
+	o.Rules = rules
+	// The same ID at another identity provider is another person.
+	r.Status, r.Approvals = store.StatusPending, []store.Approval{{Time: time.Now(), Issuer: "https://other", Person: "ana"}}
+	is(409, "NOT_WAITING")
+	r.Approvals[0].Issuer = "https://idp"
+	is(200, "")
+	r.Status = store.StatusRejected
+	is(409, "NOT_WAITING")
+	if len(x.store.saved) > 0 {
+		t.Error("saved:", x.store.saved)
 	}
 }

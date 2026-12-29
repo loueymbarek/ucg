@@ -46,7 +46,6 @@ type (
 )
 
 const (
-	pendingLife   = 10 * time.Minute    // how long an allowed request waits for its gateway
 	resultWait    = 2 * time.Hour       // after this, a missing result is shown as unknown
 	turnWait      = 5 * time.Second     // how long a request waits for the ones before it
 	policyWarning = 14 * 24 * time.Hour // how long before its end the log warns
@@ -287,9 +286,9 @@ func (s *Server) view(r *Release) Release {
 	return v
 }
 
-// late reports whether r waited too long for its gateway.
+// late reports whether r waited too long for people or for its gateway.
 func late(r *Release, now time.Time) bool {
-	return r.Status == store.StatusPending && !now.Before(r.Created.Add(pendingLife))
+	return (r.Status == store.StatusPending || r.Status == store.StatusWaiting) && !now.Before(r.Until())
 }
 
 // settle saves that the late ones of these releases are expired, before anybody
@@ -317,10 +316,13 @@ func expireLate(ctx context.Context, o *organisation, rel *Release, now time.Tim
 	if !late(rel, now) {
 		return nil
 	}
+	if rel.Status == store.StatusWaiting {
+		return expire(ctx, o, rel, "not enough people approved this release in time; nothing was deployed")
+	}
 	return expire(ctx, o, rel, "the deployment gateway did not collect the grant in time; nothing was deployed")
 }
 
-// expire ends a pending release. If it is not pending any more, rel becomes what it is now.
+// expire ends a release that waits. If it does not wait any more, rel becomes what it is now.
 func expire(ctx context.Context, o *organisation, rel *Release, reason string) error {
 	err := o.Store.Expire(ctx, rel.ID, reason)
 	if errors.Is(err, store.ErrNotFound) {
@@ -479,20 +481,34 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if o.Rules.Expired(rel.Created) {
 		rel.Decision = o.Rules.Denied(q.Environment)
-	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level}); err != nil {
+	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level, StarterKnown: who.identity.KnowsStarter()}); err != nil {
 		s.log(r.Context(), o, "POLICY ERROR: the request is denied", err, "id", rel.ID)
-		rel.Decision.Allow, rel.Decision.WouldDeny = false, false
+		rel.Decision.Allow, rel.Decision.WouldDeny, rel.Decision.Obligations = false, false, nil
 	}
 	if rel.Decision.Allow {
 		rel.Status, rel.Gateway = store.StatusPending, o.Rules.Environments[q.Environment].Gateway
+		if rel.Decision.Waits() {
+			rel.Status = store.StatusWaiting
+		}
 		if rel.Gateway == "" || rel.Decision.Version == "" {
 			fail(w, 503, "UNAVAILABLE", "no gateway or policy version for this environment; nothing was authorized")
 			return
 		}
-		n, err := o.Store.Unfinished(r.Context(), who.id, rel.Created.Add(-pendingLife), rel.Created)
+		list, err := o.Store.Unfinished(r.Context(), who.id, rel.Created)
 		if err != nil {
 			s.unavailable(w, r, o, err)
 			return
+		}
+		n := len(list)
+		for _, old := range list {
+			if !late(old, rel.Created) {
+				continue
+			}
+			n--
+			if err := expireLate(r.Context(), o, old, rel.Created); err != nil {
+				s.unavailable(w, r, o, err)
+				return
+			}
 		}
 		if n >= maxUnfinished {
 			refuse(429, "TOO_MANY_RELEASES", fmt.Sprintf("this pipeline has %d releases that are not finished; try again later", n), "", fmt.Sprintf("%d releases are not finished; environment %s, artifact %s", n, q.Environment, q.Artifact))
@@ -515,6 +531,7 @@ func (s *Server) accepted(w http.ResponseWriter, status int, o *organisation, re
 	if rel.Identity != nil {
 		ticket = o.ticket(&rel)
 	}
+	rel.Approvals = nil
 	reply(w, status, struct {
 		Release
 		ReadToken string `json:"read_token,omitempty"`
@@ -558,7 +575,9 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.settle(w, r, o, rel) {
-		reply(w, 200, s.view(rel))
+		v := s.view(rel)
+		v.Approvals = nil // the job log does not need the names of people
+		reply(w, 200, v)
 	}
 }
 
@@ -642,17 +661,24 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, o, err)
 		return
 	}
+	waiting, err := o.Store.Waiting(r.Context(), id)
+	if err != nil {
+		s.unavailable(w, r, o, err)
+		return
+	}
+	// Those who waited too long end here, also when nobody looks at them.
+	waiting = slices.DeleteFunc(waiting, func(rel *Release) bool { return !late(rel, now) })
 	keys, err := s.cfg.Keys.load()
 	if err != nil {
 		s.unavailable(w, r, o, err)
 		return
 	}
 	out, size, changed := []grant.Envelope{}, 0, 0
-	for _, rel := range open {
+	for _, rel := range append(open, waiting...) {
 		if size > maxAnswer || changed >= maxNew {
 			break // the gateway gets the others next time, or when it has reported some of these
 		}
-		if rel.Status == store.StatusPending {
+		if rel.Status == store.StatusPending || rel.Status == store.StatusWaiting {
 			changed++
 		}
 		// Nobody may have asked for it. Later the clock could go back, and then it would wait again.
@@ -675,13 +701,28 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 					s.unavailable(w, r, o, err)
 					return
 				}
-				s.cfg.Log.Warn("release stopped: its pipeline key was revoked, or its pipeline left the policy", "organisation", o.name, "id", rel.ID, "key", rel.KeyID)
+				s.cfg.Log.Warn("release stopped", "reason", stopped, "organisation", o.name, "id", rel.ID, "key", rel.KeyID)
 			}
 			continue
 		}
 		g := rel.Grant
 		if rel.Status == store.StatusPending && !o.Rules.Expired(now) {
-			if g, err = s.issue(r.Context(), o, rel, id, epoch, now); err != nil {
+			g, err = s.issue(r.Context(), o, rel, id, epoch, now)
+			if errors.Is(err, store.ErrNotApproved) {
+				g, err = nil, expire(r.Context(), o, rel, err.Error()+"; nothing was deployed")
+			}
+			if err != nil {
+				s.unavailable(w, r, o, err)
+				return
+			}
+		}
+		if rel.Status == store.StatusDeploying && rel.Decision.Waits() {
+			// The first answer may be lost. It is not sent again after a person lost the right.
+			err := o.Store.StillApproved(r.Context(), rel)
+			if errors.Is(err, store.ErrNotApproved) {
+				continue
+			}
+			if err != nil {
 				s.unavailable(w, r, o, err)
 				return
 			}

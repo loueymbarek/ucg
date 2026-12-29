@@ -14,12 +14,12 @@ func TestDecide(t *testing.T) {
 		in           Input
 		allow, would bool
 	}{
-		{Input{"pay", "production", 2}, true, false},
-		{Input{"pay", "production", 1}, false, false}, // AT-020
-		{Input{"pay", "trial", 1}, true, true},
-		{Input{"other", "production", 4}, false, false},
-		{Input{"other", "trial", 4}, false, false},
-		{Input{"pay", "nowhere", 4}, false, false},
+		{Input{Project: "pay", Environment: "production", Level: 2}, true, false},
+		{Input{Project: "pay", Environment: "production", Level: 1}, false, false}, // AT-020
+		{Input{Project: "pay", Environment: "trial", Level: 1}, true, true},
+		{Input{Project: "other", Environment: "production", Level: 4}, false, false},
+		{Input{Project: "other", Environment: "trial", Level: 4}, false, false},
+		{Input{Project: "pay", Environment: "nowhere", Level: 4}, false, false},
 	} {
 		d, err := r.Decide(context.Background(), c.in)
 		if err != nil || d.Allow != c.allow || d.WouldDeny != c.would || d.Version == "" || (!d.Allow && len(d.Reasons) == 0) {

@@ -3,15 +3,16 @@
 A person who [signs in](sign-in.md) can do nothing until an owner gives them a role. A role belongs to one
 organisation, and comes with a list of projects or with all projects.
 
-| Role | Members | Audit record | Releases |
-|---|---|---|---|
-| `tenant-owner` | yes | yes | all projects |
-| `security-admin` | – | yes | all projects |
-| `auditor` | – | only with all projects | own projects |
-| `security-analyst`, `platform-engineer`, `developer` | – | – | own projects |
-| `billing-viewer` | – | – | – (costs come in step 7) |
+| Role | Members | Audit record | Releases | Can approve |
+|---|---|---|---|---|
+| `tenant-owner` | yes | yes | all projects | yes |
+| `security-admin` | – | yes | all projects | yes |
+| `auditor` | – | only with all projects | own projects | – |
+| `platform-engineer` | – | – | own projects | own projects |
+| `security-analyst`, `developer` | – | – | own projects | – |
+| `billing-viewer` | – | – | – (costs come in step 7) | – |
 
-"Releases" means reading them. Approving releases comes in step 2.
+"Releases" means reading them. "Can approve" also needs a list of environments, which an owner gives: [approvals.md](approvals.md).
 
 ## The first owner
 
@@ -32,6 +33,7 @@ Owners use the API with the session cookie of their browser. There are no pages 
 |---|---|
 | `GET /api/v1/members` | List the members |
 | `PUT /api/v1/members/<ID>` | `{"role":"developer","projects":["payments"]}` or `{"role":"auditor","all_projects":true}` |
+| `POST /api/v1/release-requests/<release>/approvals` | [Approve or reject](approvals.md) |
 | `DELETE /api/v1/members/<ID>` | Take the role away and end all sessions of the person |
 | `GET /api/v1/release-requests?limit=50&before=<release>` | Newest releases of the person's projects |
 | `GET /api/v1/release-requests/<release>` | One release |

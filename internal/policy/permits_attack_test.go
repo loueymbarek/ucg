@@ -27,7 +27,7 @@ func TestAttackPermitsAgreesWithRego(t *testing.T) {
 			}
 			slices.Sort(projects)
 			projects = slices.Compact(projects)
-			e := policyfile.Environment{Gateway: "g", Projects: projects, MinLevel: 1 + rand.IntN(4), Mode: []string{"enforce", "observe", "warn", "canary"}[rand.IntN(4)]}
+			e := policyfile.Environment{Gateway: "g", Projects: projects, MinLevel: 1 + rand.IntN(4), Mode: []string{"enforce", "observe", "warn", "canary"}[rand.IntN(4)], Approvals: rand.IntN(3)}
 			if e.Mode == "canary" && len(projects) > 0 {
 				e.Canary = projects[:1+rand.IntN(len(projects))]
 			}
@@ -39,13 +39,25 @@ func TestAttackPermitsAgreesWithRego(t *testing.T) {
 			continue // a name that is not allowed
 		}
 		for range 200 {
-			in := Input{pick(odd), pick(odd), levels[rand.IntN(len(levels))]}
+			in := Input{pick(odd), pick(odd), levels[rand.IntN(len(levels))], rand.IntN(2) == 0}
 			d, err := r.Decide(context.Background(), in)
 			if err != nil {
 				t.Fatal(string(doc), in, err)
 			}
 			if got := r.Permits(in.Project, in.Environment, "g", in.Level) == nil; got != d.Allow {
 				t.Fatal("disagree", string(doc), in, "rego", d.Allow, "permits", got)
+			}
+			// The approvals, written again: how many, and whether the release waits for them.
+			e := r.Environments[in.Environment]
+			need := 0
+			if slices.Contains(e.Projects, in.Project) && e.Approvals > 0 {
+				if need = e.Approvals; !in.StarterKnown {
+					need = 2
+				}
+			}
+			waits := d.Allow && need > 0 && e.Enforces(in.Project)
+			if d.Approvals != need || waits != slices.Equal(d.Obligations, []string{HumanApproval}) || !waits && d.Obligations != nil || waits && d.WouldDeny || need > 0 && d.Allow && !waits && !d.WouldDeny {
+				t.Fatal("approvals", string(doc), in, d)
 			}
 			if d.Allow {
 				allowed++

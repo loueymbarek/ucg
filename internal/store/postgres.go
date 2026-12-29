@@ -54,6 +54,8 @@ type event struct {
 	Person     *signed         `json:"person,omitempty"`
 	Member     *memberChange   `json:"member,omitempty"`
 	Reason     string          `json:"reason,omitempty"`         // of an expired release
+	Approval   *Approval       `json:"approval,omitempty"`       // or a rejection
+	Enough     bool            `json:"enough,omitempty"`         // with this approval, the release can go
 	Number     string          `json:"correlation_id,omitempty"` // of a ledger_rollback; a Refusal has its own
 }
 
@@ -235,7 +237,7 @@ func restricted(ctx context.Context, c *pgx.Conn) error {
 				has_table_privilege(r.oid, t.oid, 'TRUNCATE, TRIGGER')
 				or relname not in ('sessions', 'members') and has_table_privilege(r.oid, t.oid, 'DELETE')
 				or exists (select from pg_attribute where attrelid = t.oid and attnum > 0 and not attisdropped and has_column_privilege(r.oid, t.oid, attnum, 'UPDATE')
-					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope',
+					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope', 'releases.approvals',
 						'gateways.epoch', 'gateways.seq', 'gateways.head', 'sessions.used'))
 				or relname in ('organisations', 'schema_migrations') and has_any_column_privilege(r.oid, t.oid, 'INSERT'))))),
 		exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and relname <> 'schema_migrations' and not (
@@ -455,17 +457,17 @@ func (o *Organisation) change(ctx context.Context, decide func() (*event, error)
 // ---- reading
 
 const columns = `select id, pipeline_key_id, coalesce(idempotency_key, ''), body_sha256, assurance_level, request, decision, gateway, created, status, reason,
-	coalesce(grant_id, ''), coalesce(grant_epoch, ''), grant_expires, grant_envelope, identity from releases `
+	coalesce(grant_id, ''), coalesce(grant_epoch, ''), grant_expires, grant_envelope, identity, approvals from releases `
 
 func scan(row pgx.Row) (*Release, error) {
 	var (
 		r                           Release
 		g                           Grant
 		request, decision, envelope []byte
-		identity                    []byte
+		identity, approvals         []byte
 		expires                     *time.Time
 	)
-	err := row.Scan(&r.ID, &r.KeyID, &r.IdempotencyKey, &r.BodyHash, &r.Level, &request, &decision, &r.Gateway, &r.Created, &r.Status, &r.Reason, &g.ID, &g.Epoch, &expires, &envelope, &identity)
+	err := row.Scan(&r.ID, &r.KeyID, &r.IdempotencyKey, &r.BodyHash, &r.Level, &request, &decision, &r.Gateway, &r.Created, &r.Status, &r.Reason, &g.ID, &g.Epoch, &expires, &envelope, &identity, &approvals)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -476,6 +478,9 @@ func scan(row pgx.Row) (*Release, error) {
 	err = errors.Join(json.Unmarshal(request, &r.Request), json.Unmarshal(decision, &r.Decision))
 	if identity != nil {
 		err = errors.Join(err, json.Unmarshal(identity, &r.Identity))
+	}
+	if approvals != nil {
+		err = errors.Join(err, json.Unmarshal(approvals, &r.Approvals))
 	}
 	if expires != nil {
 		g.Expires = expires.UTC()
@@ -532,12 +537,27 @@ func (o *Organisation) Open(ctx context.Context, gateway string, now time.Time) 
 	return list, nil
 }
 
-func (o *Organisation) Unfinished(ctx context.Context, keyID string, created, now time.Time) (n int, err error) {
+func (o *Organisation) Waiting(ctx context.Context, gateway string) (list []*Release, err error) {
 	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
-		return tx.QueryRow(ctx, `select count(*) from releases where pipeline_key_id = $1
-			and (status = 'pending' and created > $2 or status = 'deploying' and grant_expires > $3)`, keyID, created, now).Scan(&n)
+		list, err = releases(ctx, tx, "where gateway = $1 and status = 'waiting_approval' order by requested_seq limit 100", gateway)
+		return err
 	})
-	return n, err
+	if err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func (o *Organisation) Unfinished(ctx context.Context, keyID string, now time.Time) (list []*Release, err error) {
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		list, err = releases(ctx, tx, `where pipeline_key_id = $1 and (status in ('pending', 'waiting_approval') or status = 'deploying' and grant_expires > $2)
+			order by requested_seq desc limit 100`, keyID, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return list, nil
 }
 
 func releases(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]*Release, error) {
@@ -589,7 +609,12 @@ func (o *Organisation) AddGrant(ctx context.Context, r *Release, g Grant) error 
 	if err != nil {
 		return err
 	}
-	return o.tx(ctx, &event{Type: "granted", ID: r.ID, GrantID: g.ID, Epoch: g.Epoch, Expires: &g.Expires, Envelope: &g.Envelope}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+	return o.change(ctx, func() (*event, error) {
+		if r.Decision.Waits() && !o.enough(r, r.Approvals) {
+			return nil, ErrNotApproved
+		}
+		return &event{Type: "granted", ID: r.ID, GrantID: g.ID, Epoch: g.Epoch, Expires: &g.Expires, Envelope: &g.Envelope}, nil
+	}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		// Never grant what the audit record does not say was requested and allowed.
 		var requested int64
 		err := tx.QueryRow(ctx, `update releases set status = 'deploying', grant_id = $2, grant_epoch = $3, grant_expires = $4, grant_envelope = $5
@@ -604,17 +629,21 @@ func (o *Organisation) AddGrant(ctx context.Context, r *Release, g Grant) error 
 		if err != nil {
 			return err
 		}
+		asked := *r
+		if r.Decision.Waits() {
+			asked.Status, asked.Approvals = StatusWaiting, nil
+		}
 		var ev event
-		if err := json.Unmarshal(e.Data, &ev); err != nil || !e.Intact() || ev.Type != "requested" || ev.Release == nil || !same(ev.Release, r) {
+		if err := json.Unmarshal(e.Data, &ev); err != nil || !e.Intact() || ev.Type != "requested" || ev.Release == nil || !same(ev.Release, asked) {
 			return fmt.Errorf("%w: release %s is not what was requested", ErrCorrupt, r.ID)
 		}
-		return nil
+		return approved(ctx, tx, r)
 	})
 }
 
 func (o *Organisation) Expire(ctx context.Context, id, reason string) error {
 	return o.tx(ctx, &event{Type: "expired", ID: id, Reason: reason}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
-		tag, err := tx.Exec(ctx, "update releases set status = 'expired', reason = $2 where id = $1 and status = 'pending'", id, reason)
+		tag, err := tx.Exec(ctx, "update releases set status = 'expired', reason = $2 where id = $1 and status in ('pending', 'waiting_approval')", id, reason)
 		if err == nil && tag.RowsAffected() != 1 {
 			err = ErrNotFound
 		}
@@ -686,7 +715,7 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.E
 		}
 		ev, err := decode(e)
 		// A chain that was copied from another organisation names that one.
-		if !e.Follows(o.seq, o.head) || err != nil || !apply(ev, want, positions) || !o.admin.note(ev, e.Time) || ev.Type == "organisation_added" && ev.Tenant != o.id {
+		if !e.Follows(o.seq, o.head) || err != nil || !apply(e.Seq, ev, want, positions) || !o.admin.note(ev, e.Time) || ev.Type == "organisation_added" && ev.Tenant != o.id {
 			return fmt.Errorf("%w: audit event %d", ErrCorrupt, o.seq+1)
 		}
 		o.seq, o.head = e.Seq, e.Hash
@@ -749,7 +778,7 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.E
 }
 
 // apply repeats what an event did. It reports false when that is impossible.
-func apply(ev event, releases map[string]*Release, positions map[string]Position) bool {
+func apply(seq uint64, ev event, releases map[string]*Release, positions map[string]Position) bool {
 	switch ev.Type {
 	case "requested":
 		if ev.Release == nil || ev.Release.ID == "" || releases[ev.Release.ID] != nil {
@@ -763,9 +792,23 @@ func apply(ev event, releases map[string]*Release, positions map[string]Position
 			return false
 		}
 		r.Status, r.Grant = StatusDeploying, &Grant{ev.GrantID, ev.Epoch, *ev.Expires, *ev.Envelope}
+	case "approved", "rejected":
+		r := releases[ev.ID]
+		if r == nil || r.Status != StatusWaiting || ev.Approval == nil {
+			return false
+		}
+		if ev.Type == "rejected" {
+			r.Status, r.Reason = StatusRejected, ev.Approval.rejection()
+			break
+		}
+		a := *ev.Approval
+		a.Event = seq
+		if r.Approvals = append(r.Approvals, a); ev.Enough {
+			r.Status = StatusPending
+		}
 	case "expired":
 		r := releases[ev.ID]
-		if r == nil || r.Status != StatusPending {
+		if r == nil || r.Status != StatusPending && r.Status != StatusWaiting {
 			return false
 		}
 		r.Status, r.Reason = StatusExpired, ev.Reason

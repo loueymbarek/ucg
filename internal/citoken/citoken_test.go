@@ -443,3 +443,25 @@ func TestManyAtOnce(t *testing.T) {
 	close(hold)
 	wg.Wait()
 }
+
+// When the policy names the claim that says who started the run, a token must have it.
+// Otherwise a release of an unknown person would look like one of somebody else.
+func TestStarter(t *testing.T) {
+	i, _, c := start(t)
+	set := settings(i)
+	set.Claims.Starter = "user_id"
+	s, err := New(set, c.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]any{"7": "7", "a number": 7, "missing": nil, "empty": "", "a list": []string{"7"}, "a new line": "7\n", "turned text": "7\u202e", "long": strings.Repeat("7", 201)} {
+		m := i.Claims(audience, c.t)
+		if m["user_id"] = v; v == nil {
+			delete(m, "user_id")
+		}
+		got, err := s.Verify(context.Background(), i.Token(m))
+		if good := name == "7" || name == "a number"; good && (err != nil || got.Starter != "7") || !good && (!isRefused(err) || got != (Token{})) {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+	}
+}

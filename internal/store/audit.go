@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -455,6 +458,9 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 		}
 		if i := r.Identity; i != nil {
 			detail = append(detail, "proved by "+i.CISystem+" "+i.Issuer+": project "+i.Project, "branch "+i.Branch, "pipeline file "+i.PipelineFile)
+			if i.KnowsStarter() {
+				detail = append(detail, "started by "+i.StarterClaim+":"+i.Starter)
+			}
 			if i.TokenID != "" {
 				detail = append(detail, "token "+i.TokenID)
 			}
@@ -463,20 +469,38 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 		if r.Decision.Allow {
 			decision = "allowed"
 		}
+		if r.Decision.Waits() {
+			decision = "needs approval"
+		}
 		reasons, mode := []string{fmt.Sprintf("assurance level L%d", r.Level)}, r.Decision.Mode
 		if mode != "" { // not in records of older versions, or for an unknown environment
 			reasons = append(reasons, fmt.Sprintf("needed L%d", r.Decision.MinLevel), "mode "+mode)
+		}
+		if n := r.Decision.Approvals; r.Decision.Waits() {
+			reasons = append(reasons, fmt.Sprintf("%d approval%s within %d minutes", n, strings.Repeat("s", n-1), r.Decision.ApprovalMinutes))
 		}
 		reasons = append(reasons, r.Decision.Reasons...)
 		if r.Decision.WouldDeny {
 			if mode == "" {
 				mode = "observe" // older versions had no other
 			}
-			reasons = append(reasons, "allowed only by "+mode+" mode: enforce mode would deny it")
+			reasons = append(reasons, "allowed only by "+mode+" mode: enforce mode would not")
 		}
 		return []AuditEvent{line(pipeline(r.KeyID), "requested", "release "+r.ID, detail...), line("policy "+r.Decision.Version, decision, "release "+r.ID, reasons...)}
 	case "granted":
 		return one(line("server", "grant issued", "grant "+ev.GrantID, "for gateway "+releases[ev.ID].gateway, releases[ev.ID].proved(), "valid until "+ev.Expires.UTC().Format(time.RFC3339)))
+	case "approved", "rejected":
+		a, detail := ev.Approval, []string{}
+		if a.Account != "" {
+			detail = append(detail, "account "+a.Account)
+		}
+		if a.Comment != "" {
+			detail = append(detail, "comment: "+strconv.Quote(a.Comment))
+		}
+		if ev.Enough {
+			detail = append(detail, "enough approvals")
+		}
+		return one(line(visitor(a.Person), ev.Type, "release "+ev.ID, append(detail, releases[ev.ID].proved(), "identity provider "+a.Issuer)...))
 	case "expired":
 		return one(line("server", "not deployed", "release "+ev.ID, ev.Reason, releases[ev.ID].proved()))
 	case "result":
@@ -488,7 +512,11 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 	case "refused":
 		r := ev.Refusal
 		if r.Issuer != "" && r.Code != "" {
-			return one(line(visitor(r.Person), "refused", r.Detail, r.Code))
+			detail := []string{r.Code}
+			if r.Level != 0 {
+				detail = append(detail, origin{level: r.Level}.proved())
+			}
+			return one(line(visitor(r.Person), "refused", r.Detail, detail...))
 		}
 		if r.Issuer != "" {
 			return one(line(visitor(r.Person), "sign-in refused", "organisation "+o.id, r.Detail, "identity provider "+r.Issuer))
@@ -535,7 +563,14 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 		if !m.AllProjects {
 			scope = "projects " + strings.Join(m.Projects, " ")
 		}
-		return one(line(by, "member changed", "person "+m.Subject, "role "+string(m.Role), scope, "identity provider "+m.Issuer))
+		detail := []string{"role " + string(m.Role), scope}
+		if len(m.Approves) > 0 {
+			detail = append(detail, "approves "+strings.Join(m.Approves, " "))
+		}
+		for _, issuer := range slices.Sorted(maps.Keys(m.Accounts)) {
+			detail = append(detail, "account at "+issuer+" "+m.Accounts[issuer])
+		}
+		return one(line(by, "member changed", "person "+m.Subject, append(detail, "identity provider "+m.Issuer)...))
 	case "signed_in", "signed_out":
 		p, action := ev.Person, strings.Replace(ev.Type, "_", " ", 1)
 		return one(line(visitor(p.Subject), action, "organisation "+o.id, "identity provider "+p.Issuer, fmt.Sprintf("session %.12s", p.Session)))

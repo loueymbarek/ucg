@@ -150,13 +150,17 @@ func policySign(args []string) error {
 		}
 		switch e.Mode {
 		case "observe":
-			mode = ". OBSERVE MODE: a lower level is also allowed, and only UCG shows it"
+			mode = ". OBSERVE MODE: a lower level is also allowed, approvals are not needed, and only UCG shows it"
 		case "warn":
-			mode = ". WARN MODE: a lower level is also allowed, with a warning"
+			mode = ". WARN MODE: a lower level is also allowed and approvals are not needed, with a warning"
 		case "canary":
-			mode = ". CANARY MODE: a lower level is blocked only for " + strings.Join(e.Canary, ", ")
+			mode = ". CANARY MODE: a lower level or a missing approval blocks only " + strings.Join(e.Canary, ", ")
 		}
-		fmt.Println(printable(fmt.Sprintf("  %s: %s may deploy through %s with level L%d or higher%s", name, projects, e.Gateway, e.MinLevel, mode)))
+		people := "without any approval"
+		if e.Approvals > 0 {
+			people = fmt.Sprintf("after %d approval(s) within %d minutes, and always 2 when UCG does not know who started the run", e.Approvals, e.ApprovalMinutes)
+		}
+		fmt.Println(printable(fmt.Sprintf("  %s: %s may deploy through %s with level L%d or higher, %s%s", name, projects, e.Gateway, e.MinLevel, people, mode)))
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.CISystems)) {
 		set := r.CISystems[name]
@@ -170,7 +174,7 @@ func policySign(args []string) error {
 		if set.CA != "" {
 			more += fmt.Sprintf(", with a private CA (sha256 %.16x)", sha256.Sum256([]byte(set.CA)))
 		}
-		fmt.Println(printable(fmt.Sprintf("  CI system %s: believes %s for %s, with the claims project=%s branch=%s pipeline_file=%s run=%s commit=%s%s", name, set.Issuer, set.Audience, c.Project, c.Branch, c.PipelineFile, c.Run, c.Commit, more)))
+		fmt.Println(printable(fmt.Sprintf("  CI system %s: believes %s for %s, with the claims project=%s branch=%s pipeline_file=%s run=%s commit=%s starter=%s%s", name, set.Issuer, set.Audience, c.Project, c.Branch, c.PipelineFile, c.Run, c.Commit, c.Starter, more)))
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.Pipelines)) {
 		p := r.Pipelines[name]

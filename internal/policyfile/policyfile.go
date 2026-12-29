@@ -29,6 +29,9 @@ const (
 	MaxLife = 366 * 24 * time.Hour
 	maxSkew = 5 * time.Minute // between the clocks of the signer and the server
 
+	normalWait  = 60 // minutes for the approvals
+	longestWait = 24 * 60
+
 	// Files are read before their signature is checked, so they have limits.
 	maxFile  = 4 << 20
 	maxDepth = 32
@@ -41,10 +44,13 @@ type Environment struct {
 	MinLevel int      `json:"min_level"`
 	Mode     string   `json:"mode"`             // observe, warn, canary or enforce
 	Canary   []string `json:"canary,omitempty"` // the projects that canary mode blocks already
+
+	Approvals       int `json:"approvals"`                  // how many people must approve a release, at most 2
+	ApprovalMinutes int `json:"approval_minutes,omitempty"` // how long a release waits for them; Load fills it in
 }
 
-// Enforces reports whether a level that is too low blocks this project. Every mode
-// that is not known blocks.
+// Enforces reports whether a level that is too low blocks this project, and whether its
+// releases wait for approvals. Every mode that is not known does both.
 func (e Environment) Enforces(project string) bool {
 	switch e.Mode {
 	case "observe", "warn":
@@ -249,6 +255,10 @@ func Load(doc []byte) (*Policy, error) {
 			return nil, fmt.Errorf("policy: environment %s: mode must be observe, warn, canary or enforce", name)
 		case (e.Mode == "canary") != (len(e.Canary) > 0) || e.Mode != "canary" && e.Canary != nil:
 			return nil, fmt.Errorf("policy: environment %s: canary mode needs the list \"canary\" with the projects to block, and no other mode has it", name)
+		case e.Approvals < 0 || e.Approvals > 2:
+			return nil, fmt.Errorf("policy: environment %s: approvals must be 0, 1 or 2", name)
+		case e.ApprovalMinutes < 0 || e.ApprovalMinutes > longestWait || e.ApprovalMinutes > 0 && e.Approvals == 0:
+			return nil, fmt.Errorf("policy: environment %s: approval_minutes must be 1 to %d, and needs approvals", name, longestWait)
 		}
 		for i, p := range e.Canary {
 			if !slices.Contains(e.Projects, p) || slices.Contains(e.Canary[:i], p) {
@@ -259,6 +269,10 @@ func Load(doc []byte) (*Policy, error) {
 			if !ids.ValidName(p) {
 				return nil, fmt.Errorf("policy: environment %s: invalid project name %q", name, p)
 			}
+		}
+		if e.Approvals > 0 && e.ApprovalMinutes == 0 {
+			e.ApprovalMinutes = normalWait
+			r.Environments[name] = e
 		}
 	}
 	if err := r.checkPipelines(); err != nil {

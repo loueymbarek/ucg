@@ -14,21 +14,22 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-134, SEC-023 pipelines prove who they are | Done and tested with real identity tokens of GitLab CE 19.7.0 and Jenkins 2.580.3 ([identity.md](identity.md)). GitHub Actions: the test runs in this repository on each push, see the job `identity` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-137, 038 levels, modes and policy history | Done and tested: observe, warn, canary (named projects) and enforce, on the server and on the gateway; every used policy is in the audit record ([policy.md](policy.md)). A report to download comes later |
-| FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and obligations; no obligation exists yet ([policy.md](policy.md)) |
+| FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and one obligation, the approval ([policy.md](policy.md)) |
 | FR-035 signed policies | Done and tested; one signature for each organisation, with an end date. Nobody has to approve a policy yet |
 | FR-036 CI cannot change policies | Done: no API changes a policy, and the signing key is not on the server |
 | FR-009 audit record | Done for everything that exists: keys, policy, requests, grants, results, refusals and sign-ins |
-| FR-109 timeline of a release | Done with `ucg-server audit timeline`; approvals and detections join when they exist |
+| FR-109 timeline of a release | Done with `ucg-server audit timeline`; with approvals; detections join when they exist |
 | FR-150 export of the audit record | Not started; `ucg-server audit verify` checks it |
 | FR-001, 002 several organisations | Done and tested, in the database and through the API |
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
 | FR-130 one organisation at first, more later | Done in the database; `ucg-server organisation add` |
 | FR-008 organisation from the verified identity | Done and tested for pipeline keys, gateway certificates and people |
 | FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). Rights come from roles |
-| FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals come in step 2 |
+| FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals: see FR-145 |
+| FR-145 approvals | Done and tested: one or two people, nobody approves their own release, with roles and environments ([approvals.md](approvals.md)). No page and no message to people yet |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 | SEC-014 signing keys | Encrypted with a passphrase, for the CA, policies and grants ([keys.md](keys.md)). No hardware module, and no command that replaces a key of a running server |
-| SEC-024 warning for a weak policy | Done, when signing and in the log of the start. It always warns now: evidence and approvals cannot be required yet |
+| SEC-024 warning for a weak policy | Done, when signing and in the log of the start. It always warns now: evidence cannot be required yet |
 | Section 6.5 API contract | Done: `contracts/openapi.json`, compared with every answer in the tests. Not compared: which error codes belong to which address |
 | Section 10.4 checks on every change | Partly: formatting, tests, known weaknesses and secrets run on GitHub. Containers, their scan and an SBOM come with the first release |
 
@@ -36,6 +37,8 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 
 - **Anyone who steals a registered key (L1)** can request a release of any artifact in the gateway's registry folder until the key is
   revoked. A stolen identity token (L2) can do the same for its project, but only until it ends.
+- The gateway cannot check that people approved a release, and UCG knows who started the run, not who wrote the code
+  ([approvals.md](approvals.md)).
 - UCG does not know who may push to the branch that the policy names, or change the Jenkins job. That comes with L3.
 - **No artifact signatures yet.** A compromised server could approve another file with
   the registered name if an attacker can also write to the artifact folder.

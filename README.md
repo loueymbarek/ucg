@@ -65,7 +65,7 @@ The steps for each are in [docs/pipelines.md](docs/pipelines.md).
 
 One server can serve several organisations: see [docs/organisations.md](docs/organisations.md).
 People sign in with the identity provider of their organisation: see [docs/sign-in.md](docs/sign-in.md)
-and [docs/roles.md](docs/roles.md).
+and [docs/roles.md](docs/roles.md). They can approve releases: see [docs/approvals.md](docs/approvals.md).
 
 **The gate only works if the pipeline has no other way in.** Remove production
 passwords from your CI variables and change them.
@@ -77,7 +77,7 @@ passwords from your CI variables and change them.
 | 0 | Deployed (or accepted, with `-wait=false`) |
 | 2 | The request itself is wrong |
 | 10 | Denied |
-| 11 | Reserved: waiting for approval |
+| 11 | People did not approve it in time ([docs/approvals.md](docs/approvals.md)). It can still be deployed when they approve later |
 | 12 | Not deployed: blocked or failed at the gateway |
 | 13 | Result unknown, for example because an answer was lost or the key was revoked meanwhile: check before you ask again |
 | 20 | UCG is not available; nothing new was authorized |

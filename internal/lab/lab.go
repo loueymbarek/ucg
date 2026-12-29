@@ -107,9 +107,10 @@ func New(dir string) (l *Lab, err error) {
 	if l.Database, err = storetest.New(); err != nil {
 		return nil, err
 	}
+	db := l.Database // an error clears l
 	defer func() {
 		if err != nil {
-			l.Database.Remove()
+			db.Remove()
 		}
 	}()
 	if err := store.Migrate(context.Background(), l.Database.Owner, storetest.ServerUser, "lab-org"); err != nil {

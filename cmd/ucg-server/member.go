@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"guardian/internal/roles"
 	"guardian/internal/server"
@@ -22,6 +23,19 @@ func memberAdd(args []string) error {
 	path := fs.String("config", "server.json", "configuration file")
 	org := fs.String("organisation", "", "organisation; not needed when the server has only one")
 	subject := fs.String("owner", "", "fixed ID of the person at the identity provider; the page after sign-in shows it")
+	approves := fs.String("approves", "", "environments whose releases the person may approve, with commas between them")
+	accounts := map[string]string{}
+	fs.Func("account", "who the person is in a CI system, as issuer=claim:value, such as https://gitlab.example.com=user_id:42 (can be repeated)", func(s string) error {
+		issuer, name, ok := strings.Cut(s, "=")
+		if !ok {
+			return errors.New("use issuer=claim:value")
+		}
+		if accounts[issuer] != "" {
+			return errors.New("-account twice for the same issuer")
+		}
+		accounts[issuer] = name
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -55,10 +69,17 @@ func memberAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	m := store.Member{Issuer: provider.Issuer, Subject: *subject, Grant: roles.Grant{Role: roles.TenantOwner, AllProjects: true}}
+	m := store.Member{Issuer: provider.Issuer, Subject: *subject, Grant: roles.Grant{Role: roles.TenantOwner, AllProjects: true, Accounts: accounts}}
+	if *approves != "" {
+		m.Approves = strings.Split(*approves, ",")
+	}
 	if err := records.SetMember(ctx, store.By{Computer: server.ComputerUser()}, m); err != nil {
 		return err
 	}
-	fmt.Printf("%s is a tenant owner of %s. Start the server again.\n", *subject, *org)
+	fmt.Printf("%s is a tenant owner of %s", *subject, *org)
+	if len(m.Approves) > 0 {
+		fmt.Printf(", and may approve releases in %s", strings.Join(m.Approves, ", "))
+	}
+	fmt.Println(". Start the server again.")
 	return nil
 }

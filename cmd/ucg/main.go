@@ -26,6 +26,7 @@ const (
 	exitDeployed    = 0
 	exitUsage       = 2
 	exitDenied      = 10
+	exitWaiting     = 11
 	exitFailed      = 12
 	exitUnknown     = 13
 	exitUnavailable = 20
@@ -94,6 +95,7 @@ type release struct {
 		Reasons   []string `json:"reasons"`
 		WouldDeny bool     `json:"would_deny"`
 		Mode      string   `json:"mode"`
+		Approvals int      `json:"approvals"`
 		MinLevel  int      `json:"min_level"`
 	} `json:"decision"`
 }
@@ -179,6 +181,7 @@ func request(args []string, out, errw io.Writer) int {
 		c.key = rel.Ticket
 	}
 	end := time.Now().Add(*limit)
+	waited := false // for people, until now
 	for {
 		switch rel.Status {
 		case "succeeded":
@@ -187,21 +190,37 @@ func request(args []string, out, errw io.Writer) int {
 		case "denied":
 			fmt.Fprintln(errw, "denied:", strings.Join(rel.Decision.Reasons, "; "))
 			return exitDenied
+		case "rejected":
+			fmt.Fprintln(errw, "denied:", harmless(rel.Reason))
+			return exitDenied
 		case "failed":
-			fmt.Fprintln(errw, "not deployed:", rel.Reason)
+			fmt.Fprintln(errw, "not deployed:", harmless(rel.Reason))
 			return exitFailed
 		case "unknown":
-			fmt.Fprintln(errw, "result unknown:", rel.Reason)
+			fmt.Fprintln(errw, "result unknown:", harmless(rel.Reason))
 			return exitUnknown
 		case "expired":
-			fmt.Fprintln(errw, "not deployed:", rel.Reason)
+			fmt.Fprintln(errw, "not deployed:", harmless(rel.Reason))
+			if waited {
+				return exitWaiting
+			}
 			return exitUnavailable
+		}
+		if waits := rel.Status == "waiting_approval"; waits && !waited {
+			fmt.Fprintf(out, "waiting for approval: release %s needs %d approval(s) in UCG\n", rel.ID, rel.Decision.Approvals)
+			waited = true
+		} else if !waits && waited {
+			fmt.Fprintln(out, "approved")
+			waited = false
 		}
 		if !*wait {
 			return 0
 		}
 		if time.Now().After(end) {
 			fmt.Fprintf(errw, "stopped waiting while the release was %s; it can still finish. Release: %s\n", rel.Status, rel.ID)
+			if waited {
+				return exitWaiting
+			}
 			return exitUnknown
 		}
 		time.Sleep(time.Second)
@@ -291,4 +310,12 @@ func explain(err error, w io.Writer) int {
 	}
 	fmt.Fprintln(w, "request refused:", e.Message)
 	return exitUsage
+}
+
+// harmless breaks "##vso[" and "##[", which some CI systems run as commands also in the middle of a line.
+func harmless(s string) string {
+	for strings.Contains(s, "##") {
+		s = strings.ReplaceAll(s, "##", "# #")
+	}
+	return s
 }

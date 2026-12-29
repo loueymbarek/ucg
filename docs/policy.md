@@ -14,14 +14,14 @@ UCG decides with [OPA](https://www.openpolicyagent.org). There are two parts:
 
 ## Modes: watch first, block later
 
-The mode says what happens to a release whose level is too low:
+The mode says what happens to a release whose level is too low, or that needs [approvals](approvals.md):
 
 | Mode | The release | Who sees the problem |
 |---|---|---|
 | `observe` | is allowed | the audit record, the release and the server's log. `ucg` shows nothing in the job log |
 | `warn` | is allowed | also the job log: `WARNING: enforce mode would block this release` |
-| `canary` | is blocked for the projects in `canary`, and allowed for the others | as in `warn` |
-| `enforce` | is blocked | everybody |
+| `canary` | is blocked, or waits for approvals, for the projects in `canary`, and is allowed for the others | as in `warn` |
+| `enforce` | is blocked, or waits for approvals | everybody |
 
 ```json
 "production": {"gateway": "gateway-1", "projects": ["payments", "website"], "min_level": 2,
@@ -29,7 +29,7 @@ The mode says what happens to a release whose level is too low:
 ```
 
 Start with `observe`, look for `allowed only by` in the audit record, and go one step further when nothing surprising is left. A mode only
-relaxes the level: an unknown environment, or a project that is not listed, is blocked in every mode.
+relaxes the level and the approvals: an unknown environment, or a project that is not listed, is blocked in every mode.
 **Until the mode is `enforce`, a stolen key can still deploy to the projects that are not blocked.**
 
 `ci_systems` and `pipelines` say which pipelines can prove who they are: [identity.md](identity.md).
@@ -101,7 +101,7 @@ none. The log or `new-epoch` warns when it knows none. Then sign the policy agai
 
 The gateway also refuses a level above L1 for a registered key, or for a project without a pipeline in the policy.
 
-What stays: the gateway believes the server that the identity token was checked. A server that an attacker
+What stays: the gateway believes the server that the identity token was checked, and that people approved. A server that an attacker
 controls can also hide a new policy until the old one expires, or until the gateway gets a grant with the new one.
 
 ## The decision
@@ -111,9 +111,10 @@ controls can also hide a new policy until the old one expires, or until the gate
 | `allow` | true or false |
 | `reasons` | why not, for people. The text can change |
 | `reason_codes` | the same reasons for programs. These do not change |
-| `would_deny` | true when only the mode allowed it, and enforce mode would deny it |
+| `would_deny` | true when only the mode allowed it, and enforce mode would deny it or wait for approvals |
 | `mode`, `min_level` | the mode of the environment and the level that it needs. Left out for an unknown environment |
-| `obligations` | what must also be done. None exist yet, so it is left out |
+| `obligations` | what must also be done: `HUMAN_APPROVAL`, or left out |
+| `approvals`, `approval_minutes` | how many people must approve, and how long the release waits. Left out when nobody must |
 | `policy_version` | hash of the rules and your settings together |
 
 | Code | Meaning |
@@ -121,6 +122,7 @@ controls can also hide a new policy until the old one expires, or until the gate
 | `ENVIRONMENT_UNKNOWN` | the environment is not in `policy.json` |
 | `PROJECT_NOT_ALLOWED` | the project is not listed for this environment |
 | `LEVEL_TOO_LOW` | the pipeline proved less than the environment needs |
+| `APPROVAL_MISSING` | people should approve this, but the mode does not wait for them |
 | `POLICY_EXPIRED` | the policy is too old and must be signed again |
 | `POLICY_ERROR` | the rules could not be evaluated. Look for `POLICY ERROR` in the server's log |
 

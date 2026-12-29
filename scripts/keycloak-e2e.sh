@@ -35,7 +35,7 @@ openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localho
 openssl x509 -req -in "$work/w.csr" -CA "$work/company-ca.crt" -CAkey "$work/ca.pem" -CAcreateserial -days 2 -extfile <(echo "subjectAltName=DNS:localhost") -out "$i/server/web.crt" 2>/dev/null
 jq --arg a "https://localhost:$port" '.organisations+=["client-b"] | .public_address=$a | .cert="web.crt" | .key="web.key"' "$i/server/server.json" > "$work/s"; cat "$work/s" > "$i/server/server.json"
 for o in demo client-b; do
-  echo '{"environments":{"production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce"}}}' > "$i/offline/$o/policy.json"
+  echo '{"environments":{"production":{"gateway":"site-1","projects":["payments"],"min_level":1,"mode":"enforce","approvals":1}}}' > "$i/offline/$o/policy.json"
   ucg-server policy sign "${P[@]}" -policy "$i/offline/$o/policy.json" -key "$i/offline/$o/policy-signing.key" -organisation $o -out "$i/server/organisations/$o/policy.signed.json" >/dev/null
 done
 
@@ -47,7 +47,8 @@ for o in demo client-b; do
   secret=$(openssl rand -hex 24)
   jq -n --arg o $o --arg s "$secret" --arg r "https://localhost:$port/auth/callback/$o" '{realm:$o,enabled:true,sslRequired:"all",
     clients:[{clientId:"ucg",secret:$s,publicClient:false,standardFlowEnabled:true,directAccessGrantsEnabled:false,redirectUris:[$r],attributes:{"pkce.code.challenge.method":"S256"}}],
-    users:[{username:"amira",enabled:true,emailVerified:true,email:"amira@\($o).example",firstName:"Amira",lastName:$o,credentials:[{type:"password",value:"pass-of-\($o)"}]}]}' > "$work/kc/data/import/$o.json"
+    users:[{username:"amira",enabled:true,emailVerified:true,email:"amira@\($o).example",firstName:"Amira",lastName:$o,credentials:[{type:"password",value:"pass-of-\($o)"}]},
+      {username:"karim",enabled:true,emailVerified:true,email:"karim@\($o).example",firstName:"Karim",lastName:$o,credentials:[{type:"password",value:"pass-of-karim"}]}]}' > "$work/kc/data/import/$o.json"
   (umask 077; echo "$secret" > "$i/server/organisations/$o/sign-in.secret")
   cp "$work/company-ca.crt" "$i/server/organisations/$o/"
   jq -n --arg i "https://localhost:$kport/realms/$o" '{issuer:$i,client_id:"ucg",ca:"company-ca.crt",acr_values:["1"]}' > "$i/server/organisations/$o/sign-in.json"
@@ -60,10 +61,10 @@ for _ in $(seq 240); do curl -sf --cacert "$work/company-ca.crt" "https://localh
 
 # 3. A person with a browser
 web() { local jar=$1; shift; curl -sSL --cacert "$work/company-ca.crt" -b "$work/$jar" -c "$work/$jar" "$@"; }
-login() { # cookie jar, organisation, password
+login() { # cookie jar, organisation, password, user
   local form; form=$(web "$1" "https://localhost:$port/auth/login/$2" | grep -oE 'action="[^"]+"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
   [ -n "$form" ] || fail "no sign-in page for $2"
-  web "$1" --data-urlencode username=amira --data-urlencode "password=$3" "$form"
+  web "$1" --data-urlencode "username=${4:-amira}" --data-urlencode "password=$3" "$form"
 }
 me() { web "$1" "https://localhost:$port/api/v1/me"; }
 login a demo pass-of-demo | grep -q "Amira demo, organisation demo" || fail "sign-in"
@@ -82,6 +83,20 @@ stop; ucg-server member add -config "$i/server/server.json" -organisation demo -
 web a -X PUT -d '{"role":"developer","projects":["payments"]}' "https://localhost:$port/api/v1/members/somebody" | grep -q '"developer"' || fail "add a member"
 web a "https://localhost:$port/api/v1/audit" | jq -e --arg p "person $id" '[.events[] | select(.actor == $p and .action == "member changed")] | length == 1' >/dev/null || fail "audit of members"
 echo "ok: the first owner is made on the server, and adds others through the API"
+login k demo pass-of-karim karim | grep -q "Karim demo" || fail "sign-in of karim"
+key=$(ucg-server key create -config "$i/server/server.json" -organisation demo -project payments -name e2e 2>/dev/null)
+release() { curl -sS --cacert "$work/company-ca.crt" -H "Authorization: Bearer $key" -d "{\"project\":\"payments\",\"environment\":\"production\",\"artifact\":\"file:app.tar@sha256:$(printf '%064d' 1)\"}" "https://localhost:$port/api/v1/release-requests"; }
+r=$(release); rel=$(jq -r .id <<< "$r")
+[ "$(jq -r '.status+" "+(.decision.approvals|tostring)' <<< "$r")" = "waiting_approval 2" ] || fail "a key needs two approvals: $r"
+approve() { web "$1" -d '{"decision":"approve"}' "https://localhost:$port/api/v1/release-requests/$rel/approvals" | jq -r '.status // .error.code'; }
+may='"role":"platform-engineer","all_projects":true,"approves":["production"]'
+[ "$(approve a) $(approve k)" = "NOT_ALLOWED NOT_ALLOWED" ] || fail "approved without the right"
+web a -X PUT -d "{$may}" "https://localhost:$port/api/v1/members/$(me k | jq -r .subject)" | grep -q approves || fail "give karim the right"
+web a -X PUT -d '{"role":"tenant-owner","all_projects":true,"approves":["production"]}' "https://localhost:$port/api/v1/members/$id" | grep -q OWN_APPROVALS || fail "an owner took the right alone"
+stop; ucg-server member add -config "$i/server/server.json" -organisation demo -owner "$id" -approves production >/dev/null; start
+[ "$(approve k) $(approve k) $(approve a)" = "waiting_approval waiting_approval pending" ] || fail "two people approve"
+ucg-server audit timeline -config "$i/server/server.json" -organisation demo -id "$rel" | grep -q "person $id .*approved.*enough approvals" || fail "approvals in the audit record"
+echo "ok: a release waits until two different people approve"
 login c demo pass-of-client-b >/dev/null; [ "$(me c | jq -r .error.code)" = UNAUTHENTICATED ] || fail "a wrong password"
 echo "ok: a person of client-b cannot sign in at demo"
 stop; start
@@ -97,7 +112,7 @@ login d demo pass-of-demo | grep -q "not strong enough" || fail "a password alon
 [ "$(me d | jq -r .error.code)" = UNAUTHENTICATED ] || fail "a password alone gave a session"
 echo "ok: without the required strength nobody signs in"
 ucg-server audit verify -config "$i/server/server.json" -organisation demo | grep -q "no damage found" || fail "audit"
-for w in signed_in signed_out; do [ "$(psql "$admin" -Atqc "select count(*) from ucg.audit_events where tenant_id = 'demo' and data->>'type' = '$w'")" = 1 ] || fail "audit: $w"; done
+for w in signed_in signed_out; do [ "$(psql "$admin" -Atqc "select count(*) from ucg.audit_events where tenant_id = 'demo' and data->>'type' = '$w' and data->'person'->>'subject' = '$id'")" = 1 ] || fail "audit: $w"; done
 for o in demo client-b; do ! grep -qF "$(cat "$i/server/organisations/$o/sign-in.secret")" "$work/server.log" || fail "the client secret is in the log"; done
 ! grep -qE 'eyJ|pass-of|ucg_session' "$work/server.log" || fail "a secret is in the log"
 echo "ALL SIGN-IN CHECKS WITH KEYCLOAK PASSED"

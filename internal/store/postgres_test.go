@@ -126,13 +126,18 @@ func TestRecordsSurviveReopen(t *testing.T) {
 	if l, err = p.Open(ctx, "gw-a", now.Add(time.Hour)); err != nil || len(l) != 1 || l[0].Status != StatusPending {
 		t.Fatal("a grant that expired is still open:", l, err)
 	}
-	for _, c := range []struct {
-		created, now time.Time
-		want         int
-	}{{now.Add(-time.Second), now, 2}, {now, now, 1}, {now, now.Add(time.Hour), 0}} {
-		if n, err := p.Unfinished(ctx, sample("r2").KeyID, c.created, c.now); err != nil || n != c.want {
-			t.Error(n, c, err)
+	for at, want := range map[time.Time]string{now: "r3 r2", now.Add(time.Hour): "r3"} { // newest first
+		list, err := p.Unfinished(ctx, sample("r2").KeyID, at)
+		got := ""
+		for _, r := range list {
+			got += " " + r.ID
 		}
+		if err != nil || strings.TrimSpace(got) != want {
+			t.Error(got, at, err)
+		}
+	}
+	if list, err := p.Unfinished(ctx, "another", now); err != nil || len(list) != 0 {
+		t.Error(list, err)
 	}
 }
 
@@ -372,8 +377,8 @@ func TestMigrations(t *testing.T) {
 		fill(t, o)
 		must(t, o.Close())
 		c := connectAs(t, db.Owner)
-		files := fstest.MapFS{"migrations/0009_bad.sql": {Data: []byte("create table half (); select 1/0")}}
-		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql", "migrations/0005_members.sql", "migrations/0006_expired.sql", "migrations/0007_identity.sql", "migrations/0008_policy_history.sql"} {
+		files := fstest.MapFS{"migrations/0010_bad.sql": {Data: []byte("create table half (); select 1/0")}}
+		for _, f := range []string{"migrations/0001_releases.sql", "migrations/0002_organisations.sql", "migrations/0003_complete_audit.sql", "migrations/0004_sessions.sql", "migrations/0005_members.sql", "migrations/0006_expired.sql", "migrations/0007_identity.sql", "migrations/0008_policy_history.sql", "migrations/0009_approvals.sql"} {
 			b, err := migrations.ReadFile(f)
 			must(t, err)
 			files[f] = &fstest.MapFile{Data: b}
@@ -381,7 +386,7 @@ func TestMigrations(t *testing.T) {
 		if err := migrate(ctx, c, files, "org-a"); err == nil {
 			t.Fatal("no error")
 		}
-		files["migrations/0009_bad.sql"].Data = []byte("create table half ()") // it would exist already
+		files["migrations/0010_bad.sql"].Data = []byte("create table half ()") // it would exist already
 		must(t, migrate(ctx, c, files, "org-a"))
 	})
 }

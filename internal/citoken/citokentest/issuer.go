@@ -104,7 +104,7 @@ func (i *Issuer) CA() string {
 // Claims are those of a good token.
 func (i *Issuer) Claims(audience string, now time.Time) map[string]any {
 	return map[string]any{"iss": i.Web.URL, "aud": audience, "sub": "job", "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "jti": "token-1",
-		"project_id": "42", "ref_path": "refs/heads/main", "config": "shop//.gitlab-ci.yml@refs/heads/main", "ref_protected": "true", "pipeline_id": "1001", "sha": "4f2a9c1"}
+		"project_id": "42", "ref_path": "refs/heads/main", "config": "shop//.gitlab-ci.yml@refs/heads/main", "ref_protected": "true", "pipeline_id": "1001", "sha": "4f2a9c1", "user_id": "7"}
 }
 
 // Token signs claims as this issuer does.
