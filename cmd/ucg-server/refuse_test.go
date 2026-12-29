@@ -61,7 +61,7 @@ func settings(t *testing.T, path string, change map[string]any) (undo func()) {
 func TestCommandsRefuse(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	commands := [][]string{{"init"}, {"migrate"}, {"run"}, {"encrypt"}, {"policy", "key"}, {"policy", "sign"}, {"organisation", "add"}, {"organisation", "list"},
-		{"organisation", "init"}, {"key", "create"}, {"key", "revoke"}, {"member", "add"}, {"audit", "timeline"}, {"audit", "verify"}}
+		{"organisation", "init"}, {"key", "create"}, {"key", "revoke"}, {"member", "add"}, {"audit", "timeline"}, {"audit", "verify"}, {"policy", "history"}, {"policy", "show"}}
 	for _, c := range commands {
 		refuses(t, "not defined", append(slices.Clone(c), "-wrong")...)
 		if name := strings.Join(c, " "); !strings.Contains("init encrypt policy key policy sign organisation add organisation list", name) {
@@ -399,5 +399,34 @@ func TestServerConnections(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Error("the server did not stop well:", err)
+	}
+}
+
+// Two policies that trust another CI system, or trust it in another way, never look the same.
+func TestSignShowsWhomThePolicyTrusts(t *testing.T) {
+	dir, _, _ := install(t)
+	offline := filepath.Join(dir, "offline", "my-organisation")
+	sign := func(system string) string {
+		t.Helper()
+		write(t, filepath.Join(offline, "policy.json"), `{"environments":{"production":{"gateway":"gw","projects":[],"min_level":2,"mode":"enforce"}},"ci_systems":{"gitlab":{"issuer":"https://gitlab.example",`+system+`}}}`)
+		text := shown(t, "policy", "sign", "-policy", filepath.Join(offline, "policy.json"), "-key", filepath.Join(offline, "policy-signing.key"), "-organisation", "my-organisation", "-out", filepath.Join(dir, "out"))
+		return text[strings.Index(text, "\n"):] // without the date
+	}
+	const claims = `"claims":{"project":"a","branch":"b","pipeline_file":"c","run":"d"}`
+	const audience = `"audience":"https://ucg.example/my-organisation",`
+	keys := func(kid string) string {
+		return `"keys":{"keys":[{"kty":"EC","crv":"P-256","kid":"` + kid + `","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]},`
+	}
+	seen := map[string]string{}
+	for _, system := range []string{
+		audience + claims, audience + claims + `,"require":{"protected":"true"}`, audience + claims + `,"require":{"protected":"false"}`,
+		audience + strings.Replace(claims, `"c"`, `"x"`, 1), audience + strings.Replace(claims, `"d"`, `"d","commit":"e"`, 1),
+		`"audience":"https://other.example/my-organisation",` + claims, audience + keys("one") + claims, audience + keys("two") + claims,
+	} {
+		text := sign(system)
+		if before, there := seen[text]; there {
+			t.Errorf("%s\nlooks like\n%s\n%s", system, before, text)
+		}
+		seen[text] = system
 	}
 }

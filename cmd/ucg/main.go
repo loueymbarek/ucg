@@ -93,6 +93,8 @@ type release struct {
 	Decision struct {
 		Reasons   []string `json:"reasons"`
 		WouldDeny bool     `json:"would_deny"`
+		Mode      string   `json:"mode"`
+		MinLevel  int      `json:"min_level"`
 	} `json:"decision"`
 }
 
@@ -163,9 +165,14 @@ func request(args []string, out, errw io.Writer) int {
 	if err != nil {
 		return explain(err, errw)
 	}
-	fmt.Fprintf(out, "release %s: %s, assurance level L%d\n", rel.ID, rel.Status, rel.Level)
-	if rel.Decision.WouldDeny {
-		fmt.Fprintf(out, "observe mode: this would be denied in enforce mode: %s\n", strings.Join(rel.Decision.Reasons, "; "))
+	need := ""
+	// In observe mode only UCG shows the problem.
+	if d := rel.Decision; d.Mode != "" && d.Mode != "observe" {
+		need = fmt.Sprintf(" (needed: L%d, mode: %s)", d.MinLevel, d.Mode)
+	}
+	fmt.Fprintf(out, "release %s: %s, assurance level L%d%s\n", rel.ID, rel.Status, rel.Level, need)
+	if rel.Decision.WouldDeny && need != "" {
+		fmt.Fprintf(errw, "WARNING: enforce mode would block this release: %s\n", strings.Join(rel.Decision.Reasons, "; "))
 	}
 
 	if rel.Ticket != "" {

@@ -144,7 +144,8 @@ func (g *Gateway) Process(ctx context.Context, e grant.Envelope, policy []byte) 
 	if g.ledger.Used(gr.ID, gr.RequestID) {
 		return g.refuse(gr, ledger.ErrUsed)
 	}
-	if err := g.permitted(gr, policy); err != nil {
+	env, err := g.permitted(gr, policy)
+	if err != nil {
 		return g.refuse(gr, err)
 	}
 	cmd, ref, err := g.match(gr)
@@ -154,46 +155,50 @@ func (g *Gateway) Process(ctx context.Context, e grant.Envelope, policy []byte) 
 	if err := g.ledger.Reserve(gr.ID, gr.RequestID, gr.Digest); err != nil {
 		return g.refuse(gr, err)
 	}
+	if gr.Level < env.MinLevel {
+		g.log.Warn("the level is lower than the policy needs, and only the mode allows it", "request", gr.RequestID, "level", gr.Level, "needed_level", env.MinLevel, "mode", env.Mode)
+	}
 	state, reason := g.deploy(ctx, gr, cmd, ref)
 	if err := g.ledger.Finish(gr.ID, state, reason); err != nil {
 		// The reservation is on disk, so the grant stays used. At the next start it becomes UNKNOWN.
 		g.log.Error("cannot record the outcome", "grant", gr.ID, "error", err)
 		state, reason = ledger.Unknown, "the gateway could not record the outcome; check the target"
 	}
-	g.log.Info("deployment finished", "request", gr.RequestID, "state", state, "reason", reason)
+	g.log.Info("deployment finished", "request", gr.RequestID, "state", state, "reason", reason, "level", gr.Level, "needed_level", env.MinLevel, "mode", env.Mode)
 	return Outcome{Grant: gr, State: state, Reason: reason}
 }
 
 func (g *Gateway) refuse(gr grant.Grant, err error) Outcome {
-	g.log.Warn("grant refused", "grant", gr.ID, "request", gr.RequestID, "reason", err)
+	g.log.Warn("grant refused", "grant", gr.ID, "request", gr.RequestID, "level", gr.Level, "reason", err)
 	return Outcome{Grant: gr, Refused: err}
 }
 
 // permitted checks a grant against the policy, whatever the server decided. The
-// server cannot sign a policy, so it cannot invent a permission.
-func (g *Gateway) permitted(gr grant.Grant, file []byte) error {
+// server cannot sign a policy, so it cannot invent a permission. It returns the
+// environment in the policy.
+func (g *Gateway) permitted(gr grant.Grant, file []byte) (env policyfile.Environment, err error) {
 	if len(file) == 0 || string(file) == "null" {
-		return errors.New("the server sent no policy; it may be older than this gateway")
+		return env, errors.New("the server sent no policy; it may be older than this gateway")
 	}
 	p, err := policyfile.Verify(file, g.cfg.Organisation, g.policy, g.now())
 	if err != nil {
-		return err
+		return env, err
 	}
 	if err := g.ledger.UsePolicy(p.SignedAt, p.Content); err != nil {
-		return err
+		return env, err
 	}
 	// The clocks may differ, as for the grant itself.
 	if p.Expired(g.now().Add(-grant.MaxSkew)) {
-		return errors.New("the policy has expired; sign it again")
+		return env, errors.New("the policy has expired; sign it again")
 	}
 	if gr.PolicyVersion != p.Version() {
-		return errors.New("the release was allowed under another policy version; ask for it again. If this stays, the server and the gateway are different versions of UCG")
+		return env, errors.New("the release was allowed under another policy version; ask for it again. If this stays, the server and the gateway are different versions of UCG")
 	}
 	// A server cannot raise the level of a key, or of a project without a pipeline in the policy.
 	if err := p.Proves(gr.Project, gr.PipelineKeyID, gr.Level); err != nil {
-		return err
+		return env, err
 	}
-	return p.Permits(gr.Project, gr.Environment, g.cfg.ID, gr.Level)
+	return p.Environments[gr.Environment], p.Permits(gr.Project, gr.Environment, g.cfg.ID, gr.Level)
 }
 
 // match applies the gateway's own rules, whatever the server decided.

@@ -31,7 +31,9 @@ type Decision struct {
 	Reasons     []string `json:"reasons,omitempty"`
 	ReasonCodes []string `json:"reason_codes,omitempty"` // one for each reason; they do not change
 	Obligations []string `json:"obligations,omitempty"`  // what must also be done; none exist yet
-	WouldDeny   bool     `json:"would_deny,omitempty"`   // observe mode only
+	WouldDeny   bool     `json:"would_deny,omitempty"`   // allowed only because of the mode
+	Mode        string   `json:"mode,omitempty"`         // of the environment, when the policy has it
+	MinLevel    int      `json:"min_level,omitempty"`    // that the environment needs
 	Version     string   `json:"policy_version"`
 }
 
@@ -81,8 +83,11 @@ func (r *Rules) Warnings() (list []string) {
 		if e.MinLevel < recommended {
 			weak = append(weak, fmt.Sprintf("it accepts level L%d, and L%d is recommended", e.MinLevel, recommended))
 		}
-		if e.Mode == "observe" {
-			weak = append(weak, "observe mode accepts every level")
+		switch e.Mode {
+		case "observe", "warn":
+			weak = append(weak, e.Mode+" mode accepts every level")
+		case "canary":
+			weak = append(weak, "canary mode accepts every level, except for "+strings.Join(e.Canary, ", "))
 		}
 		// A policy cannot require these two yet.
 		weak = append(weak, "no security evidence is required", "no human approval is required")
@@ -92,6 +97,7 @@ func (r *Rules) Warnings() (list []string) {
 }
 
 // Denied is the decision of an expired policy.
-func (r *Rules) Denied() Decision {
-	return Decision{Version: r.Version(), ReasonCodes: []string{"POLICY_EXPIRED"}, Reasons: []string{"the policy has expired; the administrator of UCG must sign it again"}}
+func (r *Rules) Denied(environment string) Decision {
+	e := r.Environments[environment]
+	return Decision{Version: r.Version(), Mode: e.Mode, MinLevel: e.MinLevel, ReasonCodes: []string{"POLICY_EXPIRED"}, Reasons: []string{"the policy has expired; the administrator of UCG must sign it again"}}
 }

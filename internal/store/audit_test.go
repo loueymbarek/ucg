@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func sampleKey(id string) Key {
 }
 
 func samplePolicy(version string, second int) Policy {
-	return Policy{Version: version, Content: "content of " + version, Signer: "k", SignedAt: now.Add(time.Duration(second) * time.Second), Expires: now.Add(time.Hour)}
+	return Policy{Version: version, Content: "content of " + version, Signer: "k", SignedAt: now.Add(time.Duration(second) * time.Second), Expires: now.Add(time.Hour), File: []byte("file of " + version)}
 }
 
 func audit(t *testing.T, db storetest.Database, org, release string) []AuditEvent {
@@ -348,5 +349,51 @@ func TestExpire(t *testing.T) {
 	}
 	if n := count(audit(t, db, "org-a", "r1"), "not deployed"); n != 1 {
 		t.Error(n)
+	}
+}
+
+// FR-137: refusals show the level too, when it is known. The same refusal is still saved once.
+func TestRefusalShowsTheLevel(t *testing.T) {
+	db := database(t)
+	o := open(t, db)
+	must(t, o.AddRefusal(ctx, Refusal{Gateway: "gw", GrantID: "g1", Detail: "used"}))
+	must(t, o.AddRefusal(ctx, Refusal{Gateway: "gw", GrantID: "g1", Detail: "used", Level: 1})) // after an upgrade
+	must(t, o.AddRefusal(ctx, Refusal{Gateway: "gw", GrantID: "g2", Detail: "used", Level: 1}))
+	must(t, o.AddRefusal(ctx, Refusal{Gateway: "gw", GrantID: "g2", Code: "RESULT_CONFLICT", Detail: "other", Level: 2}))
+	must(t, o.AddRefusal(ctx, Refusal{KeyID: "ci:main", Code: "TOO_MANY_RELEASES", Detail: "many", Level: 2}))
+	var got []string
+	for _, e := range audit(t, db, o.id, "") {
+		if strings.Contains(e.Action, "refused") {
+			got = append(got, e.Detail)
+		}
+	}
+	want := []string{"used", "used, assurance level L1", "RESULT_CONFLICT: other, assurance level L2", "TOO_MANY_RELEASES: many, assurance level L2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+// Records of an older version have no file and no mode. They stay readable.
+func TestOldPolicyRecords(t *testing.T) {
+	db := database(t)
+	o := open(t, db)
+	must(t, o.change(ctx, func() (*event, error) {
+		p := samplePolicy("v0", 0)
+		p.File = nil
+		return &event{Type: "policy", Policy: "v0", Signed: &p}, nil
+	}, nothing))
+	must(t, o.change(ctx, func() (*event, error) { return &event{Type: "policy", Policy: "older"}, nil }, nothing))
+	must(t, o.SetPolicy(ctx, samplePolicy("v1", 1)))
+	list, err := Policies(ctx, db.Server, o.id)
+	if err != nil || len(list) != 3 || list[0].Version != "v0" || list[0].File != nil || list[0].Signer != "k" || list[1].Version != "older" || string(list[2].File) != "file of v1" {
+		t.Fatal(list, err)
+	}
+	if o.admin.policy.File != nil || o.admin.newest.File != nil {
+		t.Error("the file stays in memory")
+	}
+	p := samplePolicy("v2", 2)
+	p.File = nil
+	if o.SetPolicy(ctx, p) == nil {
+		t.Error("recorded a policy without its file")
 	}
 }

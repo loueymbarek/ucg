@@ -63,6 +63,8 @@ change internal/citoken/citoken.go | SupportedSigningAlgs: signin.Algorithms, No
 change internal/citoken/citoken.go | recent(s.read, keep) | recent(s.read, 1000*keep) | TestOldKeysEnd
 change internal/server/server.go | Level: who.level, Identity | Level: 2, Identity | TestStolenKeyIsNotEnough
 change internal/store/migrations/0007_identity.sql | and (identity is not null or assurance_level = 1) | and true | TestIdentityIsKept
+change internal/policyfile/release.rego | .mode in {"observe", "warn"} | .mode in {"observe", "warn", "enforce"} | TestSameDecisionsAsBefore
+change internal/policyfile/release.rego | not input.project in data.environments[input.environment].canary | true | TestSameDecisionsAsBefore
 
 # ---- another check refuses the same
 accept cmd/ucg-server/main.go initialise: !errors.Is(err, os.ErrNotExist) | os.Mkdir refuses a folder that exists; this one only comes before the question for a passphrase

@@ -333,6 +333,8 @@ func TestPolicyLevels(t *testing.T) {
 	}
 	if r := release(t, l, "trial", art, "succeeded"); !r.Decision.WouldDeny || !slices.Equal(r.Decision.ReasonCodes, []string{"LEVEL_TOO_LOW"}) {
 		t.Fatal("observe mode did not record the problem")
+	} else if r.Decision.Mode != "observe" || r.Decision.MinLevel != 2 || r.Level != 1 {
+		t.Error(r.Decision)
 	}
 	if _, code, err := l.Ask("production", "registry.example.tn/app:latest", nil); err != nil || code != 400 {
 		t.Fatal("tag accepted:", code, err)

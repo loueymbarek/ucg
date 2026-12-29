@@ -48,6 +48,12 @@ ucg-server organisation init -config <file> -name <n> -gateway <id> -ca-key <fil
 ucg-server policy key -out <dir>       create a policy key, away from the server
 ucg-server policy sign -policy <file> -key <file> -organisation <n> -out <file> [-days 90]
                                        check a policy, show it and sign it
+ucg-server policy sign -again <file> [-old-key <file>] -key <file> -organisation <n> -out <file>
+                                       go back to a policy of "policy show -out"
+ucg-server policy history -config <file> [-organisation <o>]
+                                       show every policy that was used
+ucg-server policy show -config <file> [-organisation <o>] -version <v> [-out <file>]
+                                       show a used policy, or write its signed file to go back
 ucg-server run -config <file>          run the server
 ucg-server encrypt -key <file>         encrypt a signing key of an earlier version
 ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
@@ -91,6 +97,8 @@ func run(args []string) error {
 		return policyKey(args[2:])
 	case len(args) >= 2 && args[0] == "policy" && args[1] == "sign":
 		return policySign(args[2:])
+	case len(args) >= 2 && args[0] == "policy" && (args[1] == "history" || args[1] == "show"):
+		return policyRecord(args[1], args[2:])
 	case len(args) >= 1 && args[0] == "encrypt":
 		return encrypt(args[1:])
 	case len(args) >= 1 && args[0] == "init":

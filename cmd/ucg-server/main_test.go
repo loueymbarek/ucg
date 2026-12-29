@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -423,5 +424,126 @@ func TestPassphraseIsAskedTwice(t *testing.T) {
 			t.Error(name, err)
 		}
 		absent(t, dir)
+	}
+}
+
+// shown runs a command and returns what it prints.
+func shown(t *testing.T, args ...string) string {
+	t.Helper()
+	old := os.Stdout
+	path := filepath.Join(t.TempDir(), "out")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = f
+	err = run(args)
+	os.Stdout = old
+	f.Close()
+	b, _ := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(args, err)
+	}
+	return string(b)
+}
+
+// FR-038: from the first policy to a second one, and back again, with the commands
+// that an administrator uses.
+func TestGoingBackToAPolicy(t *testing.T) {
+	db, err := storetest.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Remove)
+	dir, orgs, _ := install(t)
+	config := filepath.Join(dir, "server", "server.json")
+	settings(t, config, map[string]any{"database": db.Server, "listen": "256.0.0.1:1"})
+	offline, out := filepath.Join(dir, "offline", "my-organisation"), filepath.Join(orgs, "my-organisation", "policy.signed.json")
+	doc, saved := filepath.Join(offline, "policy.json"), filepath.Join(offline, "old.signed.json")
+	sign := func(from string, more ...string) []string {
+		return append([]string{"policy", "sign", "-policy", from, "-key", filepath.Join(offline, "policy-signing.key"), "-organisation", "my-organisation", "-out", out}, more...)
+	}
+	use := func() { // the server records the policy, and then cannot listen at this address
+		t.Helper()
+		if err := run([]string{"run", "-config", config}); err == nil || !strings.Contains(err.Error(), "256.0.0.1") {
+			t.Fatal(err)
+		}
+	}
+	if err := run([]string{"migrate", "-config", config, "-owner", db.Owner}); err != nil {
+		t.Fatal(err)
+	}
+	const first = `{"environments": {"production": {"gateway":"gw","projects":["pay","web"],"min_level":2,"mode":"canary","canary":["pay"]}}}`
+	write(t, doc, first+"\n")
+	if text := shown(t, sign(doc)...); !strings.Contains(text, "CANARY MODE: a lower level is blocked only for pay\n") {
+		t.Error(text)
+	}
+	use()
+	write(t, doc, strings.Replace(first, `"mode":"canary","canary":["pay"]`, `"mode":"warn"`, 1))
+	if text := shown(t, sign(doc)...); !strings.Contains(text, "WARN MODE") {
+		t.Error(text)
+	}
+	use()
+
+	history := strings.Split(strings.TrimSpace(shown(t, "policy", "history", "-config", config)), "\n")
+	if len(history) != 3 || strings.Contains(history[1], "newest") || !strings.Contains(history[2], "newest") {
+		t.Fatal(history)
+	}
+	version := strings.Fields(history[1])[1]
+	show := []string{"policy", "show", "-config", config, "-version", version}
+	if text := shown(t, show...); text != first+"\n" {
+		t.Errorf("%q", text)
+	}
+	refuses(t, "-version is required", show[:4]...)
+	refuses(t, "no policy with this version", append(slices.Clone(show), "-version", "sha256:0")...)
+	refuses(t, "exists", append(slices.Clone(show), "-out", doc)...)
+	shown(t, append(show, "-out", saved)...)
+
+	// The saved file alone does not bring it back.
+	b, _ := os.ReadFile(saved)
+	newer, _ := os.ReadFile(out)
+	write(t, out, string(b))
+	refuses(t, "", "run", "-config", config)
+	write(t, out, string(newer))
+
+	// Only what this key signed for this organisation can be signed again. The file comes
+	// from the server, so what is in it never decides whether it is checked.
+	again := func(more ...string) []string {
+		return append(append([]string{"policy", "sign", "-again", saved}, sign("")[4:]...), more...)
+	}
+	write(t, saved, strings.Replace(string(b), `"signature": "`, `"signature": "AAAA`, 1))
+	refuses(t, "the old policy", again()...)
+	write(t, saved, first) // a good policy, but nobody signed it
+	refuses(t, "the old policy", again()...)
+	write(t, saved, string(b))
+	refuses(t, "the old policy", again("-organisation", "client-b")...)
+	refuses(t, "use -again", sign(saved)...)
+	refuses(t, "one of -policy and -again", again("-policy", doc)...)
+	refuses(t, "are required", again("-again", "")...)
+	refuses(t, "-old-key belongs to -again", sign(doc, "-old-key", filepath.Join(offline, "policy-signing.pub"))...)
+	if err := run([]string{"policy", "key", "-out", filepath.Join(dir, "new-key")}); err != nil {
+		t.Fatal(err)
+	}
+	newKey := filepath.Join(dir, "new-key", "policy-signing.key")
+	refuses(t, "the old policy", again("-key", newKey)...)
+	refuses(t, "the old policy", again("-key", newKey, "-old-key", filepath.Join(dir, "new-key", "policy-signing.pub"))...)
+	refuses(t, "no such file", again("-key", newKey, "-old-key", "gone")...)
+	if after, _ := os.ReadFile(out); string(after) != string(newer) {
+		t.Error("a refused command wrote the policy")
+	}
+	// After a change of the key, the old public key shows that the file is real.
+	if text := shown(t, again("-key", newKey, "-old-key", filepath.Join(offline, "policy-signing.pub"), "-out", filepath.Join(dir, "with-new-key"))...); !strings.Contains(text, "CANARY MODE") {
+		t.Error(text)
+	}
+
+	if text := shown(t, again()...); !strings.Contains(text, "Going back to the policy that was signed on 20") || !strings.Contains(text, "CANARY MODE") {
+		t.Error(text)
+	}
+	use()
+	history = strings.Split(strings.TrimSpace(shown(t, "policy", "history", "-config", config)), "\n")
+	if len(history) != 4 || strings.Fields(history[3])[1] != version {
+		t.Error(history)
+	}
+	if text := shown(t, show...); text != first+"\n" {
+		t.Errorf("%q", text)
 	}
 }

@@ -259,3 +259,32 @@ func TestIdentityToken(t *testing.T) {
 		t.Error("both were accepted:", code, got)
 	}
 }
+
+// The job log shows a warning in warn and canary mode. In observe mode only UCG shows the problem.
+func TestModeInTheJobLog(t *testing.T) {
+	decision := ""
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"id":"r","status":"succeeded","assurance_level":1,"decision":`+decision+`}`)
+	}))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("UCG_KEY", "k")
+	t.Setenv("UCG_TOKEN", "")
+	for name, c := range map[string]struct{ decision, line, warning string }{
+		"warn":       {`{"allow":true,"would_deny":true,"mode":"warn","min_level":2,"reasons":["too low"]}`, "assurance level L1 (needed: L2, mode: warn)\n", "WARNING: enforce mode would block this release: too low\n"},
+		"canary":     {`{"allow":true,"would_deny":true,"mode":"canary","min_level":2,"reasons":["too low"]}`, "assurance level L1 (needed: L2, mode: canary)\n", "WARNING: enforce mode would block this release: too low\n"},
+		"observe":    {`{"allow":true,"would_deny":true,"mode":"observe","min_level":2,"reasons":["too low"]}`, "assurance level L1\n", ""},
+		"enforce":    {`{"allow":true,"mode":"enforce","min_level":1}`, "assurance level L1 (needed: L1, mode: enforce)\n", ""},
+		"old server": {`{"allow":true}`, "assurance level L1\n", ""},
+	} {
+		decision = c.decision
+		var out, errw strings.Builder
+		code := request([]string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}, &out, &errw)
+		if code != exitDeployed || !strings.Contains(out.String(), c.line) || errw.String() != c.warning {
+			t.Errorf("%s: %d %q %q", name, code, out.String(), errw.String())
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"guardian/internal/policyfile"
@@ -24,7 +25,13 @@ func TestAttackPermitsAgreesWithRego(t *testing.T) {
 			for range rand.IntN(4) {
 				projects = append(projects, pick(names))
 			}
-			envs[pick(names)] = policyfile.Environment{Gateway: "g", Projects: projects, MinLevel: 1 + rand.IntN(4), Mode: []string{"enforce", "observe"}[rand.IntN(2)]}
+			slices.Sort(projects)
+			projects = slices.Compact(projects)
+			e := policyfile.Environment{Gateway: "g", Projects: projects, MinLevel: 1 + rand.IntN(4), Mode: []string{"enforce", "observe", "warn", "canary"}[rand.IntN(4)]}
+			if e.Mode == "canary" && len(projects) > 0 {
+				e.Canary = projects[:1+rand.IntN(len(projects))]
+			}
+			envs[pick(names)] = e
 		}
 		doc, _ := json.Marshal(map[string]any{"environments": envs})
 		r, err := Load(doc)

@@ -139,7 +139,7 @@ func New(cfg Config) (*Server, error) {
 		}
 		// Nothing is decided by a policy that is not in the audit record.
 		if o.Store != nil && o.Rules != nil {
-			err := o.Store.SetPolicy(context.Background(), store.Policy{Version: o.Rules.Version(), Content: o.Rules.Content, Signer: o.Rules.Signer, SignedAt: o.Rules.SignedAt, Expires: o.Rules.Expires})
+			err := o.Store.SetPolicy(context.Background(), store.Policy{Version: o.Rules.Version(), Content: o.Rules.Content, Signer: o.Rules.Signer, SignedAt: o.Rules.SignedAt, Expires: o.Rules.Expires, File: o.Rules.File})
 			if errors.Is(err, store.ErrPolicyOld) {
 				o.Rules, o.Problem = nil, err
 			} else if err != nil {
@@ -417,7 +417,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refuse := func(status int, code, msg, release, detail string) {
-		s.refused(r.Context(), o, store.Refusal{KeyID: who.id, Release: release, Code: code, Detail: short(detail)})
+		s.refused(r.Context(), o, store.Refusal{KeyID: who.id, Level: who.level, Release: release, Code: code, Detail: short(detail)})
 		fail(w, status, code, msg)
 	}
 	if tooLarge != nil {
@@ -478,7 +478,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	rel := Release{ID: ids.New("rel_"), KeyID: who.id, Level: who.level, Identity: who.identity, Request: q, Created: s.now(), Status: store.StatusDenied, IdempotencyKey: idem, BodyHash: hash}
 	var err error
 	if o.Rules.Expired(rel.Created) {
-		rel.Decision = o.Rules.Denied()
+		rel.Decision = o.Rules.Denied(q.Environment)
 	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level}); err != nil {
 		s.log(r.Context(), o, "POLICY ERROR: the request is denied", err, "id", rel.ID)
 		rel.Decision.Allow, rel.Decision.WouldDeny = false, false
@@ -503,7 +503,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, o, err)
 		return
 	}
-	s.cfg.Log.Info("release request", "organisation", o.name, "id", rel.ID, "project", q.Project, "environment", q.Environment, "artifact", q.Artifact, "status", rel.Status, "reasons", rel.Decision.Reasons)
+	s.cfg.Log.Info("release request", "organisation", o.name, "id", rel.ID, "project", q.Project, "environment", q.Environment, "artifact", q.Artifact, "status", rel.Status,
+		"level", rel.Level, "needed_level", rel.Decision.MinLevel, "mode", rel.Decision.Mode, "reasons", rel.Decision.Reasons)
 	s.accepted(w, 201, o, rel)
 }
 
@@ -546,7 +547,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 	rel, err := o.Store.Release(r.Context(), id)
 	other := err == nil && !ticket && !who.may(rel.Request.Project)
 	if other {
-		s.refused(r.Context(), o, store.Refusal{KeyID: who.id, Release: rel.ID, Code: "OTHER_PROJECT_RELEASE", Detail: "asked to read a release of another project"})
+		s.refused(r.Context(), o, store.Refusal{KeyID: who.id, Level: who.level, Release: rel.ID, Code: "OTHER_PROJECT_RELEASE", Detail: "asked to read a release of another project"})
 	}
 	if errors.Is(err, store.ErrNotFound) || other {
 		fail(w, 404, "NOT_FOUND", "no such release request")
@@ -781,6 +782,7 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.State == stateRefused {
+		refusal.Level = rel.Level
 		s.recordRefusal(w, r, o, refusal)
 		return
 	}
@@ -790,7 +792,7 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 			reply(w, 200, map[string]string{"status": rel.Status}) // the same report again
 			return
 		}
-		s.refused(r.Context(), o, store.Refusal{Gateway: id, Release: rel.ID, GrantID: res.GrantID, Code: "RESULT_CONFLICT", Detail: short(fmt.Sprintf("reported %s, but %s is recorded: %s", res.State, rel.Status, res.Reason))})
+		s.refused(r.Context(), o, store.Refusal{Gateway: id, Release: rel.ID, GrantID: res.GrantID, Level: rel.Level, Code: "RESULT_CONFLICT", Detail: short(fmt.Sprintf("reported %s, but %s is recorded: %s", res.State, rel.Status, res.Reason))})
 		fail(w, 409, "RESULT_CONFLICT", "a different result is already recorded")
 		return
 	}
@@ -798,7 +800,7 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, o, err)
 		return
 	}
-	s.cfg.Log.Info("deployment result", "organisation", o.name, "id", rel.ID, "state", res.State, "reason", res.Reason)
+	s.cfg.Log.Info("deployment result", "organisation", o.name, "id", rel.ID, "state", res.State, "level", rel.Level, "reason", res.Reason)
 	reply(w, 200, map[string]string{"status": state})
 }
 

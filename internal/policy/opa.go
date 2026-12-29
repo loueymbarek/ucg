@@ -67,8 +67,9 @@ type answer struct {
 // stop when the caller goes away: a decision never depends on that.
 func (r *Rules) Decide(ctx context.Context, in Input) (Decision, error) {
 	d, err := r.ask(ctx, in)
-	if err != nil {
-		return Decision{Version: r.Version(), ReasonCodes: []string{"POLICY_ERROR"}, Reasons: []string{"the policy could not be evaluated; ask the administrator of UCG"}}, fmt.Errorf("policy: %w", err)
+	e := r.Environments[in.Environment]
+	if d.Mode, d.MinLevel = e.Mode, e.MinLevel; err != nil {
+		return Decision{Version: r.Version(), Mode: e.Mode, MinLevel: e.MinLevel, ReasonCodes: []string{"POLICY_ERROR"}, Reasons: []string{"the policy could not be evaluated; ask the administrator of UCG"}}, fmt.Errorf("policy: %w", err)
 	}
 	return d, nil
 }
@@ -102,7 +103,7 @@ func (r *Rules) ask(ctx context.Context, in Input) (Decision, error) {
 	if a.Allow == nil || a.WouldDeny == nil || a.Reasons == nil || a.Obligations == nil {
 		return Decision{}, errors.New("the decision is not complete")
 	}
-	// A reason is there exactly when something is wrong, and only observe mode allows then.
+	// A reason is there exactly when something is wrong, and only the mode can allow it then.
 	if clean := *a.Allow && !*a.WouldDeny; clean != (len(*a.Reasons) == 0) || *a.WouldDeny && !*a.Allow {
 		return Decision{}, errors.New("the decision contradicts itself")
 	}

@@ -1309,7 +1309,21 @@
      },
      "would_deny": {
       "type": "boolean",
-      "description": "Observe mode: enforce mode would deny it"
+      "description": "Allowed only because of the mode: enforce mode would deny it"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "observe",
+       "warn",
+       "canary",
+       "enforce"
+      ],
+      "description": "Mode of the environment. Missing when the policy does not have the environment"
+     },
+     "min_level": {
+      "type": "integer",
+      "description": "Assurance level that the environment needs. Missing when the policy does not have the environment"
      }
     },
     "additionalProperties": false

@@ -12,6 +12,26 @@ UCG decides with [OPA](https://www.openpolicyagent.org). There are two parts:
 }}
 ```
 
+## Modes: watch first, block later
+
+The mode says what happens to a release whose level is too low:
+
+| Mode | The release | Who sees the problem |
+|---|---|---|
+| `observe` | is allowed | the audit record, the release and the server's log. `ucg` shows nothing in the job log |
+| `warn` | is allowed | also the job log: `WARNING: enforce mode would block this release` |
+| `canary` | is blocked for the projects in `canary`, and allowed for the others | as in `warn` |
+| `enforce` | is blocked | everybody |
+
+```json
+"production": {"gateway": "gateway-1", "projects": ["payments", "website"], "min_level": 2,
+               "mode": "canary", "canary": ["website"]}
+```
+
+Start with `observe`, look for `allowed only by` in the audit record, and go one step further when nothing surprising is left. A mode only
+relaxes the level: an unknown environment, or a project that is not listed, is blocked in every mode.
+**Until the mode is `enforce`, a stolen key can still deploy to the projects that are not blocked.**
+
 `ci_systems` and `pipelines` say which pipelines can prove who they are: [identity.md](identity.md).
 
 ## Change and sign a policy
@@ -30,8 +50,29 @@ the server sends them the signed file together with the grants.
 | The policy is | What happens |
 |---|---|
 | missing, unsigned, changed, for another organisation, or signed with another key | the organisation is refused with 503, and the log says `POLICY REFUSED`. The others continue |
-| older than one that was already used | the same. To go back, sign the old content again |
+| older than one that was already used | the same. See "going back" below |
 | expired | new releases are denied with `POLICY_EXPIRED`, and there are no new grants. Gateways can still report results |
+
+## Policy history, and going back
+
+The audit record keeps every signed policy that the server used:
+
+```sh
+ucg-server policy history -config server.json                            # when, version, key
+ucg-server policy show -config server.json -version sha256:...           # the text
+ucg-server policy show -config server.json -version sha256:... -out old.signed.json
+```
+
+To go back, copy `old.signed.json` to the machine with the policy key, and sign it again:
+
+```sh
+ucg-server policy sign -again old.signed.json -key policy-signing.key -organisation my-company -out policy.signed.json
+```
+
+**Use `-again`, not `-policy`:** the command then checks first that this key signed the old policy. Then it shows what the policy allows: **read that**. Copy the new file
+to the server and restart it. The old file itself is always refused. After a change of the policy key, add
+`-old-key` with your own copy of the old `policy-signing.pub`, not with one from the server. The text that `policy show` prints is for reading: its
+signature is not checked. Policies from before task 2.2 are in the history without their text.
 
 A policy is valid for 90 days, or up to 366 with `-days`. The log warns from 14 days before the end.
 
@@ -70,7 +111,8 @@ controls can also hide a new policy until the old one expires, or until the gate
 | `allow` | true or false |
 | `reasons` | why not, for people. The text can change |
 | `reason_codes` | the same reasons for programs. These do not change |
-| `would_deny` | true when observe mode allowed what enforce mode denies |
+| `would_deny` | true when only the mode allowed it, and enforce mode would deny it |
+| `mode`, `min_level` | the mode of the environment and the level that it needs. Left out for an unknown environment |
 | `obligations` | what must also be done. None exist yet, so it is left out |
 | `policy_version` | hash of the rules and your settings together |
 

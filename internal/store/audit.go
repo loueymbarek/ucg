@@ -46,6 +46,7 @@ type Policy struct {
 	Signer   string    `json:"key_id"`
 	SignedAt time.Time `json:"signed_at"`
 	Expires  time.Time `json:"expires_at"`
+	File     []byte    `json:"file,omitempty"` // the signed file, so that somebody can go back to it
 }
 
 type revocation struct {
@@ -65,7 +66,8 @@ type Refusal struct {
 	Person  string `json:"person,omitempty"` // at the issuer; empty when it is not known who it was
 	Code    string `json:"code,omitempty"`
 	Detail  string `json:"detail,omitempty"`
-	Number  string `json:"correlation_id,omitempty"` // in the error answer and in the log
+	Level   int    `json:"assurance_level,omitempty"` // of the pipeline or its release, when it is known
+	Number  string `json:"correlation_id,omitempty"`  // in the error answer and in the log
 }
 
 // oldLedger is the Code that counts old ledgers apart from the refusals that a
@@ -73,7 +75,7 @@ type Refusal struct {
 const oldLedger = "LEDGER_ROLLBACK"
 
 // same is the refusal without its number, which is always new.
-func (r Refusal) same() Refusal { r.Number = ""; return r }
+func (r Refusal) same() Refusal { r.Number, r.Level = "", 0; return r }
 
 func (r Refusal) actor() string {
 	if r.KeyID != "" {
@@ -173,7 +175,7 @@ func (a *admin) note(ev event, at time.Time) bool {
 		a.policy = Policy{Version: ev.Policy}
 		if ev.Signed != nil {
 			a.policy = *ev.Signed
-			a.policy.Version = ev.Policy
+			a.policy.Version, a.policy.File = ev.Policy, nil // that can be large, and it is in the database
 			a.newest = a.policy
 		}
 	case "signed_in":
@@ -249,7 +251,7 @@ func (o *Organisation) HasKey(id string) bool {
 // returns ErrPolicyOld for a policy that is older than one that was used. After an
 // upgrade of the built-in rules, the same signed policy has another version.
 func (o *Organisation) SetPolicy(ctx context.Context, p Policy) error {
-	if p.Version == "" || p.Content == "" || p.Signer == "" || p.SignedAt.IsZero() || !p.Expires.After(p.SignedAt) {
+	if p.Version == "" || p.Content == "" || p.Signer == "" || p.SignedAt.IsZero() || len(p.File) == 0 || !p.Expires.After(p.SignedAt) {
 		return errors.New("the policy is not signed")
 	}
 	return o.change(ctx, func() (*event, error) {
@@ -309,44 +311,80 @@ type Chain struct {
 // release, or all events when release is empty. It returns nothing when a check
 // fails. It takes no lock, so the server can keep running.
 func Audit(ctx context.Context, address, organisation, release string) (Chain, []AuditEvent, error) {
-	cfg, err := parse(address)
-	if err != nil {
-		return Chain{}, nil, err
-	}
-	c, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return Chain{}, nil, fmt.Errorf("cannot connect to the database: %w", err)
-	}
-	defer closeConn(c)
-	if err := usable(ctx, c); err != nil {
-		return Chain{}, nil, err
-	}
-	// All tables must be from the same moment, because the server can be writing.
-	tx, err := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return Chain{}, nil, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, setTenant, organisation); err != nil {
-		return Chain{}, nil, err
-	}
-	o := &Organisation{id: organisation}
 	var list []AuditEvent
-	gateways := map[string]string{}
-	if err := o.check(ctx, tx, func(e journal.Entry, ev event) {
+	releases := map[string]origin{}
+	chain, err := walk(ctx, address, organisation, func(o *Organisation, e journal.Entry, ev event) {
 		if ev.Type == "requested" {
-			gateways[ev.Release.ID] = ev.Release.Gateway
+			releases[ev.Release.ID] = origin{ev.Release.Gateway, ev.Release.Level}
 		}
 		if release == "" || ev.release() == release {
-			list = append(list, o.lines(e, ev, gateways)...)
+			list = append(list, o.lines(e, ev, releases)...)
 		}
-	}); err != nil {
+	})
+	if err != nil {
 		return Chain{}, nil, err
 	}
 	if release != "" && len(list) == 0 {
 		return Chain{}, nil, ErrNotFound
 	}
-	return Chain{o.seq, o.head}, list, nil
+	return chain, list, nil
+}
+
+// walk checks all records of an organisation, and shows each event. After an error,
+// nothing that it showed may be used.
+func walk(ctx context.Context, address, organisation string, show func(*Organisation, journal.Entry, event)) (Chain, error) {
+	cfg, err := parse(address)
+	if err != nil {
+		return Chain{}, err
+	}
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return Chain{}, fmt.Errorf("cannot connect to the database: %w", err)
+	}
+	defer closeConn(c)
+	if err := usable(ctx, c); err != nil {
+		return Chain{}, err
+	}
+	// All tables must be from the same moment, because the server can be writing.
+	tx, err := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Chain{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, setTenant, organisation); err != nil {
+		return Chain{}, err
+	}
+	o := &Organisation{id: organisation}
+	if err := o.check(ctx, tx, func(e journal.Entry, ev event) { show(o, e, ev) }); err != nil {
+		return Chain{}, err
+	}
+	return Chain{o.seq, o.head}, nil
+}
+
+// UsedPolicy is a policy that decided from a time on.
+type UsedPolicy struct {
+	From time.Time
+	Policy
+}
+
+// Policies checks all records of an organisation, and returns every policy that was
+// used, the newest last. File is empty for one that an older version recorded.
+func Policies(ctx context.Context, address, organisation string) (list []UsedPolicy, err error) {
+	_, err = walk(ctx, address, organisation, func(_ *Organisation, e journal.Entry, ev event) {
+		if ev.Type != "policy" {
+			return
+		}
+		p := UsedPolicy{From: e.Time.UTC()}
+		if ev.Signed != nil {
+			p.Policy = *ev.Signed
+		}
+		p.Version = ev.Policy
+		list = append(list, p)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return list, nil
 }
 
 // release returns the release that an event is about.
@@ -362,7 +400,15 @@ func (ev event) release() string {
 	return ev.ID
 }
 
-func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]string) []AuditEvent {
+// origin is what the later lines about a release show of it.
+type origin struct {
+	gateway string
+	level   int
+}
+
+func (o origin) proved() string { return fmt.Sprintf("assurance level L%d", o.level) }
+
+func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]origin) []AuditEvent {
 	line := func(actor, action, target string, detail ...string) AuditEvent {
 		return AuditEvent{e.Seq, e.Time.UTC(), actor, action, target, strings.Join(detail, ", ")}
 	}
@@ -417,17 +463,28 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 		if r.Decision.Allow {
 			decision = "allowed"
 		}
-		reasons := append([]string{fmt.Sprintf("assurance level L%d", r.Level)}, r.Decision.Reasons...)
+		reasons, mode := []string{fmt.Sprintf("assurance level L%d", r.Level)}, r.Decision.Mode
+		if mode != "" { // not in records of older versions, or for an unknown environment
+			reasons = append(reasons, fmt.Sprintf("needed L%d", r.Decision.MinLevel), "mode "+mode)
+		}
+		reasons = append(reasons, r.Decision.Reasons...)
 		if r.Decision.WouldDeny {
-			reasons = append(reasons, "observe mode: enforce mode would deny it")
+			if mode == "" {
+				mode = "observe" // older versions had no other
+			}
+			reasons = append(reasons, "allowed only by "+mode+" mode: enforce mode would deny it")
 		}
 		return []AuditEvent{line(pipeline(r.KeyID), "requested", "release "+r.ID, detail...), line("policy "+r.Decision.Version, decision, "release "+r.ID, reasons...)}
 	case "granted":
-		return one(line("server", "grant issued", "grant "+ev.GrantID, "for gateway "+gateways[ev.ID], "valid until "+ev.Expires.UTC().Format(time.RFC3339)))
+		return one(line("server", "grant issued", "grant "+ev.GrantID, "for gateway "+releases[ev.ID].gateway, releases[ev.ID].proved(), "valid until "+ev.Expires.UTC().Format(time.RFC3339)))
 	case "expired":
-		return one(line("server", "not deployed", "release "+ev.ID, ev.Reason))
+		return one(line("server", "not deployed", "release "+ev.ID, ev.Reason, releases[ev.ID].proved()))
 	case "result":
-		return one(line("gateway "+ev.Gateway, "deployment "+strings.ToLower(ev.Result.State), "release "+ev.Result.RequestID, ev.Result.Reason))
+		reason := ev.Result.Reason
+		if reason != "" {
+			reason += ", "
+		}
+		return one(line("gateway "+ev.Gateway, "deployment "+strings.ToLower(ev.Result.State), "release "+ev.Result.RequestID, reason+releases[ev.Result.RequestID].proved()))
 	case "refused":
 		r := ev.Refusal
 		if r.Issuer != "" && r.Code != "" {
@@ -437,6 +494,9 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 			return one(line(visitor(r.Person), "sign-in refused", "organisation "+o.id, r.Detail, "identity provider "+r.Issuer))
 		}
 		actor, target, detail := "gateway "+r.Gateway, "grant "+r.GrantID, r.Detail
+		if r.Level != 0 {
+			detail += ", " + origin{level: r.Level}.proved()
+		}
 		if r.GrantID == "" {
 			target = "a grant without a valid signature"
 		}
@@ -444,10 +504,10 @@ func (o *Organisation) lines(e journal.Entry, ev event, gateways map[string]stri
 			if r.GrantID == "" {
 				target = "an unknown grant"
 			}
-			return one(line(actor, "report refused", target, r.Code+": "+r.Detail))
+			return one(line(actor, "report refused", target, r.Code+": "+detail))
 		}
 		if r.KeyID != "" {
-			actor, detail = pipeline(r.KeyID), r.Code+": "+r.Detail
+			actor, detail = pipeline(r.KeyID), r.Code+": "+detail
 			if target = "release " + r.Release; r.Release == "" {
 				target = "a new release"
 			}

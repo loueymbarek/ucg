@@ -91,7 +91,7 @@ func (s *Server) identify(w http.ResponseWriter, r *http.Request, raw string) (a
 		reason = token.Problem
 	}
 	if reason != "" {
-		s.refused(r.Context(), t.o, store.Refusal{KeyID: policyfile.PipelinePrefix + name, Code: "PIPELINE_NOT_ALLOWED", Detail: short(reason + ": " + from)})
+		s.refused(r.Context(), t.o, store.Refusal{KeyID: policyfile.PipelinePrefix + name, Level: 2, Code: "PIPELINE_NOT_ALLOWED", Detail: short(reason + ": " + from)})
 		fail(w, 403, "PIPELINE_NOT_ALLOWED", short(reason+": "+from))
 		return asker{}, nil, false
 	}

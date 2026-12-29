@@ -16,8 +16,8 @@ import (
 
 // before is the engine that decided until task 1.5. OPA must agree with it.
 func before(r *Rules, in Input) Decision {
-	d := Decision{Version: r.Version()}
 	env, ok := r.Environments[in.Environment]
+	d := Decision{Version: r.Version(), Mode: env.Mode, MinLevel: env.MinLevel}
 	if !ok {
 		d.Reasons = []string{"environment is not defined in the policy"}
 		return d
@@ -28,7 +28,8 @@ func before(r *Rules, in Input) Decision {
 	}
 	if in.Level < env.MinLevel {
 		d.Reasons = []string{fmt.Sprintf("this environment needs assurance level L%d, the request has L%d", env.MinLevel, in.Level)}
-		d.Allow, d.WouldDeny = env.Mode == "observe", env.Mode == "observe"
+		relaxed := env.Mode == "observe" || env.Mode == "warn" || env.Mode == "canary" && in.Project != "a" // only "a" is named below
+		d.Allow, d.WouldDeny = relaxed, relaxed
 		return d
 	}
 	d.Allow = true
@@ -39,9 +40,16 @@ func everything(t *testing.T) *Rules {
 	t.Helper()
 	var envs []string
 	for level := 1; level <= 4; level++ {
-		for _, mode := range []string{"enforce", "observe"} {
+		for _, mode := range []string{"enforce", "observe", "warn", "canary"} {
 			for i, projects := range []string{`[]`, `["a"]`, `["a","b"]`} {
-				envs = append(envs, fmt.Sprintf(`"%s-%d-%d":{"gateway":"g","projects":%s,"min_level":%d,"mode":"%s"}`, mode, level, i, projects, level, mode))
+				canary := ""
+				if mode == "canary" {
+					if i == 0 {
+						continue // it needs a project
+					}
+					canary = `,"canary":["a"]`
+				}
+				envs = append(envs, fmt.Sprintf(`"%s-%d-%d":{"gateway":"g","projects":%s,"min_level":%d,"mode":"%s"%s}`, mode, level, i, projects, level, mode, canary))
 			}
 		}
 	}
@@ -78,7 +86,7 @@ func TestSameDecisionsAsBefore(t *testing.T) {
 			}
 		}
 	}
-	if n != 29*6*8 {
+	if n != (5+36+8)*6*8 {
 		t.Fatal(n, "combinations")
 	}
 }

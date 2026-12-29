@@ -39,7 +39,20 @@ type Environment struct {
 	Gateway  string   `json:"gateway"`
 	Projects []string `json:"projects"`
 	MinLevel int      `json:"min_level"`
-	Mode     string   `json:"mode"` // enforce or observe
+	Mode     string   `json:"mode"`             // observe, warn, canary or enforce
+	Canary   []string `json:"canary,omitempty"` // the projects that canary mode blocks already
+}
+
+// Enforces reports whether a level that is too low blocks this project. Every mode
+// that is not known blocks.
+func (e Environment) Enforces(project string) bool {
+	switch e.Mode {
+	case "observe", "warn":
+		return false
+	case "canary":
+		return slices.Contains(e.Canary, project)
+	}
+	return true
 }
 
 // Policy is the policy of one organisation.
@@ -50,6 +63,7 @@ type Policy struct {
 
 	// Set by Verify.
 	File     []byte    `json:"-"` // the signed file
+	Text     string    `json:"-"` // policy.json, exactly as it was signed
 	Content  string    `json:"-"` // hash of the key and of what was signed
 	Signer   string    `json:"-"` // ID of the key
 	SignedAt time.Time `json:"-"`
@@ -126,6 +140,19 @@ func IsSigned(file []byte) bool {
 	return strict(file, &e) == nil && e.PayloadType == payloadType
 }
 
+// Text returns policy.json from a signed file. It does not check the signature.
+func Text(file []byte) (string, error) {
+	var e grant.Envelope
+	var c content
+	if err := strict(file, &e); err != nil || e.PayloadType != payloadType {
+		return "", errors.Join(errors.New("this is not a signed policy"), err)
+	}
+	if err := strict(e.Payload, &c); err != nil {
+		return "", fmt.Errorf("the signed policy: %w", err)
+	}
+	return c.Policy, nil
+}
+
 // Verify returns the policy in a signed file, when it was signed with this key
 // for this organisation. It may have expired: see Expired.
 func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Time) (*Policy, error) {
@@ -159,7 +186,7 @@ func Verify(file []byte, organisation string, pub ed25519.PublicKey, now time.Ti
 	if err := r.audiences(organisation); err != nil {
 		return nil, err
 	}
-	r.File = file
+	r.File, r.Text = file, c.Policy
 	r.Content = fmt.Sprintf("%x", sha256.Sum256(append([]byte(e.KeyID+"\n"), e.Payload...)))
 	r.Signer, r.SignedAt, r.Expires = e.KeyID, c.SignedAt.UTC(), c.ExpiresAt.UTC()
 	return r, nil
@@ -194,7 +221,7 @@ func (r *Policy) Permits(project, environment, gateway string, level int) error 
 		return errors.New("the policy gives this environment to another gateway")
 	case !slices.Contains(e.Projects, project):
 		return errors.New("the policy does not allow this project in this environment")
-	case level < e.MinLevel && e.Mode != "observe":
+	case level < e.MinLevel && e.Enforces(project):
 		return fmt.Errorf("the policy needs level L%d in this environment, and the grant has L%d", e.MinLevel, level)
 	}
 	return nil
@@ -218,8 +245,15 @@ func Load(doc []byte) (*Policy, error) {
 			return nil, fmt.Errorf("policy: environment %s needs a valid gateway", name)
 		case e.MinLevel < 1 || e.MinLevel > 4:
 			return nil, fmt.Errorf("policy: environment %s: min_level must be 1 to 4", name)
-		case e.Mode != "enforce" && e.Mode != "observe":
-			return nil, fmt.Errorf("policy: environment %s: mode must be enforce or observe", name)
+		case !slices.Contains([]string{"observe", "warn", "canary", "enforce"}, e.Mode):
+			return nil, fmt.Errorf("policy: environment %s: mode must be observe, warn, canary or enforce", name)
+		case (e.Mode == "canary") != (len(e.Canary) > 0) || e.Mode != "canary" && e.Canary != nil:
+			return nil, fmt.Errorf("policy: environment %s: canary mode needs the list \"canary\" with the projects to block, and no other mode has it", name)
+		}
+		for i, p := range e.Canary {
+			if !slices.Contains(e.Projects, p) || slices.Contains(e.Canary[:i], p) {
+				return nil, fmt.Errorf("policy: environment %s: canary: %q is there twice, or is not one of the projects", name, p)
+			}
 		}
 		for _, p := range e.Projects {
 			if !ids.ValidName(p) {

@@ -13,6 +13,7 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-133, 135 any pipeline, registered key | Done and tested with GitLab CE 19.7.0, Jenkins 2.580.3 and a plain `curl` script ([pipelines.md](pipelines.md)). |
 | FR-134, SEC-023 pipelines prove who they are | Done and tested with real identity tokens of GitLab CE 19.7.0 and Jenkins 2.580.3 ([identity.md](identity.md)). GitHub Actions: the test runs in this repository on each push, see the job `identity` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
+| FR-137, 038 levels, modes and policy history | Done and tested: observe, warn, canary (named projects) and enforce, on the server and on the gateway; every used policy is in the audit record ([policy.md](policy.md)). A report to download comes later |
 | FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and obligations; no obligation exists yet ([policy.md](policy.md)) |
 | FR-035 signed policies | Done and tested; one signature for each organisation, with an end date. Nobody has to approve a policy yet |
 | FR-036 CI cannot change policies | Done: no API changes a policy, and the signing key is not on the server |

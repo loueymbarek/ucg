@@ -257,21 +257,21 @@ func (o *Organisation) Events(ctx context.Context, before uint64, limit int) (li
 		if len(found) != int(min(seq, uint64(limit))) {
 			return fmt.Errorf("%w: an audit event is missing", ErrCorrupt)
 		}
-		gateways := map[string]string{}
+		releases := map[string]origin{}
 		for _, e := range found {
 			ev, err := decode(e)
 			if err != nil || e.Seq != seq || e.Hash != hash || !e.Intact() {
 				return fmt.Errorf("%w: audit event %d", ErrCorrupt, seq)
 			}
 			seq, hash = e.Seq-1, e.Prev
-			if ev.Type == "granted" {
-				var gateway string
-				if err := tx.QueryRow(ctx, "select gateway from releases where id = $1", ev.ID).Scan(&gateway); err != nil {
+			if ev.Type == "granted" || ev.Type == "result" || ev.Type == "expired" {
+				var r origin
+				if err := tx.QueryRow(ctx, "select gateway, assurance_level from releases where id = $1", ev.release()).Scan(&r.gateway, &r.level); err != nil {
 					return err
 				}
-				gateways[ev.ID] = gateway
+				releases[ev.release()] = r
 			}
-			list = append(o.lines(e, ev, gateways), list...)
+			list = append(o.lines(e, ev, releases), list...)
 		}
 		if seq > 0 {
 			next = seq + 1

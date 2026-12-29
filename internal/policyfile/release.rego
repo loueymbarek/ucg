@@ -20,12 +20,19 @@ allow if level_is_enough
 
 allow if would_deny
 
-# Observe mode only relaxes the level. The environment must exist and list the project.
+# The mode only relaxes the level. The environment must exist and list the project.
 default would_deny := false
 
 would_deny if {
 	level_is_too_low
-	data.environments[input.environment].mode == "observe"
+	mode_allows_it
+}
+
+mode_allows_it if data.environments[input.environment].mode in {"observe", "warn"}
+
+mode_allows_it if {
+	data.environments[input.environment].mode == "canary"
+	not input.project in data.environments[input.environment].canary
 }
 
 environment_exists if data.environments[input.environment]

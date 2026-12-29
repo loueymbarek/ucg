@@ -30,6 +30,8 @@ administrator cannot change.
 - A revoked key stops at once, and so do its releases that wait for the gateway. A release whose grant the gateway
   already has can still be deployed: look at its timeline. The revocation is recorded within about 5 seconds, or when the server
   starts again.
+- Each decision, grant and result shows the assurance level. On the web address for people, the lines for a grant and a result take it from
+  the table of releases. Somebody who can change the database could show another one there. `audit timeline` and `audit verify` notice that.
 - "not verified" after a name means: this was the user of the computer that ran the command.
 - For each key, gateway and person, 60 refusals are saved in one hour, and for each gateway also 60 old ledgers. The record says when more were not saved.
   A key can have 20 unfinished releases, but the number of requests in one hour has no limit. Revoke a key that floods the server.
