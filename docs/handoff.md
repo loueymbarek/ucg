@@ -21,7 +21,9 @@ settings are in the signed policy, the checks in `internal/citoken`, the answers
 2.2 is built: four modes (`policyfile.Enforces` and `release.rego`), and the signed policies in the audit record (ADR-0032).
 2.3 is built: approvals (`docs/approvals.md`, ADR-0033). The rules ask for them with an obligation; who may answer is decided in
 `internal/store/approval.go`, in the same step as the audit event. `Release.Until` says when a waiting release ends.
-**Next:** 2.4, when the owner asks for it.
+2.4 is built: connections (`docs/connections.md`, ADR-0034). `internal/connector` has the common interface and the list of abilities: change a line
+there only after a test with the real system. Print or save a `connector.Token` nowhere.
+**Next:** 2.5, when the owner asks for it.
 **Open problems:** a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints
 much less. Tests need `UCG_TEST_DATABASE`; each test makes its own database.

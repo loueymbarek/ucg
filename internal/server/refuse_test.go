@@ -39,6 +39,7 @@ type brokenStore struct {
 	releases    map[string]*store.Release
 	saved       []string
 	position    store.Position
+	connections []store.Connection
 }
 
 func (b *brokenStore) call(name string) error {
@@ -154,13 +155,29 @@ func (b *brokenStore) AddRefusal(context.Context, store.Refusal) error { return 
 func (b *brokenStore) HasKey(string) bool                              { return false }
 
 func (b *brokenStore) Session(context.Context, string, time.Time, time.Time, time.Time) (store.Session, error) {
-	return store.Session{Issuer: "https://idp", Subject: "ana"}, nil
+	return store.Session{Issuer: "https://idp", Subject: "ana"}, b.call("Session")
 }
 func (b *brokenStore) Member(context.Context, string, string) (store.Member, error) {
 	return store.Member{Grant: roles.Grant{Role: roles.TenantOwner, AllProjects: true}}, b.call("Member")
 }
 func (b *brokenStore) Members(context.Context, string) ([]store.Member, error) {
 	return nil, b.call("Members")
+}
+func (b *brokenStore) Connections(context.Context) ([]store.Connection, error) {
+	return b.connections, b.call("Connections")
+}
+func (b *brokenStore) AddConnection(_ context.Context, _ store.By, c store.Connection) error {
+	b.connections = append(b.connections, c)
+	return b.save("AddConnection")
+}
+func (b *brokenStore) ReplaceToken(context.Context, store.By, string, string, []byte, time.Time) error {
+	return b.save("ReplaceToken")
+}
+func (b *brokenStore) RemoveConnection(context.Context, store.By, string, time.Time) error {
+	return b.save("RemoveConnection")
+}
+func (b *brokenStore) DeleteConnections(context.Context, time.Time) (int, error) {
+	return 1, b.save("DeleteConnections")
 }
 func (b *brokenStore) Releases(context.Context, roles.Grant, string, int) ([]*store.Release, error) {
 	var list []*store.Release
@@ -293,6 +310,8 @@ func TestEveryDatabaseFailureRefuses(t *testing.T) {
 		{"Releases", asPerson, "GET", release, nil, ""},
 		{"Events", asPerson, "GET", "/api/v1/audit", nil, ""},
 		{"Members", asPerson, "GET", "/api/v1/members", nil, ""},
+		{"Connections", asPerson, "GET", "/api/v1/integrations", nil, ""},
+		{"Session", asPerson, "GET", "/api/v1/capabilities", nil, ""},
 	} {
 		t.Run(c.broken+" "+c.method+" "+c.path, func(t *testing.T) {
 			x := newRig(t)

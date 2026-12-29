@@ -29,7 +29,7 @@ func (c caller) by() store.By { return store.By{Issuer: c.Issuer, Subject: c.Sub
 
 // refuse records what a person was not allowed to do.
 func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c caller, status int, code, msg string) {
-	s.refused(r.Context(), c.o, store.Refusal{Issuer: c.Issuer, Person: c.Subject, Code: code, Detail: short(r.Method + " " + r.URL.Path)})
+	s.refused(r.Context(), c.o, store.Refusal{Issuer: c.Issuer, Person: c.Subject, Code: code, Detail: short(r.Method + " " + place(r))})
 	fail(w, status, code, msg)
 }
 

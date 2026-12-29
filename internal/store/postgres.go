@@ -32,31 +32,32 @@ const setTenant = "select set_config('ucg.tenant', $1, true)"
 
 // event is one audit record. The other tables can be rebuilt from the events.
 type event struct {
-	Type       string          `json:"type"` // see apply
-	Release    *Release        `json:"release,omitempty"`
-	Idem       string          `json:"idempotency_key,omitempty"`
-	BodyHash   string          `json:"body_sha256,omitempty"`
-	ID         string          `json:"id,omitempty"`
-	GrantID    string          `json:"grant_id,omitempty"`
-	Envelope   *grant.Envelope `json:"envelope,omitempty"`
-	Expires    *time.Time      `json:"expires,omitempty"`
-	Result     *Result         `json:"result,omitempty"`
-	Gateway    string          `json:"gateway,omitempty"`
-	Epoch      string          `json:"epoch,omitempty"`
-	Seq        uint64          `json:"seq,omitempty"`
-	Head       string          `json:"head,omitempty"`
-	Tenant     string          `json:"organisation,omitempty"`
-	Key        *Key            `json:"key,omitempty"`
-	Revocation *revocation     `json:"revocation,omitempty"`
-	Policy     string          `json:"policy,omitempty"`
-	Signed     *Policy         `json:"signed,omitempty"`
-	Refusal    *Refusal        `json:"refusal,omitempty"`
-	Person     *signed         `json:"person,omitempty"`
-	Member     *memberChange   `json:"member,omitempty"`
-	Reason     string          `json:"reason,omitempty"`         // of an expired release
-	Approval   *Approval       `json:"approval,omitempty"`       // or a rejection
-	Enough     bool            `json:"enough,omitempty"`         // with this approval, the release can go
-	Number     string          `json:"correlation_id,omitempty"` // of a ledger_rollback; a Refusal has its own
+	Type       string            `json:"type"` // see apply
+	Release    *Release          `json:"release,omitempty"`
+	Idem       string            `json:"idempotency_key,omitempty"`
+	BodyHash   string            `json:"body_sha256,omitempty"`
+	ID         string            `json:"id,omitempty"`
+	GrantID    string            `json:"grant_id,omitempty"`
+	Envelope   *grant.Envelope   `json:"envelope,omitempty"`
+	Expires    *time.Time        `json:"expires,omitempty"`
+	Result     *Result           `json:"result,omitempty"`
+	Gateway    string            `json:"gateway,omitempty"`
+	Epoch      string            `json:"epoch,omitempty"`
+	Seq        uint64            `json:"seq,omitempty"`
+	Head       string            `json:"head,omitempty"`
+	Tenant     string            `json:"organisation,omitempty"`
+	Key        *Key              `json:"key,omitempty"`
+	Revocation *revocation       `json:"revocation,omitempty"`
+	Policy     string            `json:"policy,omitempty"`
+	Signed     *Policy           `json:"signed,omitempty"`
+	Refusal    *Refusal          `json:"refusal,omitempty"`
+	Person     *signed           `json:"person,omitempty"`
+	Member     *memberChange     `json:"member,omitempty"`
+	Connection *connectionChange `json:"connection,omitempty"`
+	Reason     string            `json:"reason,omitempty"`         // of an expired release
+	Approval   *Approval         `json:"approval,omitempty"`       // or a rejection
+	Enough     bool              `json:"enough,omitempty"`         // with this approval, the release can go
+	Number     string            `json:"correlation_id,omitempty"` // of a ledger_rollback; a Refusal has its own
 }
 
 // Postgres is one database. It does all its work on the one connection that holds
@@ -235,7 +236,7 @@ func restricted(ctx context.Context, c *pgx.Conn) error {
 			or has_schema_privilege(r.oid, 'ucg', 'CREATE')
 			or exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and (
 				has_table_privilege(r.oid, t.oid, 'TRUNCATE, TRIGGER')
-				or relname not in ('sessions', 'members') and has_table_privilege(r.oid, t.oid, 'DELETE')
+				or relname not in ('sessions', 'members', 'connections') and has_table_privilege(r.oid, t.oid, 'DELETE')
 				or exists (select from pg_attribute where attrelid = t.oid and attnum > 0 and not attisdropped and has_column_privilege(r.oid, t.oid, attnum, 'UPDATE')
 					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope', 'releases.approvals',
 						'gateways.epoch', 'gateways.seq', 'gateways.head', 'sessions.used'))
@@ -738,6 +739,9 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.E
 	if err := o.admin.recorded(people, func(personID) bool { return true }); err != nil {
 		return err
 	}
+	if _, err := o.connections(ctx, tx); err != nil {
+		return err
+	}
 	list, err := releases(ctx, tx, "")
 	if err != nil {
 		return err
@@ -823,7 +827,8 @@ func apply(seq uint64, ev event, releases map[string]*Release, positions map[str
 		r.Status, r.Reason = strings.ToLower(ev.Result.State), ev.Result.Reason
 	case "gateway":
 		positions[ev.Gateway] = Position{ev.Epoch, ev.Seq, ev.Head}
-	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited", "signed_in", "signed_out", "member_set", "member_removed":
+	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited", "signed_in", "signed_out", "member_set", "member_removed",
+		"connection_added", "connection_token", "connection_removed", "connection_deleted":
 	default:
 		return false
 	}

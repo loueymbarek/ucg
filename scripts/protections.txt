@@ -14,7 +14,7 @@ change internal/store/migrations/0002_organisations.sql | alter table gateways  
 change internal/store/migrations/0002_organisations.sql | add foreign key (tenant_id, requested_seq) references audit_events (tenant_id, seq); | add check (true); | TestReferencesStayInTheOrganisation
 change internal/store/migrations/0004_sessions.sql | alter table sessions enable row level security, force row level security; | alter table sessions enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0005_members.sql | alter table members enable row level security, force row level security; | alter table members enable row level security; | TestEveryTableIsProtected
-change internal/store/migrate.go | grant insert on audit_events, releases, gateways, sessions, members to USER; | grant insert, delete on audit_events, releases, gateways, sessions, members to USER; | TestEveryTableIsProtected
+change internal/store/migrate.go | grant insert on audit_events, releases, gateways, sessions, members, connections to USER; | grant insert, delete on audit_events, releases, gateways, sessions, members, connections to USER; | TestEveryTableIsProtected
 change internal/store/migrate.go | revoke all on all tables in schema ucg from USER; |  | TestMigrateTakesExtraRightsAway
 change internal/store/postgres.go | "synchronous_commit": "on", |  | TestWritesAreDurable
 change internal/store/postgres.go | where id = $1 and status = 'pending' returning requested_seq | where id = $1 returning requested_seq | TestEachStepHappensOnce
@@ -81,7 +81,7 @@ accept internal/ledger/ledger.go NewEpoch: err != nil && !errors.Is(err, os.ErrN
 accept internal/ledger/ledger.go UsePolicy: signedAt.IsZero() | no policy can be newer than nothing with this time, so it is refused as old
 accept internal/ledger/ledger.go newestPolicy: json.Unmarshal(e.Data, &ev) != nil | such an event has no policy
 accept internal/ledger/ledger.go newestPolicy: json.Unmarshal(line, &e) != nil | such an entry does not have its own hash
-accept internal/pki/encrypt.go decrypt: b.Bytes[0] != encryptedVersion | the version is part of what is authenticated, so decryption fails
+accept internal/pki/encrypt.go open: b.Bytes[0] != encryptedVersion | the version is part of what is authenticated, so decryption fails
 accept internal/policyfile/policyfile.go Permits: !there | an environment that is not there has no projects
 accept internal/policyfile/policyfile.go Verify: c.SignedAt.IsZero() | then the end is more than 366 days later, or has passed
 accept internal/policyfile/policyfile.go Verify: len(pub) != ed25519.PublicKeySize | the ID of another key is refused next
@@ -146,3 +146,8 @@ accept internal/citoken/citoken.go Verify: !ok | without claims the next check f
 accept internal/citoken/citoken.go Verify: claims["iat"] == nil | the library then uses the year 1, and the token is valid for more than 24 hours
 accept internal/citoken/citoken.go ask: !ok | without claims the issuer is wrong
 accept internal/server/identity.go same: i == nil | the database keeps no pipeline without its identity
+change internal/store/migrations/0010_connections.sql | alter table connections enable row level security, force row level security; | alter table connections enable row level security; | TestEveryTableIsProtected
+change internal/store/migrate.go | grant delete on members, connections to USER; | grant delete, update on members, connections to USER; | TestConnectionsOfTwoOrganisations
+change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Connection, p.Kind, p.Address) | TestSealedTokenOpensInOnePlace
+change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Organisation, p.Kind, p.Address) | TestSealedTokenOpensInOnePlace
+change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Organisation, p.Connection, p.Kind) | TestSealedTokenOpensInOnePlace

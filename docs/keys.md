@@ -5,8 +5,9 @@
 | `ca.key` | offline | certificates of the server and the gateways |
 | `policy-signing.key` | offline, one for each organisation | policies |
 | `grant-signing.key` | server, one for each organisation | grants |
+| `connection-tokens.key` | server, one for each organisation | nothing: it encrypts the tokens of [connections](connections.md) |
 
-All three are encrypted with a passphrase. UCG refuses a key that is not. **A passphrase cannot be recovered:**
+All four are encrypted with a passphrase. UCG refuses a key that is not. **A passphrase cannot be recovered:**
 keep it in your password manager.
 
 **Offline keys.** The commands ask for the passphrase. It has 16 characters or more; five random words are good. Scripts use

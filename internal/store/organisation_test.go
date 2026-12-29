@@ -170,7 +170,7 @@ func TestEveryTableIsProtected(t *testing.T) {
 	must(t, err)
 	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	must(t, err)
-	want := []string{"audit_events true true true", "gateways true true true",
+	want := []string{"audit_events true true true", "connections true true true", "gateways true true true",
 		"members true true true",
 		"organisations true false false", // the owner lists it; the server user sees one row
 		"releases true true true",

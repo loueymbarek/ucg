@@ -3,16 +3,17 @@
 A person who [signs in](sign-in.md) can do nothing until an owner gives them a role. A role belongs to one
 organisation, and comes with a list of projects or with all projects.
 
-| Role | Members | Audit record | Releases | Can approve |
-|---|---|---|---|---|
-| `tenant-owner` | yes | yes | all projects | yes |
-| `security-admin` | – | yes | all projects | yes |
-| `auditor` | – | only with all projects | own projects | – |
-| `platform-engineer` | – | – | own projects | own projects |
-| `security-analyst`, `developer` | – | – | own projects | – |
-| `billing-viewer` | – | – | – (costs come in step 7) | – |
+| Role | Members | Connections | Audit record | Releases | Can approve |
+|---|---|---|---|---|---|
+| `tenant-owner` | yes | yes | yes | all projects | yes |
+| `security-admin` | – | see them | yes | all projects | yes |
+| `auditor` | – | – | only with all projects | own projects | – |
+| `platform-engineer` | – | – | – | own projects | own projects |
+| `security-analyst`, `developer` | – | – | – | own projects | – |
+| `billing-viewer` | – | – | – | – (costs come in step 7) | – |
 
 "Releases" means reading them. "Can approve" also needs a list of environments, which an owner gives: [approvals.md](approvals.md).
+"Connections" are those to [CI systems](connections.md).
 
 ## The first owner
 

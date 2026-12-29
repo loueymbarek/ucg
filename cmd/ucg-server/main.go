@@ -56,6 +56,8 @@ ucg-server policy show -config <file> [-organisation <o>] -version <v> [-out <fi
                                        show a used policy, or write its signed file to go back
 ucg-server run -config <file>          run the server
 ucg-server encrypt -key <file>         encrypt a signing key of an earlier version
+ucg-server connection key -config <file> [-organisation <o>]
+                                       make the key that encrypts the tokens of connections
 ucg-server key create -config <file> [-organisation <o>] -project <p> -name <n> [-days 30]
 ucg-server key revoke -config <file> -id <id>
 ucg-server member add -config <file> [-organisation <o>] -owner <ID> [-approves <environments>] [-account <issuer>=<claim>:<value>]
@@ -113,6 +115,8 @@ func run(args []string) error {
 		return serve(args[1:])
 	case len(args) >= 2 && args[0] == "key" && (args[1] == "create" || args[1] == "revoke"):
 		return key(args[1], args[2:])
+	case len(args) >= 2 && args[0] == "connection" && args[1] == "key":
+		return connectionKey(args[2:])
 	case len(args) >= 2 && args[0] == "member" && args[1] == "add":
 		return memberAdd(args[2:])
 	case len(args) >= 2 && args[0] == "audit" && (args[1] == "timeline" || args[1] == "verify"):
@@ -309,6 +313,12 @@ func readOrganisation(dir, name string, pass []byte) (o server.Organisation, err
 	}
 	o.Rules, o.Problem = readPolicy(dir, name)
 	o.SignIn, o.SignInProblem = signin.Read(dir)
+	// Without this key the releases still work.
+	if o.Tokens, err = readTokenKey(dir, pass); errors.Is(err, os.ErrNotExist) {
+		slog.Info("there is no key for the tokens of connections; make one with ucg-server connection key", "organisation", name)
+	} else if err != nil {
+		slog.Error("the key for the tokens of connections cannot be used, so nobody can add a connection", "organisation", name, "error", err)
+	}
 	return o, nil
 }
 
@@ -399,6 +409,7 @@ func serve(args []string) error {
 	go func() {
 		for {
 			s.CheckPolicies()
+			s.DeleteOldConnections(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -550,6 +561,10 @@ func organisationFiles(ca *pki.CA, org, gw, address string, pass, serverPass []b
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	tokenKey, err := pki.NewTokenKey(serverPass)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	pubPEM, err := pki.PublicPEM(pub)
 	if err != nil {
 		return nil, nil, nil, err
@@ -560,6 +575,7 @@ func organisationFiles(ca *pki.CA, org, gw, address string, pass, serverPass []b
 	policyFiles = append(policyFiles, file{"policy.json", js(policyfile.Policy{Environments: map[string]policy.Environment{"production": {Gateway: gw, Projects: []string{}, MinLevel: 2, Mode: "enforce"}}})})
 	serverFiles = []file{
 		{"grant-signing.key", signPEM},
+		{tokenKeyFile, tokenKey},
 		policyFiles[1], // only the public key
 	}
 	gatewayFiles = []file{

@@ -10,11 +10,11 @@ import (
 func TestTable(t *testing.T) {
 	const own, other = "payments", "website"
 	for role, want := range map[Role]string{
-		TenantOwner: "members releases audit approve", SecurityAdmin: "releases audit approve",
+		TenantOwner: "members releases audit approve manage-connections see-connections", SecurityAdmin: "releases audit approve see-connections",
 		SecurityAnalyst: "releases", PlatformEngineer: "releases approve", Developer: "releases",
 		Auditor: "releases audit", BillingViewer: "", "": "", "root": "",
 	} {
-		for name, action := range map[string]Action{"members": ManageMembers, "releases": ReadReleases, "audit": ReadAudit, "approve": ApproveReleases} {
+		for name, action := range map[string]Action{"members": ManageMembers, "releases": ReadReleases, "audit": ReadAudit, "approve": ApproveReleases, "manage-connections": ManageConnections, "see-connections": ReadConnections} {
 			project := action == ReadReleases || action == ApproveReleases
 			all := Grant{Role: role, AllProjects: true}
 			ok := strings.Contains(want, name)

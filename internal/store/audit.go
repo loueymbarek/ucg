@@ -107,12 +107,13 @@ type admin struct {
 	seen    map[Refusal]bool // grants that a gateway refused
 	windows map[string]window
 
-	members  map[personID]Member
-	signedIn map[string]personID // cookies without a sign-out; only while the records are read
+	members     map[personID]Member
+	connections map[string]connectionChange
+	signedIn    map[string]personID // cookies without a sign-out; only while the records are read
 }
 
 func newAdmin() admin {
-	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, members: map[personID]Member{}, signedIn: map[string]personID{}}
+	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, members: map[personID]Member{}, connections: map[string]connectionChange{}, signedIn: map[string]personID{}}
 }
 
 func (a *admin) window(r Refusal, at time.Time) window {
@@ -154,6 +155,8 @@ func (a *admin) possible(ev event) bool {
 		return ev.Member != nil && ev.Member.Issuer != "" && ev.Member.Subject != "" && ev.Member.Role != ""
 	case "member_removed":
 		return ev.Member != nil && a.members[ev.Member.id()].Subject != ""
+	case "connection_added", "connection_token", "connection_removed", "connection_deleted":
+		return a.possibleConnection(ev.Type, ev.Connection)
 	case "signed_in", "signed_out":
 		return ev.Person != nil && ev.Person.Subject != "" && ev.Person.Session != ""
 	}
@@ -194,6 +197,10 @@ func (a *admin) note(ev event, at time.Time) bool {
 				delete(a.signedIn, h)
 			}
 		}
+	case "connection_added", "connection_token", "connection_removed":
+		a.connections[ev.Connection.ID] = *ev.Connection
+	case "connection_deleted":
+		delete(a.connections, ev.Connection.ID)
 	case "signed_out":
 		delete(a.signedIn, ev.Person.Session)
 	case "refused", "refusals_limited", "ledger_rollback":
@@ -571,6 +578,19 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 			detail = append(detail, "account at "+issuer+" "+m.Accounts[issuer])
 		}
 		return one(line(by, "member changed", "person "+m.Subject, append(detail, "identity provider "+m.Issuer)...))
+	case "connection_deleted":
+		return one(line("server", "connection deleted", "connection "+ev.Connection.ID, "name "+ev.Connection.Name, "removed at "+ev.Connection.Removed.Format(time.RFC3339)))
+	case "connection_added", "connection_token", "connection_removed":
+		c, by := ev.Connection, person(ev.Connection.By.Computer)
+		if c.By.Subject != "" {
+			by = visitor(c.By.Subject)
+		}
+		action := map[string]string{"connection_added": "connection added", "connection_token": "connection token replaced", "connection_removed": "connection removed"}[ev.Type]
+		detail := []string{"name " + c.Name, "kind " + c.Kind, "CI system " + c.CISystem, "address " + c.Address}
+		if ev.Type == "connection_removed" {
+			detail = append(detail, "its token was deleted")
+		}
+		return one(line(by, action, "connection "+c.ID, detail...))
 	case "signed_in", "signed_out":
 		p, action := ev.Person, strings.Replace(ev.Type, "_", " ", 1)
 		return one(line(visitor(p.Subject), action, "organisation "+o.id, "identity provider "+p.Issuer, fmt.Sprintf("session %.12s", p.Session)))

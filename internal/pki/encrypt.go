@@ -20,7 +20,8 @@ import (
 // PKCS#8 key under AES-256-GCM. PBKDF2 makes the AES key from the passphrase.
 const (
 	encryptedType    = "UCG ENCRYPTED PRIVATE KEY"
-	encryptedVersion = 1 // names the methods and numbers here; a file cannot choose weaker ones
+	tokenKeyType     = "UCG ENCRYPTED TOKEN KEY" // 32 random bytes instead of a PKCS#8 key
+	encryptedVersion = 1                         // names the methods and numbers here; a file cannot choose weaker ones
 	iterations       = 600_000
 	saltSize         = 16
 
@@ -53,11 +54,23 @@ func CheckPassphrase(p []byte) error {
 
 // Encrypt returns a file with the key, for ReadPrivate and LoadCA.
 func Encrypt(key ed25519.PrivateKey, passphrase []byte) ([]byte, error) {
-	if err := CheckPassphrase(passphrase); err != nil {
-		return nil, err
-	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
+		return nil, err
+	}
+	return encrypt(encryptedType, der, passphrase)
+}
+
+// NewTokenKey makes a key for the tokens of connections, and returns its file for ReadTokenKey.
+func NewTokenKey(passphrase []byte) ([]byte, error) {
+	key := make([]byte, 32)
+	rand.Read(key) // never fails
+	return encrypt(tokenKeyType, key, passphrase)
+}
+
+// encrypt includes the kind of the key, so one kind is never opened as another.
+func encrypt(kind string, secret, passphrase []byte) ([]byte, error) {
+	if err := CheckPassphrase(passphrase); err != nil {
 		return nil, err
 	}
 	out := make([]byte, 1+saltSize)
@@ -69,9 +82,9 @@ func Encrypt(key ed25519.PrivateKey, passphrase []byte) ([]byte, error) {
 	}
 	nonce := make([]byte, a.NonceSize())
 	rand.Read(nonce)
-	head := append([]byte(encryptedType), out...)
-	out = a.Seal(append(out, nonce...), nonce, der, head)
-	return pem.EncodeToMemory(&pem.Block{Type: encryptedType, Bytes: out}), nil
+	head := append([]byte(kind), out...)
+	out = a.Seal(append(out, nonce...), nonce, secret, head)
+	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: out}), nil
 }
 
 var errNotOneKey = errors.New("is not a PEM file with one key")
@@ -92,13 +105,21 @@ func onlyBlock(file []byte) *pem.Block {
 
 // decrypt opens what Encrypt made. The errors begin with a verb.
 func decrypt(file, passphrase []byte) (ed25519.PrivateKey, error) {
+	der, err := open(encryptedType, file, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	return parsePKCS8(der)
+}
+
+func open(kind string, file, passphrase []byte) ([]byte, error) {
 	b := onlyBlock(file)
 	switch {
 	case b == nil:
 		return nil, errNotOneKey
 	case b.Type == "PRIVATE KEY":
 		return nil, ErrNotEncrypted
-	case b.Type != encryptedType || len(b.Headers) > 0 || len(b.Bytes) < 1+saltSize || b.Bytes[0] != encryptedVersion:
+	case b.Type != kind || len(b.Headers) > 0 || len(b.Bytes) < 1+saltSize || b.Bytes[0] != encryptedVersion:
 		return nil, errors.New("is not an encrypted key that this version knows")
 	}
 	head, sealed := b.Bytes[:1+saltSize], b.Bytes[1+saltSize:]
@@ -109,11 +130,27 @@ func decrypt(file, passphrase []byte) (ed25519.PrivateKey, error) {
 	if len(sealed) < a.NonceSize() {
 		return nil, errors.New("is damaged")
 	}
-	der, err := a.Open(nil, sealed[:a.NonceSize()], sealed[a.NonceSize():], append([]byte(encryptedType), head...))
+	der, err := a.Open(nil, sealed[:a.NonceSize()], sealed[a.NonceSize():], append([]byte(kind), head...))
 	if err != nil {
 		return nil, errors.New("cannot be opened: the passphrase is wrong, or the file is damaged")
 	}
-	return parsePKCS8(der)
+	return der, nil
+}
+
+// ReadTokenKey loads a file of NewTokenKey.
+func ReadTokenKey(path string, passphrase []byte) ([]byte, error) {
+	b, err := ReadSecret(path)
+	if err != nil {
+		return nil, err
+	}
+	key, err := open(tokenKeyType, b, passphrase)
+	if err == nil && len(key) != 32 {
+		err = errors.New("has a key of a wrong length")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s %w", path, err)
+	}
+	return key, nil
 }
 
 // ReadPassphrase reads a passphrase from the first and only line of a file.

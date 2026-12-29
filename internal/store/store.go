@@ -181,6 +181,15 @@ type Store interface {
 	Members(ctx context.Context, issuer string) ([]Member, error)
 	SetMember(ctx context.Context, by By, m Member) error
 	RemoveMember(ctx context.Context, by By, issuer, subject string) error
+
+	// Connections lists the connections to CI systems with their encrypted tokens, the oldest first.
+	Connections(ctx context.Context) ([]Connection, error)
+	AddConnection(ctx context.Context, by By, c Connection) error
+	// ReplaceToken and RemoveConnection return ErrNotFound for a connection that was removed.
+	ReplaceToken(ctx context.Context, by By, id, address string, token []byte, now time.Time) error
+	RemoveConnection(ctx context.Context, by By, id string, now time.Time) error
+	// DeleteConnections deletes what is left of connections that were removed before a time.
+	DeleteConnections(ctx context.Context, before time.Time) (int, error)
 	Releases(ctx context.Context, g roles.Grant, before string, limit int) ([]*Release, error)
 	Events(ctx context.Context, before uint64, limit int) (list []AuditEvent, next uint64, err error)
 }

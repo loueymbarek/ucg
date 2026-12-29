@@ -2,6 +2,7 @@ package pki
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -115,5 +116,48 @@ func TestReadPassphrase(t *testing.T) {
 func TestGuessingIsSlow(t *testing.T) {
 	if iterations < 600_000 {
 		t.Error(iterations)
+	}
+}
+
+// A key for tokens and a signing key are never opened as each other.
+func TestTokenKey(t *testing.T) {
+	pass := []byte("a passphrase for tests")
+	one, err := NewTokenKey(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, _ := NewTokenKey(pass)
+	a, err := ReadTokenKey(write(t, "a", one, 0o600), pass)
+	if err != nil || len(a) != 32 {
+		t.Fatal(len(a), err)
+	}
+	if b, err := ReadTokenKey(write(t, "b", two, 0o600), pass); err != nil || bytes.Equal(a, b) {
+		t.Error("two keys are the same", err)
+	}
+	if _, err := ReadPrivate(write(t, "c", one, 0o600), pass); err == nil {
+		t.Error("read as a signing key")
+	}
+	if _, err := ReadPrivate(write(t, "d", bytes.ReplaceAll(one, []byte(tokenKeyType), []byte(encryptedType)), 0o600), pass); err == nil {
+		t.Error("read as a signing key after its name was changed")
+	}
+	_, key, _ := ed25519.GenerateKey(nil)
+	signing, err := Encrypt(key, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, _ := encrypt(tokenKeyType, make([]byte, 16), pass)
+	for name, file := range map[string][]byte{"signing key": signing, "short": short, "empty": nil, "twice": append(bytes.Clone(one), two...)} {
+		if _, err := ReadTokenKey(write(t, "x", file, 0o600), pass); err == nil {
+			t.Error("read:", name)
+		}
+	}
+	if _, err := ReadTokenKey(write(t, "e", one, 0o600), []byte("another passphrase")); err == nil {
+		t.Error("wrong passphrase")
+	}
+	if _, err := ReadTokenKey(write(t, "f", one, 0o644), pass); err == nil {
+		t.Error("a file that others can read")
+	}
+	if _, err := NewTokenKey([]byte("short")); err == nil {
+		t.Error("a weak passphrase")
 	}
 }

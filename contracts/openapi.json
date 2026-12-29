@@ -1292,6 +1292,398 @@
      }
     }
    }
+  },
+  "/api/v1/integrations": {
+   "get": {
+    "summary": "List the connections to CI systems. Tokens are never shown",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The connections, the oldest first",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "integrations"
+         ],
+         "properties": {
+          "integrations": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Integration"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Connect a CI system of the signed policy",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NewIntegration"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The new connection",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Integration"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It conflicts with what is recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The request is too large",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/integrations/{id}/token": {
+   "put": {
+    "summary": "Replace the token of a connection",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NewToken"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The connection",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Integration"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It conflicts with what is recorded",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The request is too large",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/integrations/{id}": {
+   "delete": {
+    "summary": "Disconnect: delete the token at once, and the rest after the time in the policy",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The removed connection",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Integration"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/capabilities": {
+   "get": {
+    "summary": "What UCG can do with each CI system, and when that was tested",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The list",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "systems"
+         ],
+         "properties": {
+          "systems": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/System"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -1360,7 +1752,10 @@
          "OWN_APPROVALS",
          "OWN_RELEASE",
          "NO_ACCOUNT",
-         "NOT_WAITING"
+         "NOT_WAITING",
+         "NO_TOKEN_KEY",
+         "CONNECTION_CONFLICT",
+         "POLICY_EXPIRED"
         ]
        },
        "message": {
@@ -1898,6 +2293,162 @@
      },
      "comment": {
       "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "NewIntegration": {
+    "type": "object",
+    "required": [
+     "name",
+     "kind",
+     "ci_system",
+     "token"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "gitlab",
+       "github"
+      ]
+     },
+     "ci_system": {
+      "type": "string",
+      "description": "Its name in the signed policy, which decides where the token goes"
+     },
+     "token": {
+      "type": "string",
+      "description": "A token that can only read"
+     }
+    },
+    "additionalProperties": false
+   },
+   "NewToken": {
+    "type": "object",
+    "required": [
+     "token"
+    ],
+    "properties": {
+     "token": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Integration": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "kind",
+     "ci_system",
+     "address",
+     "status",
+     "created",
+     "token_since"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "gitlab",
+       "github"
+      ]
+     },
+     "ci_system": {
+      "type": "string"
+     },
+     "address": {
+      "type": "string",
+      "description": "Where the token goes"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "not_checked",
+       "needs_token",
+       "removed"
+      ],
+      "description": "needs_token: the policy or the key changed, so an owner must enter a token again"
+     },
+     "created": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "token_since": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "removed": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "deleted_after": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "System": {
+    "type": "object",
+    "required": [
+     "name",
+     "levels",
+     "connector",
+     "tested_version",
+     "operations",
+     "limits"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "levels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "connector": {
+      "type": "boolean",
+      "description": "UCG can ask this system"
+     },
+     "tested_version": {
+      "type": "string"
+     },
+     "tested_on": {
+      "type": "string"
+     },
+     "operations": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string",
+       "enum": [
+        "yes",
+        "no",
+        "planned"
+       ]
+      }
+     },
+     "limits": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
      }
     },
     "additionalProperties": false

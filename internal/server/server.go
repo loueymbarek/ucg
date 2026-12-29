@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"guardian/internal/artifact"
+	"guardian/internal/connector"
 	"guardian/internal/grant"
 	"guardian/internal/ids"
 	"guardian/internal/pki"
@@ -62,6 +63,8 @@ type Organisation struct {
 	Engine     policy.Engine      // defaults to Rules
 	SigningKey ed25519.PrivateKey // each organisation has its own
 	Store      store.Store        // nil when the records are damaged: every request is refused
+
+	Tokens *connector.Box // for connections; nil: no token can be saved or used
 
 	SignIn        *signin.Config // nil: no person can sign in
 	SignInProblem error          // why SignIn cannot be used
@@ -209,7 +212,7 @@ func (s *Server) ServeHTTP(plain http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(context.WithValue(r.Context(), numberKey{}, w.number))
 	defer func() {
 		if w.status >= 400 {
-			s.cfg.Log.Warn("error answer", "correlation_id", w.number, "status", w.status, "code", w.code, "reason", short(w.reason), "method", short(r.Method), "path", short(r.URL.Path))
+			s.cfg.Log.Warn("error answer", "correlation_id", w.number, "status", w.status, "code", w.code, "reason", short(w.reason), "method", short(r.Method), "path", short(place(r)))
 		}
 	}()
 	r.Body = http.MaxBytesReader(plain, r.Body, maxBody)

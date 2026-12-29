@@ -31,16 +31,18 @@ var All = []Role{TenantOwner, SecurityAdmin, SecurityAnalyst, PlatformEngineer, 
 type Action int
 
 const (
-	ManageMembers   Action = iota + 1 // concerns the whole organisation
-	ReadAudit                         // concerns the whole organisation
-	ReadReleases                      // concerns a project
-	ApproveReleases                   // concerns a project, and the environments in Grant.Approves
+	ManageMembers     Action = iota + 1 // concerns the whole organisation
+	ReadAudit                           // concerns the whole organisation
+	ReadReleases                        // concerns a project
+	ApproveReleases                     // concerns a project, and the environments in Grant.Approves
+	ManageConnections                   // to CI systems; concerns the whole organisation
+	ReadConnections                     // concerns the whole organisation
 )
 
 // may is the whole table. What is not here is refused.
 var may = map[Role][]Action{
-	TenantOwner:      {ManageMembers, ReadAudit, ReadReleases, ApproveReleases},
-	SecurityAdmin:    {ReadAudit, ReadReleases, ApproveReleases},
+	TenantOwner:      {ManageMembers, ReadAudit, ReadReleases, ApproveReleases, ManageConnections, ReadConnections},
+	SecurityAdmin:    {ReadAudit, ReadReleases, ApproveReleases, ReadConnections},
 	SecurityAnalyst:  {ReadReleases},
 	PlatformEngineer: {ReadReleases, ApproveReleases},
 	Developer:        {ReadReleases},

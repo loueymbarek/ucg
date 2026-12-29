@@ -6,7 +6,7 @@ PostgreSQL 16. The gateway does not use this database; it has its own ledger fil
 ## Prepare
 
 Use two database users. The **owner** changes the structure. The **server** user only reads, adds and
-updates what the server needs. It cannot change an audit event, and can delete only sessions and roles of people.
+updates what the server needs. It cannot change an audit event, and can delete only sessions, roles of people and [connections](connections.md).
 
 ```sh
 sudo -u postgres createuser ucg_owner
@@ -77,7 +77,7 @@ refuses to deploy a request twice, but a pipeline that repeats a forgotten reque
 Check the gateway's ledger and production before you start the pipelines again.
 
 **Keys and people come back too.** If you restore the key file from the same time, keys that you revoked since then work
-again, and members that you removed have their role again. Nothing warns you. Keep the newest key
+again, and members that you removed have their role again, and so do removed [connections](connections.md) with their encrypted token. Nothing warns you. Keep the newest key
 file when you restore the database, and remove those members again as soon as the server runs.
 
 ## When a change was not confirmed

@@ -5,7 +5,7 @@ before it, so a changed, missing or moved event is found.
 
 **Recorded:** new and revoked pipeline keys, the policy version when it changes, requests with the
 decision, grants, results, refused requests of a valid key, grants that the gateway refused, reports of
-a gateway that the server refused, gateway ledgers, [sign-ins](sign-in.md) of people, changes of [members](roles.md) and what people were refused
+a gateway that the server refused, gateway ledgers, [sign-ins](sign-in.md) of people, changes of [members](roles.md) and [connections](connections.md), and what people were refused
 because of their role.
 
 ```sh

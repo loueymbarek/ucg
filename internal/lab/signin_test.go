@@ -221,7 +221,7 @@ func TestSignIn(t *testing.T) {
 func dump(t *testing.T, l *Lab) string {
 	t.Helper()
 	var all string
-	for _, q := range []string{"select coalesce(string_agg(data::text, ' '), '') from ucg.audit_events", "select coalesce(string_agg(s::text, ' '), '') from ucg.sessions s"} {
+	for _, q := range []string{"select coalesce(string_agg(data::text, ' '), '') from ucg.audit_events", "select coalesce(string_agg(s::text, ' '), '') from ucg.sessions s", "select coalesce(string_agg(c::text || encode(coalesce(token, ''), 'escape'), ' '), '') from ucg.connections c"} {
 		s, err := storetest.Text(l.Database.Admin, q)
 		if err != nil {
 			t.Fatal(err)

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"guardian/internal/artifact"
+	"guardian/internal/connector"
 	"guardian/internal/gateway"
 	"guardian/internal/pki"
 	"guardian/internal/policy"
@@ -91,6 +92,7 @@ type Lab struct {
 	signed     string                         // the policies that are in Signed
 	SignIn     map[string]signin.Config       // of each organisation whose people can sign in
 	Log        *slog.Logger                   // of the server
+	TokenKeys  map[string][]byte              // for the connections of each organisation
 	Engine     policy.Engine                  // instead of the policy, only for tests
 	Stores     map[string]*store.Organisation // of the server that runs now
 	db         *store.Postgres
@@ -197,6 +199,11 @@ func (l *Lab) StartServer() (err error) {
 	l.Stores = map[string]*store.Organisation{}
 	for name, key := range map[string]ed25519.PrivateKey{"lab-org": l.SignKey, "client-b": l.SignKeyB} {
 		o := server.Organisation{Engine: l.Engine, SigningKey: key}
+		if k := l.TokenKeys[name]; k != nil {
+			if o.Tokens, err = connector.NewBox(k); err != nil {
+				return err
+			}
+		}
 		o.Rules, o.Problem = policy.Verify(l.Signed[name], name, l.PolicyKey.Public().(ed25519.PublicKey), time.Now())
 		records, err := l.db.Organisation(context.Background(), name)
 		if err == nil {

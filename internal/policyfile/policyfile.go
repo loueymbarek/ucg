@@ -67,6 +67,9 @@ type Policy struct {
 	CISystems    map[string]CISystem    `json:"ci_systems,omitempty"`
 	Pipelines    map[string]Pipeline    `json:"pipelines,omitempty"`
 
+	// How long UCG keeps what it knows about a connection after somebody removed it. The token goes at once.
+	KeepConnectionsDays *int `json:"keep_removed_connections_days,omitempty"`
+
 	// Set by Verify.
 	File     []byte    `json:"-"` // the signed file
 	Text     string    `json:"-"` // policy.json, exactly as it was signed
@@ -278,8 +281,20 @@ func Load(doc []byte) (*Policy, error) {
 	if err := r.checkPipelines(); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
 	}
+	if d := r.KeepConnectionsDays; d != nil && (*d < 1 || *d > 3650) {
+		return nil, errors.New("policy: keep_removed_connections_days must be 1 to 3650")
+	}
 	r.version = Version(Rego, doc)
 	return &r, nil
+}
+
+// KeepConnections is how long UCG keeps a removed connection, without its token.
+func (r *Policy) KeepConnections() time.Duration {
+	days := 90
+	if r.KeepConnectionsDays != nil {
+		days = *r.KeepConnectionsDays
+	}
+	return time.Duration(days) * 24 * time.Hour
 }
 
 // Version names the exact rules and document that were loaded.

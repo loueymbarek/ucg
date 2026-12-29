@@ -1,0 +1,297 @@
+//go:build unix
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"guardian/internal/connector"
+	"guardian/internal/ids"
+	"guardian/internal/roles"
+	"guardian/internal/store"
+	"guardian/internal/unique"
+)
+
+// Integration is what the API shows of a connection. It never has the token.
+type Integration struct {
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Kind       connector.Kind `json:"kind"`
+	CISystem   string         `json:"ci_system"`
+	Address    string         `json:"address"`
+	Status     string         `json:"status"` // not_checked, needs_token or removed
+	Created    time.Time      `json:"created"`
+	TokenSince time.Time      `json:"token_since"`
+	Removed    time.Time      `json:"removed,omitzero"`
+	DeletedOn  time.Time      `json:"deleted_after,omitzero"` // then nothing is left but the audit record
+	Note       string         `json:"note,omitempty"`
+}
+
+// wrongBody is the only answer to a body that is not understood. The errors of the
+// JSON library can repeat a part of it, and so a token.
+const wrongBody = "send a JSON object with exactly the fields of the API contract"
+
+var connectionPath = regexp.MustCompile(`\A/api/v1/integrations/con_[0-9a-f]{32}(/token)?\z`)
+
+// place is the address of a request for the log and the audit record. Somebody can put a
+// token there by mistake.
+func place(r *http.Request) string {
+	const all = "/api/v1/integrations/"
+	if strings.HasPrefix(r.URL.Path, all) && !connectionPath.MatchString(r.URL.Path) {
+		return all + "..."
+	}
+	return r.URL.Path
+}
+
+func readSecret(body []byte, into any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if unique.Check(body, 1) != nil || dec.Decode(into) != nil {
+		return errors.New(wrongBody)
+	}
+	if _, more := dec.Token(); more != io.EOF {
+		return errors.New(wrongBody)
+	}
+	return nil
+}
+
+func (o *organisation) place(c store.Connection) connector.Place {
+	return connector.Place{Organisation: o.name, Connection: c.ID, Kind: connector.Kind(c.Kind), Address: c.Address}
+}
+
+// address returns where a token goes now, by the signed policy.
+func (o *organisation) address(k connector.Kind, system string) (string, error) {
+	s, there := o.Rules.CISystems[system]
+	if !there {
+		return "", errors.New("ci_system must be the name of a CI system in the signed policy")
+	}
+	return connector.Address(k, s)
+}
+
+func (o *organisation) showConnection(c store.Connection) Integration {
+	v := Integration{ID: c.ID, Name: c.Name, Kind: connector.Kind(c.Kind), CISystem: c.CISystem, Address: c.Address, Status: "not_checked", Created: c.Created, TokenSince: c.TokenSince, Removed: c.Removed}
+	if !c.Removed.IsZero() {
+		v.Status = "removed"
+		if o.Rules != nil {
+			v.DeletedOn = c.Removed.Add(o.Rules.KeepConnections())
+		}
+		return v
+	}
+	// A token is good only for the address that the policy says now.
+	address, err := "", error(nil)
+	if o.Rules != nil {
+		address, err = o.address(v.Kind, c.CISystem)
+	}
+	if o.Tokens == nil || o.Rules == nil || err != nil || address != c.Address {
+		v.Status = "needs_token"
+	} else if _, err := o.Tokens.Open(o.place(c), c.Token); err != nil {
+		v.Status = "needs_token"
+	}
+	return v
+}
+
+func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.may(w, r, roles.ReadConnections)
+	if !ok {
+		return
+	}
+	list, err := c.o.Store.Connections(r.Context())
+	if err != nil {
+		s.notNow(w, r, c.o, err)
+		return
+	}
+	views := make([]Integration, len(list))
+	for i, one := range list {
+		views[i] = c.o.showConnection(one)
+	}
+	reply(w, 200, map[string]any{"integrations": views})
+}
+
+// forToken reads the body and the caller of a request that brings a token.
+func (s *Server) forToken(w http.ResponseWriter, r *http.Request, into any) (caller, bool) {
+	body, tooLarge := io.ReadAll(r.Body)
+	c, ok := s.may(w, r, roles.ManageConnections)
+	if !ok {
+		return c, false
+	}
+	if tooLarge != nil {
+		fail(w, 413, "TOO_LARGE", "the request is too large")
+		return c, false
+	}
+	if err := readSecret(body, into); err != nil {
+		fail(w, 400, "INVALID_REQUEST", err.Error())
+		return c, false
+	}
+	if !s.usable(w, r, c.o) {
+		return c, false
+	}
+	if c.o.Rules.Expired(s.now()) {
+		fail(w, 409, "POLICY_EXPIRED", "the signed policy decides where a token goes, and it has expired")
+		return c, false
+	}
+	if c.o.Tokens == nil {
+		fail(w, 409, "NO_TOKEN_KEY", "the server has no key for tokens; the administrator of the server makes one with: ucg-server connection key")
+		return c, false
+	}
+	return c, true
+}
+
+func (s *Server) addConnection(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Name     string         `json:"name"`
+		Kind     connector.Kind `json:"kind"`
+		CISystem string         `json:"ci_system"`
+		Token    string         `json:"token"`
+	}
+	c, ok := s.forToken(w, r, &q)
+	if !ok {
+		return
+	}
+	address, err := c.o.address(q.Kind, q.CISystem)
+	if err == nil && !ids.ValidName(q.Name) {
+		err = errors.New("name must have only lower-case letters, digits and hyphens")
+	}
+	token, bad := connector.NewToken(q.Token)
+	if err = errors.Join(err, bad); err != nil {
+		fail(w, 400, "INVALID_REQUEST", err.Error())
+		return
+	}
+	n := store.Connection{ID: ids.New("con_"), Name: q.Name, Kind: string(q.Kind), CISystem: q.CISystem, Address: address, Created: s.now()}
+	n.Token = c.o.Tokens.Seal(c.o.place(n), token)
+	if s.connected(w, r, c, c.o.Store.AddConnection(r.Context(), c.by(), n)) {
+		s.showOne(w, r, c, 201, n.ID, "")
+	}
+}
+
+func (s *Server) replaceToken(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Token string `json:"token"`
+	}
+	c, ok := s.forToken(w, r, &q)
+	if !ok {
+		return
+	}
+	token, err := connector.NewToken(q.Token)
+	if err != nil {
+		fail(w, 400, "INVALID_REQUEST", err.Error())
+		return
+	}
+	now, ok := s.connection(w, r, c)
+	if !ok {
+		return
+	}
+	if now.Address, err = c.o.address(connector.Kind(now.Kind), now.CISystem); err != nil {
+		fail(w, 400, "INVALID_REQUEST", err.Error())
+		return
+	}
+	if s.connected(w, r, c, c.o.Store.ReplaceToken(r.Context(), c.by(), now.ID, now.Address, c.o.Tokens.Seal(c.o.place(now), token), s.now())) {
+		s.showOne(w, r, c, 200, now.ID, "UCG deleted the old token here. Delete it in the CI system too")
+	}
+}
+
+// removeConnection also works without a policy or a key: it only takes something away.
+func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.may(w, r, roles.ManageConnections)
+	if !ok {
+		return
+	}
+	now, ok := s.connection(w, r, c)
+	if !ok {
+		return
+	}
+	if s.connected(w, r, c, c.o.Store.RemoveConnection(r.Context(), c.by(), now.ID, s.now())) {
+		s.showOne(w, r, c, 200, now.ID, "UCG deleted its token here. Delete it in the CI system too: a copy, such as an old backup of the database and of the key, could still open it")
+	}
+}
+
+// connection finds the connection of a request, if it was not removed.
+func (s *Server) connection(w http.ResponseWriter, r *http.Request, c caller) (store.Connection, bool) {
+	list, err := c.o.Store.Connections(r.Context())
+	if err != nil {
+		s.notNow(w, r, c.o, err)
+		return store.Connection{}, false
+	}
+	for _, one := range list {
+		if one.ID == r.PathValue("id") && one.Removed.IsZero() {
+			return one, true
+		}
+	}
+	fail(w, 404, "NOT_FOUND", "no such connection")
+	return store.Connection{}, false
+}
+
+func (s *Server) showOne(w http.ResponseWriter, r *http.Request, c caller, status int, id, note string) {
+	list, err := c.o.Store.Connections(r.Context())
+	if err != nil {
+		s.log(r.Context(), c.o, "cannot read a connection that was changed", err)
+		fail(w, 503, "OUTCOME_UNKNOWN", "UCG saved this, but cannot show it now; read the connections later")
+		return
+	}
+	for _, one := range list {
+		if one.ID == id {
+			v := c.o.showConnection(one)
+			v.Note = note
+			reply(w, status, v)
+			return
+		}
+	}
+	fail(w, 404, "NOT_FOUND", "somebody deleted this connection meanwhile")
+}
+
+// connected answers when a connection could not be changed.
+func (s *Server) connected(w http.ResponseWriter, r *http.Request, c caller, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotAllowed): // the role was lost a moment ago
+		s.refuse(w, r, c, 403, "NOT_ALLOWED", "your role does not allow this")
+	case errors.Is(err, store.ErrName), errors.Is(err, store.ErrTooMany), errors.Is(err, store.ErrTooManyKept):
+		fail(w, 409, "CONNECTION_CONFLICT", err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, 404, "NOT_FOUND", "no such connection")
+	case errors.Is(err, store.ErrUnsure):
+		s.log(r.Context(), c.o, "cannot change a connection", err)
+		fail(w, 503, "OUTCOME_UNKNOWN", "UCG may have saved this; read the connections to find out")
+	default:
+		s.notNow(w, r, c.o, err)
+	}
+	return false
+}
+
+// capabilities is the list of what UCG can do with each CI system. It is the same for everybody.
+func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
+	_, _, err := s.person(r)
+	switch {
+	case errors.Is(err, errNobody):
+		fail(w, 401, "UNAUTHENTICATED", "sign in first")
+	case err != nil:
+		fail(w, 503, "UNAVAILABLE", "UCG cannot check who is signed in now")
+	default:
+		reply(w, 200, map[string]any{"systems": connector.Systems()})
+	}
+}
+
+// DeleteOldConnections deletes what is left of connections that were removed long ago. Without a
+// policy nobody knows how long to keep them, so they stay.
+func (s *Server) DeleteOldConnections(ctx context.Context) {
+	for _, o := range s.organisations {
+		if o.Store == nil || o.Rules == nil {
+			continue
+		}
+		n, err := o.Store.DeleteConnections(ctx, s.now().Add(-o.Rules.KeepConnections()))
+		if err != nil {
+			s.cfg.Log.Error("cannot delete old connections", "organisation", o.name, "error", err)
+		}
+		if n > 0 {
+			s.cfg.Log.Info("deleted what was left of removed connections", "organisation", o.name, "number", n)
+		}
+	}
+}

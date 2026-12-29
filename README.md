@@ -66,6 +66,7 @@ The steps for each are in [docs/pipelines.md](docs/pipelines.md).
 One server can serve several organisations: see [docs/organisations.md](docs/organisations.md).
 People sign in with the identity provider of their organisation: see [docs/sign-in.md](docs/sign-in.md)
 and [docs/roles.md](docs/roles.md). They can approve releases: see [docs/approvals.md](docs/approvals.md).
+UCG keeps the tokens for GitLab and GitHub: see [docs/connections.md](docs/connections.md).
 
 **The gate only works if the pipeline has no other way in.** Remove production
 passwords from your CI variables and change them.

@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	// ErrNotAllowed means that this person may not change members (any more).
-	ErrNotAllowed = errors.New("only a tenant owner can change members")
+	// ErrNotAllowed means that this person may not change this (any more).
+	ErrNotAllowed = errors.New("only a tenant owner can change this")
 	// ErrOwnApprovals means that somebody changes what they may approve, or their own accounts.
 	ErrOwnApprovals = errors.New("nobody can change their own approves and accounts; another owner must do it")
 	// ErrLastOwner means that nobody would be left who can change members.
@@ -45,12 +45,12 @@ type memberChange struct {
 	By By `json:"by"`
 }
 
-// allowed reports whether by may change members at this moment.
-func (o *Organisation) allowed(by By) bool {
+// can reports whether by may do something at this moment.
+func (o *Organisation) can(by By, a roles.Action) bool {
 	if by.Subject == "" && by.Issuer == "" {
 		return by.Computer != ""
 	}
-	return o.admin.members[personID{by.Issuer, by.Subject}].May(roles.ManageMembers)
+	return o.admin.members[personID{by.Issuer, by.Subject}].May(a)
 }
 
 // lastOwner reports whether nobody else at this provider can change members.
@@ -81,7 +81,7 @@ func (o *Organisation) SetMember(ctx context.Context, by By, m Member) error {
 	}
 	return o.change(ctx, func() (*event, error) {
 		switch old, there := o.admin.members[m.id()]; {
-		case !o.allowed(by):
+		case !o.can(by, roles.ManageMembers):
 			return nil, ErrNotAllowed
 		case there && same(old, m):
 			return nil, nil
@@ -117,7 +117,7 @@ func (o *Organisation) RemoveMember(ctx context.Context, by By, issuer, subject 
 	err := o.change(ctx, func() (*event, error) {
 		m, there := o.admin.members[id]
 		switch {
-		case !o.allowed(by):
+		case !o.can(by, roles.ManageMembers):
 			return nil, ErrNotAllowed
 		case !there:
 			return nil, ErrNotFound

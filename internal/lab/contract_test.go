@@ -236,6 +236,7 @@ func (c *contract) check(schema map[string]any, v any, at string) error {
 var notReached = []string{
 	"GET /api/v1/release-requests 503", "GET /api/v1/gateways/{gateway}/ledger 503", "GET /api/v1/members 503", "GET /api/v1/me 503",
 	"PUT /api/v1/members/{subject} 503", "DELETE /api/v1/members/{subject} 503", "GET /{$} 503", "POST /api/v1/release-requests/{id}/approvals 503",
+	"GET /api/v1/capabilities 503",
 }
 
 func TestMain(m *testing.M) {

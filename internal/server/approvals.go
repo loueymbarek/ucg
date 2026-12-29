@@ -99,7 +99,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 	}
 	err = c.o.Store.Answer(r.Context(), rel, store.Approval{Time: now, Issuer: c.Issuer, Person: c.Subject, Comment: a.Comment}, approve)
 	no := func(code string) {
-		s.refused(r.Context(), c.o, store.Refusal{Issuer: c.Issuer, Person: c.Subject, Release: rel.ID, Level: rel.Level, Code: code, Detail: short(r.Method + " " + r.URL.Path)})
+		s.refused(r.Context(), c.o, store.Refusal{Issuer: c.Issuer, Person: c.Subject, Release: rel.ID, Level: rel.Level, Code: code, Detail: short(r.Method + " " + place(r))})
 		fail(w, 403, code, err.Error())
 	}
 	switch {
