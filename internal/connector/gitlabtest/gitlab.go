@@ -68,7 +68,8 @@ func (g *GitLab) Project(id int, name string) {
 
 // Run adds a run with one job, or changes it.
 func (g *GitLab) Run(project string, id int, status string, updated time.Time) {
-	run := Object{"id": id, "iid": 1, "project_id": 1, "sha": fmt.Sprintf("%040x", id), "ref": "main", "status": status, "source": "push", "created_at": updated.Add(-time.Hour), "updated_at": updated}
+	number, _ := strconv.Atoi(project)
+	run := Object{"id": id, "iid": 1, "project_id": number, "tag": false, "sha": fmt.Sprintf("%040x", id), "ref": "main", "status": status, "source": "push", "created_at": updated.Add(-time.Hour), "updated_at": updated}
 	list := slices.DeleteFunc(g.Runs[project], func(x Object) bool { return x["id"] == id })
 	list = append(list, run)
 	slices.SortFunc(list, func(a, b Object) int { return b["id"].(int) - a["id"].(int) })

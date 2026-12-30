@@ -78,6 +78,7 @@ type Run struct {
 	Finished   time.Time `json:"finished,omitzero"` // not in a list of runs
 	// The code belongs to a copy of the repository, which a stranger can own. Its branch can have any name.
 	Fork bool `json:"fork,omitempty"`
+	Tag  bool `json:"tag,omitempty"` // Branch is the name of a tag; not in a list of runs
 }
 
 // Job is a part of a run.
@@ -194,10 +195,10 @@ func Systems() []System {
 	const cannot = "UCG believes the identity token about the run, the commit and the branch, and does not ask the CI system yet"
 	gitlab := every("yes")
 	return slices.Clone([]System{
-		{Name: "GitLab CI", Levels: []string{"L1", "L2"}, Connector: true, Version: "19.7.0", Tested: "2026-12-30", Can: gitlab, Missing: []string{
-			"UCG copies what GitLab says every 15 minutes, and after each signed message, but decisions do not use it yet: for them UCG believes the identity token",
+		{Name: "GitLab CI", Levels: []string{"L1", "L2", "L3"}, Connector: true, Version: "19.7.0", Tested: "2026-12-30", Can: gitlab, Missing: []string{
+			"UCG copies what GitLab says every 15 minutes, and after each signed message; decisions do not use the copies: for level L3, UCG asks GitLab itself",
 			"a GitLab that cannot sign its messages cannot send any",
-			"GitLab CE does not say how many people must review a change",
+			"GitLab CE does not say how many people must review a change; level L3 then has a warning",
 			"only maintainers see the runners",
 			"runs, jobs and branch rules only of projects in the signed policy, and of the last 30 days"}},
 		{Name: "GitHub Actions", Levels: []string{"L1", "L2"}, Version: "github.com", Tested: "2026-12-29", Can: every("planned"), Missing: []string{cannot, "UCG can copy from GitHub, but this was not tested with the real one yet",

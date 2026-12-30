@@ -57,6 +57,33 @@ func TestPipelines(t *testing.T) {
 	}
 }
 
+// FR-137: L3 only for a CI system of a type that UCG can ask, and that was tested.
+func TestWhoReachesLevel3(t *testing.T) {
+	const gitlab, hub = `"gitlab":{"type":"gitlab",`, `"gitlab":{"type":"github",`
+	for name, c := range map[string]struct {
+		with, issuer string
+		level        int
+		ok           bool
+	}{
+		"gitlab":           {gitlab, "https://gitlab.example", 3, true},
+		"gitlab with L4":   {gitlab, "https://gitlab.example", 4, false},
+		"github":           {hub, githubIssuer, 3, false},
+		"github with L2":   {hub, githubIssuer, 2, true},
+		"nobody says what": {`"gitlab":{`, "https://gitlab.example", 3, false},
+	} {
+		p, err := Load([]byte(strings.Replace(strings.Replace(withPipelines, `"gitlab":{`, c.with, 1), "https://gitlab.example", c.issuer, 1)))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if err := p.Proves("payments", "ci:payments-main", c.level); (err == nil) != c.ok {
+			t.Error(name, err)
+		}
+		if p.Proves("payments", "0123456789ab", 3) == nil || p.Proves("web", "ci:payments-main", 3) == nil || p.Proves("payments", "ci:other", 3) == nil {
+			t.Error(name, "a key, another project or an unknown pipeline has L3")
+		}
+	}
+}
+
 func TestPipelinesWithMistakes(t *testing.T) {
 	for name, change := range map[string][2]string{
 		"http issuer":           {"https://gitlab.example", "http://gitlab.example"},

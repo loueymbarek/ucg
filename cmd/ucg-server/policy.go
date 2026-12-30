@@ -178,7 +178,7 @@ func policySign(args []string) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.Pipelines)) {
 		p := r.Pipelines[name]
-		fmt.Println(printable(fmt.Sprintf("  pipeline %s: proves who it is (L2) for %s, with %s: project %s, branch %s, pipeline file %s", name, strings.Join(p.Projects, ", "), r.CISystems[p.CISystem].Issuer, p.From.Project, p.From.Branch, p.From.PipelineFile)))
+		fmt.Println(printable(fmt.Sprintf("  pipeline %s: proves who it is (up to L%d) for %s, with %s: project %s, branch %s, pipeline file %s", name, r.CISystems[p.CISystem].Reaches(), strings.Join(p.Projects, ", "), r.CISystems[p.CISystem].Issuer, p.From.Project, p.From.Branch, p.From.PipelineFile)))
 	}
 	for _, w := range r.Warnings() {
 		fmt.Println(printable("WARNING: weaker than recommended for production: " + w))

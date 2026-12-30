@@ -18,6 +18,7 @@ has() { [[ " ${systems[*]} " == *" $1 "* ]]; }
 keyed=() # github has only an identity, and the script has only a key
 for s in "${systems[@]}"; do [ "$s" = github ] || keyed+=("$s"); done
 [ -n "${UCG_TEST_DATABASE:-}" ] || { ./scripts/db.sh start; UCG_TEST_DATABASE=$(./scripts/db.sh url); }
+export UCG_TEST_DATABASE
 base=${UCG_TEST_PORT:-18600}; gl_port=$base; port=$((base + 10)); fake_port=$((base + 11)); jk_port=$((base + 20))
 work=$(mktemp -d); db=ucg_pipelines_$$; sql=(psql "$UCG_TEST_DATABASE" -Atqc); server_pid=; gateway_pid=; fake_pid=
 own_gitlab=; gitlab=ucg-e2e-gitlab; runner=ucg-e2e-runner-$$; jenkins=ucg-e2e-jenkins-$$
@@ -279,7 +280,7 @@ if [ ${#identities[@]} -gt 0 ]; then
     case $s in gitlab) starter=user_id:$(gl user | jq -r .id) ;; github) starter=actor_id:$GITHUB_ACTOR_ID ;; *) continue ;; esac
     refused identity-approval "stopped waiting while the release was waiting_approval" $s
     id=$(events | jq -r --arg s $s 'select(.type == "requested") | .release | select(.request.environment == "approved" and .identity.ci_system == $s) | .id')
-    ucg-server audit timeline "${c[@]}" -organisation demo -id "$id" | grep -q "started by $starter" || fail "$s: who started it"
+    ucg-server audit timeline "${c[@]}" -organisation demo -id "$id" | grep "started by $starter" >/dev/null || fail "$s: who started it"
     echo "ok: a release from $s waits for a person who did not start it ($starter)"
   done
 fi
@@ -293,10 +294,12 @@ if has gitlab; then
   done | jq -s --arg a "https://localhost:$gl_port" --rawfile ca $gl_ca --arg r "$reads" --arg w "$token" --arg p "$project" --arg n "$path" '{Address: $a, CA: $ca, Reads: $r, Writes: $w, Project: $p, Path: $n, Runs: .}' > "$work/real.json"
   UCG_REAL_GITLAB=$work/real.json go test -count=1 -run '^TestRealGitLab$' -v ./internal/lab > "$work/real.log" 2>&1 && grep -q '^--- PASS: TestRealGitLab' "$work/real.log" || { cat "$work/real.log"; fail "the connection to GitLab"; }
   echo "ok: a connection copied $(jq '.Runs | length' "$work/real.json") runs like GitLab shows them, twice without doubles; its signed messages work, one sent again counts once; a token that can write is refused"
+  UCG_REAL_GITLAB=$work/real.json go test -count=1 -run '^TestRealCrossCheck$' -v ./internal/lab > "$work/real.log" 2>&1 && grep -q '^--- PASS: TestRealCrossCheck' "$work/real.log" || { cat "$work/real.log"; fail "level L3"; }
+  echo "ok: a real GitLab job reached level L3 because UCG asked GitLab about it; after somebody cancelled the pipeline and started it again, an approval gave no grant"
 fi
 
 for s in "${keyed[@]}"; do ! grep -qF "${key[$s]}" "$work"/log-* "$work/server.log" "$work/gateway.log" || fail "the key of $s is in a log"; done
 ! grep -qE "$password|eyJ" "$work"/log-* || fail "a password or a grant is in a job log"
-ucg-server audit verify "${c[@]}" -organisation demo | grep -q "no damage found" || fail "audit"
+ucg-server audit verify "${c[@]}" -organisation demo | grep "no damage found" >/dev/null || fail "audit"
 echo "ok: no key, grant or password in a job log"
 echo "ALL CHECKS WITH REAL PIPELINES PASSED: ${systems[*]}"

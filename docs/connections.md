@@ -2,7 +2,7 @@
 
 A connection lets UCG ask GitLab or GitHub about projects and runs. It needs a token, or for GitHub an App, that **can only read**.
 
-**GitLab was tested with GitLab CE 19.7.0. GitHub was not yet tested with the real GitHub.** **Decisions about releases do not use this data yet** (task 2.8), and never wait for it.
+**GitLab was tested with GitLab CE 19.7.0. GitHub was not yet tested with the real GitHub.** **Decisions about releases never use the copies.** For [level L3](identity.md#4-level-l3-ucg-asks-gitlab-itself), UCG asks GitLab itself through the connection.
 
 ## Add one
 

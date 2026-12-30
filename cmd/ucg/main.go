@@ -86,11 +86,14 @@ func firstEnv(names ...string) string {
 }
 
 type release struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	Reason   string `json:"reason"`
-	Level    int    `json:"assurance_level"`
-	Ticket   string `json:"read_token"` // reads the result, also after the identity token ended
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+	Level  int    `json:"assurance_level"`
+	Ticket string `json:"read_token"` // reads the result, also after the identity token ended
+	Cross  struct {
+		Detail string `json:"detail"`
+	} `json:"cross_check"`
 	Decision struct {
 		Reasons   []string `json:"reasons"`
 		WouldDeny bool     `json:"would_deny"`
@@ -173,6 +176,9 @@ func request(args []string, out, errw io.Writer) int {
 		need = fmt.Sprintf(" (needed: L%d, mode: %s)", d.MinLevel, d.Mode)
 	}
 	fmt.Fprintf(out, "release %s: %s, assurance level L%d%s\n", rel.ID, rel.Status, rel.Level, need)
+	if rel.Cross.Detail != "" && rel.Decision.MinLevel > 2 {
+		fmt.Fprintf(errw, "no level L3: %s\n", rel.Cross.Detail)
+	}
 	if rel.Decision.WouldDeny && need != "" {
 		fmt.Fprintf(errw, "WARNING: enforce mode would block this release: %s\n", strings.Join(rel.Decision.Reasons, "; "))
 	}

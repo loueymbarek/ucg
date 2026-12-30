@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"guardian/internal/grant"
@@ -39,16 +40,18 @@ type ReleaseRequest struct {
 // Release is a request and everything decided about it. The fields without a
 // JSON name are never shown to a pipeline.
 type Release struct {
-	ID       string          `json:"id"`
-	KeyID    string          `json:"pipeline_key_id"`
-	Level    int             `json:"assurance_level"`
-	Identity *Identity       `json:"identity,omitempty"` // nil for a registered key
-	Request  ReleaseRequest  `json:"request"`
-	Decision policy.Decision `json:"decision"`
-	Gateway  string          `json:"gateway,omitempty"`
-	Created  time.Time       `json:"created"`
-	Status   string          `json:"status"`
-	Reason   string          `json:"reason,omitempty"`
+	ID       string    `json:"id"`
+	KeyID    string    `json:"pipeline_key_id"`
+	Level    int       `json:"assurance_level"`
+	Identity *Identity `json:"identity,omitempty"` // nil for a registered key
+	// What the CI system itself said. Level L3 needs it. nil: UCG did not ask.
+	CrossCheck *CrossCheck     `json:"cross_check,omitempty"`
+	Request    ReleaseRequest  `json:"request"`
+	Decision   policy.Decision `json:"decision"`
+	Gateway    string          `json:"gateway,omitempty"`
+	Created    time.Time       `json:"created"`
+	Status     string          `json:"status"`
+	Reason     string          `json:"reason,omitempty"`
 
 	Approvals []Approval `json:"approvals,omitempty"` // not shown to a pipeline
 
@@ -87,12 +90,39 @@ type Identity struct {
 // KnowsStarter reports whether it is known who started the run.
 func (i *Identity) KnowsStarter() bool { return i != nil && i.StarterClaim != "" && i.Starter != "" }
 
+// CrossCheck is what the CI system said when UCG asked about the run of a token.
+type CrossCheck struct {
+	Confirmed  bool      `json:"confirmed"`
+	Time       time.Time `json:"time"`
+	Detail     string    `json:"detail,omitempty"` // why it is not confirmed
+	Connection string    `json:"connection,omitempty"`
+	Commit     string    `json:"commit,omitempty"`
+	Warnings   []string  `json:"warnings,omitempty"` // about who can change the branch
+}
+
+// String is what the audit record says.
+func (c *CrossCheck) String() string {
+	switch {
+	case c == nil:
+		return ""
+	case !c.Confirmed:
+		return "not confirmed by the CI system: " + c.Detail
+	}
+	s := "the CI system confirmed the run"
+	if len(c.Warnings) > 0 {
+		s += ", but " + strings.Join(c.Warnings, ", and ")
+	}
+	return s
+}
+
 // Grant is the one grant that was signed for a release.
 type Grant struct {
 	ID       string
 	Epoch    string
 	Expires  time.Time
 	Envelope grant.Envelope
+
+	Confirmed *time.Time // when the CI system confirmed the run for the last time; only for level L3
 }
 
 // Result is what a gateway reports.

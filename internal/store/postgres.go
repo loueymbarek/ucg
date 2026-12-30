@@ -39,6 +39,7 @@ type event struct {
 	ID         string            `json:"id,omitempty"`
 	GrantID    string            `json:"grant_id,omitempty"`
 	Envelope   *grant.Envelope   `json:"envelope,omitempty"`
+	Confirmed  *time.Time        `json:"confirmed,omitempty"` // see Grant
 	Expires    *time.Time        `json:"expires,omitempty"`
 	Result     *Result           `json:"result,omitempty"`
 	Gateway    string            `json:"gateway,omitempty"`
@@ -459,17 +460,17 @@ func (o *Organisation) change(ctx context.Context, decide func() (*event, error)
 // ---- reading
 
 const columns = `select id, pipeline_key_id, coalesce(idempotency_key, ''), body_sha256, assurance_level, request, decision, gateway, created, status, reason,
-	coalesce(grant_id, ''), coalesce(grant_epoch, ''), grant_expires, grant_envelope, identity, approvals from releases `
+	coalesce(grant_id, ''), coalesce(grant_epoch, ''), grant_expires, grant_envelope, identity, approvals, cross_check from releases `
 
 func scan(row pgx.Row) (*Release, error) {
 	var (
 		r                           Release
 		g                           Grant
 		request, decision, envelope []byte
-		identity, approvals         []byte
+		identity, approvals, cross  []byte
 		expires                     *time.Time
 	)
-	err := row.Scan(&r.ID, &r.KeyID, &r.IdempotencyKey, &r.BodyHash, &r.Level, &request, &decision, &r.Gateway, &r.Created, &r.Status, &r.Reason, &g.ID, &g.Epoch, &expires, &envelope, &identity, &approvals)
+	err := row.Scan(&r.ID, &r.KeyID, &r.IdempotencyKey, &r.BodyHash, &r.Level, &request, &decision, &r.Gateway, &r.Created, &r.Status, &r.Reason, &g.ID, &g.Epoch, &expires, &envelope, &identity, &approvals, &cross)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -480,6 +481,9 @@ func scan(row pgx.Row) (*Release, error) {
 	err = errors.Join(json.Unmarshal(request, &r.Request), json.Unmarshal(decision, &r.Decision))
 	if identity != nil {
 		err = errors.Join(err, json.Unmarshal(identity, &r.Identity))
+	}
+	if cross != nil {
+		err = errors.Join(err, json.Unmarshal(cross, &r.CrossCheck))
 	}
 	if approvals != nil {
 		err = errors.Join(err, json.Unmarshal(approvals, &r.Approvals))
@@ -598,10 +602,16 @@ func (o *Organisation) AddRelease(ctx context.Context, r *Release) error {
 			return err
 		}
 	}
+	var cross []byte // null when UCG did not ask
+	if r.CrossCheck != nil {
+		if cross, err = json.Marshal(r.CrossCheck); err != nil {
+			return err
+		}
+	}
 	return o.tx(ctx, &event{Type: "requested", Release: r, Idem: r.IdempotencyKey, BodyHash: r.BodyHash}, func(ctx context.Context, tx pgx.Tx, seq uint64) error {
-		_, err := tx.Exec(ctx, `insert into releases (tenant_id, id, requested_seq, pipeline_key_id, idempotency_key, body_sha256, assurance_level, request, decision, gateway, created, status, reason, identity)
-			values ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-			o.id, r.ID, seq, r.KeyID, r.IdempotencyKey, r.BodyHash, r.Level, request, decision, r.Gateway, r.Created, r.Status, r.Reason, identity)
+		_, err := tx.Exec(ctx, `insert into releases (tenant_id, id, requested_seq, pipeline_key_id, idempotency_key, body_sha256, assurance_level, request, decision, gateway, created, status, reason, identity, cross_check)
+			values ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			o.id, r.ID, seq, r.KeyID, r.IdempotencyKey, r.BodyHash, r.Level, request, decision, r.Gateway, r.Created, r.Status, r.Reason, identity, cross)
 		return err
 	})
 }
@@ -615,7 +625,10 @@ func (o *Organisation) AddGrant(ctx context.Context, r *Release, g Grant) error 
 		if r.Decision.Waits() && !o.enough(r, r.Approvals) {
 			return nil, ErrNotApproved
 		}
-		return &event{Type: "granted", ID: r.ID, GrantID: g.ID, Epoch: g.Epoch, Expires: &g.Expires, Envelope: &g.Envelope}, nil
+		if (r.Level > 2) != (g.Confirmed != nil) {
+			return nil, errors.New("a grant with level L3 needs a new answer of the CI system, and only that")
+		}
+		return &event{Type: "granted", ID: r.ID, GrantID: g.ID, Epoch: g.Epoch, Expires: &g.Expires, Envelope: &g.Envelope, Confirmed: g.Confirmed}, nil
 	}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		// Never grant what the audit record does not say was requested and allowed.
 		var requested int64
@@ -796,10 +809,10 @@ func apply(seq uint64, ev event, releases map[string]*Release, positions map[str
 		releases[ev.Release.ID] = ev.Release
 	case "granted":
 		r := releases[ev.ID]
-		if r == nil || r.Status != StatusPending || ev.Envelope == nil || ev.Expires == nil {
+		if r == nil || r.Status != StatusPending || ev.Envelope == nil || ev.Expires == nil || (r.Level > 2) != (ev.Confirmed != nil) {
 			return false
 		}
-		r.Status, r.Grant = StatusDeploying, &Grant{ev.GrantID, ev.Epoch, *ev.Expires, *ev.Envelope}
+		r.Status, r.Grant = StatusDeploying, &Grant{ID: ev.GrantID, Epoch: ev.Epoch, Expires: *ev.Expires, Envelope: *ev.Envelope}
 	case "approved", "rejected":
 		r := releases[ev.ID]
 		if r == nil || r.Status != StatusWaiting || ev.Approval == nil {

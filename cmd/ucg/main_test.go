@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -258,6 +259,31 @@ func TestIdentityToken(t *testing.T) {
 	got = nil
 	if code := request(args, io.Discard, &out); code != exitUsage || len(got) != 0 {
 		t.Error("both were accepted:", code, got)
+	}
+}
+
+// When the environment needs L3, the job log says why UCG could not confirm the run.
+func TestWhyNoLevel3(t *testing.T) {
+	needed := 3
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":"r","status":"succeeded","assurance_level":2,"cross_check":{"confirmed":false,"detail":"the branch is not protected"},"decision":{"allow":true,"mode":"observe","min_level":%d}}`, needed)
+	}))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("UCG_KEY", "k")
+	t.Setenv("UCG_TOKEN", "")
+	for _, c := range []struct {
+		needed int
+		want   string
+	}{{3, "no level L3: the branch is not protected\n"}, {2, ""}} {
+		needed = c.needed
+		var out, errw strings.Builder
+		if code := request([]string{"-server", srv.URL, "-ca", ca, "-project", "p", "-environment", "e", "-artifact", "file:a@sha256:" + strings.Repeat("a", 64)}, &out, &errw); code != exitDeployed || errw.String() != c.want {
+			t.Errorf("L%d: %d %q", c.needed, code, errw.String())
+		}
 	}
 }
 

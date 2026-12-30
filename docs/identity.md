@@ -70,6 +70,30 @@ The server must reach the issuer over https, unless `keys` is there.
 Give the token to `ucg` in `UCG_TOKEN`, and remove `UCG_KEY`: `ucg` refuses both together. The token never belongs on the command
 line or in a log. Then revoke the old key.
 
+## 4. Level L3: UCG asks GitLab itself
+
+With L3, UCG does not only believe the token. It asks GitLab whether the run exists, for this branch and commit, whether a job of it is running, and whether the branch is protected.
+It asks again before the gateway gets a grant, unless the first answer is newer than 30 seconds. **Use L3 for production.** It works only with GitLab now; GitHub follows.
+
+**Update the gateways before the server:** an older gateway refuses grants with L3.
+
+1. Add `"type": "gitlab"` to the CI system in `policy.json`, and use `project_id` for the project.
+2. Set `"min_level": 3` for the environment, and sign the policy.
+3. An owner [adds a connection](connections.md) with a token that can only read.
+
+The release has `cross_check`: `confirmed`, the reason in `detail` when it is not, and `warnings` for the person who approves, for example "somebody can push to the branch without a review".
+In GitLab, protect the branch and set "Allowed to push" to "No one".
+
+| `detail` | What to do |
+|---|---|
+| UCG has no connection to this CI system | step 3 |
+| the connection: ... | see the status of the connection; often its token ended |
+| the run: ... does not have this, or does not show it | the token of the connection may not see this project |
+| no job of this run is running now | ask for the release from inside the job |
+| the branch is not protected | protect it in GitLab |
+
+When GitLab does not answer, a release that needs L3 is denied. One that needs only L2 goes on, with L2. A release that already has L3 gets no grant until GitLab answers again. To stop a release that waits, cancel its pipeline or its job, or reject it. Starting the pipeline again does not bring the release back. More in [ADR-0038](adr/0038-cross-check.md).
+
 ## When it is refused
 
 | Code | Meaning |
@@ -77,6 +101,7 @@ line or in a log. Then revoke the old key.
 | `UNAUTHENTICATED` (401) | the token expired, was changed, is for another audience, or the CI system is not in the policy. The message says which, when that is known |
 | `PIPELINE_NOT_ALLOWED` (403) | the token is real, but this project, branch or pipeline file is not in the policy. The message shows what the token says: compare it with `from` |
 | `IDENTITY_MISMATCH` (403) | the request names another commit or run than the token |
+| `CI_SYSTEM_DISAGREES` (403) | level L3: UCG asked the CI system, and it says another branch or commit than the token |
 | `WRONG_PROJECT` (403) | the pipeline may not release this project |
 | `UNAVAILABLE` (503) | the server cannot read the keys of the CI system. The reason is in the server's log |
 
@@ -86,5 +111,5 @@ line or in a log. Then revoke the old key.
 - A token must say its time, and it cannot be valid for more than 24 hours.
 - The token may end while the pipeline waits. The answer has a `read_token` that only reads that release. `ucg` uses it by itself.
 - A pipeline that you remove from the policy gets no grant any more, also for requests that wait.
-- **Limits:** a token that is stolen while it is valid works like the pipeline. UCG does not check yet who may push to the branch (L3).
+- **Limits:** a token that is stolen while it is valid works like the pipeline. With level L3 (section 4), its run must also be going on now.
   Do not share a Jenkins job or a GitLab project with people who may not release.

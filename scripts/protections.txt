@@ -168,3 +168,9 @@ accept internal/server/messages.go receive: !connectionID.MatchString(id) | UCG 
 accept internal/server/messages.go readMessages: ctx.Err() != nil | without it, the next question fails at once, before it is sent
 accept internal/server/messages.go hook: i < 0 | the store deletes the secret of a connection together with it
 accept internal/connector/github.go NewApp: block == nil | without a block, the rest is the whole text or the start is missing, and the next checks refuse that
+
+# ---- level L3
+change internal/store/migrations/0013_cross_check.sql | check (cross_check is null and assurance_level < 3 or identity is not null and (assurance_level < 3 or coalesce(cross_check ->> 'confirmed', '') = 'true')) | check (true) | TestLevel3NeedsAnAnswer
+change internal/server/cross.go | case o.asking[i.CISystem] <- struct{}{}: | case <-make(chan struct{}): | TestCrossCheck
+change internal/server/server.go | changed-- // many that wait |  // many that wait | TestManyWaitForGitLab
+change internal/server/cross.go | ctx, cancel := context.WithTimeout(ctx, crossLimit) | ctx, cancel := context.WithTimeout(ctx, 10*crossLimit) | TestSlowGitLab

@@ -112,7 +112,7 @@ echo "ok: valid release with plain curl, and a repeated request deploys once"
 ucg-server audit timeline -config "$i/server/server.json" -organisation demo -id "$id" > "$work/timeline"
 for w in "requested" "allowed" "grant issued" "deployment succeeded"; do [ "$(grep -c "  $w  " "$work/timeline")" = 1 ] || fail "timeline: $w: $(cat "$work/timeline")"; done
 no "not found" audit timeline -config "$i/server/server.json" -organisation client-b -id "$id"
-ucg-server audit verify -config "$i/server/server.json" -organisation demo | grep -q "no damage found" || fail "audit verify"
+ucg-server audit verify -config "$i/server/server.json" -organisation demo | grep "no damage found" >/dev/null || fail "audit verify"
 echo "ok: timeline of a release, for its own organisation only, while the server runs"
 
 cp "$i/gateway/artifacts/app.tar" "$work/app.tar"

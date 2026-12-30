@@ -11,7 +11,7 @@ Approved by the owner on 28 December 2026. One task is one branch. Rules as in [
 | 2.5 | GitLab connection: projects, runs, protected branches | FR-022, 026 | AT-003, AT-029 |
 | 2.6 | Events from CI systems: fakes refused, doubles counted once | FR-007 | AT-002 |
 | 2.7 | GitHub connection | FR-021 | AT-003, AT-029 |
-| 2.8 | UCG checks the run, commit and branch itself (L3) | part of FR-020 to 022 | AT-003 |
+| 2.8 | UCG checks the run, commit and branch itself (L3). GitLab only; GitHub after its real test | FR-137, part of FR-020 to 022 | AT-003, AT-020 |
 | 2.9 | First web pages: sign in, releases, approvals, connections, audit record | section 9.8 | in a real browser |
 | 2.10 | Close the step: remove each protection, run everything, documents, film | all 12 | `./scripts/check.sh all` |
 

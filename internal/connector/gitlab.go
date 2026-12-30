@@ -132,6 +132,8 @@ type pipeline struct {
 	Created  time.Time `json:"created_at"`
 	Updated  time.Time `json:"updated_at"`
 	Finished time.Time `json:"finished_at"`
+	Tag      *bool     `json:"tag"`
+	Project  int64     `json:"project_id"`
 	User     struct {
 		ID int64 `json:"id"`
 	} `json:"user"`
@@ -139,7 +141,7 @@ type pipeline struct {
 
 func (x pipeline) run(repository string) Run {
 	return Run{ID: text(x.ID), Repository: repository, Workflow: repository, Branch: clean(x.Ref), Commit: clean(x.SHA), Starter: text(x.User.ID), Trigger: clean(x.Source),
-		State: gitLabState(x.Status), Native: clean(x.Status), Created: date(x.Created), Updated: date(x.Updated), Finished: date(x.Finished)}
+		State: gitLabState(x.Status), Native: clean(x.Status), Created: date(x.Created), Updated: date(x.Updated), Finished: date(x.Finished), Tag: x.Tag != nil && *x.Tag}
 }
 
 func (g *gitLab) Runs(ctx context.Context, repository string, since time.Time, page string) (p Page[Run], err error) {
@@ -170,7 +172,7 @@ func (g *gitLab) Run(ctx context.Context, repository, id string) (Run, error) {
 	if _, err := g.get(ctx, path, nil, &x); err != nil {
 		return Run{}, err
 	}
-	if text(x.ID) != id {
+	if text(x.ID) != id || text(x.Project) != repository || x.Tag == nil {
 		return Run{}, ErrAnswer
 	}
 	return x.run(repository), nil
@@ -319,13 +321,13 @@ func gitLabState(s string) State {
 	switch s {
 	case "created", "waiting_for_resource", "preparing", "pending", "manual", "scheduled", "waiting_for_callback":
 		return Waiting
-	case "running", "canceling":
+	case "running":
 		return Running
 	case "success":
 		return Succeeded
 	case "failed":
 		return Failed
-	case "canceled":
+	case "canceled", "canceling": // somebody stopped it, although a job may still clean up
 		return Cancelled
 	case "skipped":
 		return Skipped

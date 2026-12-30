@@ -489,6 +489,9 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 		if r.Decision.Waits() {
 			decision = "needs approval"
 		}
+		if c := r.CrossCheck.String(); c != "" {
+			detail = append(detail, c)
+		}
 		reasons, mode := []string{fmt.Sprintf("assurance level L%d", r.Level)}, r.Decision.Mode
 		if mode != "" { // not in records of older versions, or for an unknown environment
 			reasons = append(reasons, fmt.Sprintf("needed L%d", r.Decision.MinLevel), "mode "+mode)
@@ -505,7 +508,11 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 		}
 		return []AuditEvent{line(pipeline(r.KeyID), "requested", "release "+r.ID, detail...), line("policy "+r.Decision.Version, decision, "release "+r.ID, reasons...)}
 	case "granted":
-		return one(line("server", "grant issued", "grant "+ev.GrantID, "for gateway "+releases[ev.ID].gateway, releases[ev.ID].proved(), "valid until "+ev.Expires.UTC().Format(time.RFC3339)))
+		detail := []string{"for gateway " + releases[ev.ID].gateway, releases[ev.ID].proved(), "valid until " + ev.Expires.UTC().Format(time.RFC3339)}
+		if ev.Confirmed != nil {
+			detail = append(detail, "confirmed last at "+ev.Confirmed.UTC().Format(time.RFC3339))
+		}
+		return one(line("server", "grant issued", "grant "+ev.GrantID, detail...))
 	case "approved", "rejected":
 		a, detail := ev.Approval, []string{}
 		if a.Account != "" {

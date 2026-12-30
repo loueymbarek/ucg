@@ -94,6 +94,8 @@ type organisation struct {
 	// A decision and the change that follows it belong together, so only one
 	// request at a time decides. The channel holds one value while one does.
 	turn chan struct{}
+
+	asking map[string]chan struct{} // by CI system: the questions of cross.go that run now
 }
 
 // Server is an http.Handler.
@@ -106,6 +108,7 @@ type Server struct {
 	flows         *flows
 	trusted       map[string]trusted // by issuer and audience
 	syncs         *syncs
+	rechecks      rechecks
 	inbox         *inbox
 	recorded      sync.Map // key ID to the PipelineKey that the audit record has
 }
@@ -124,7 +127,7 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Organisations) == 0 {
 		return nil, errors.New("server: at least one organisation is required")
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, trusted: map[string]trusted{}, wait: turnWait, syncs: newSyncs(), inbox: newInbox()}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, trusted: map[string]trusted{}, wait: turnWait, syncs: newSyncs(), inbox: newInbox(), rechecks: rechecks{list: map[string]*recheck{}}}
 	keys, grantKeys := map[string]string{}, map[string]bool{}
 	for _, o := range cfg.Organisations {
 		if len(o.SigningKey) == ed25519.PrivateKeySize {
@@ -168,7 +171,12 @@ func New(cfg Config) (*Server, error) {
 				o.Engine = o.Rules
 			}
 		}
-		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1)}
+		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1), asking: map[string]chan struct{}{}}
+		if o.Rules != nil {
+			for system := range o.Rules.CISystems {
+				s.organisations[name].asking[system] = make(chan struct{}, crossAtOnce)
+			}
+		}
 		for id, t := range systems {
 			t.o = s.organisations[name]
 			s.trusted[id] = t
@@ -336,6 +344,9 @@ func expireLate(ctx context.Context, o *organisation, rel *Release, now time.Tim
 	if rel.Status == store.StatusWaiting {
 		return expire(ctx, o, rel, "not enough people approved this release in time; nothing was deployed")
 	}
+	if rel.Level > 2 {
+		return expire(ctx, o, rel, "there was no grant in time: the deployment gateway did not ask for it, or the CI system did not confirm the run again; nothing was deployed")
+	}
 	return expire(ctx, o, rel, "the deployment gateway did not collect the grant in time; nothing was deployed")
 }
 
@@ -469,6 +480,16 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := sha256.Sum256(body)
 	hash := hex.EncodeToString(sum[:])
+	// Before the lock: other requests do not wait for the CI system.
+	cross, err := s.crossRequest(r.Context(), o, who, q, idem)
+	if err != nil {
+		s.unavailable(w, r, o, err)
+		return
+	}
+	if cross != nil && cross.against != "" {
+		refuse(403, "CI_SYSTEM_DISAGREES", "the CI system says something else than the identity token: "+cross.against, "", fmt.Sprintf("run %s, connection %s: %s", q.RunID, cross.Connection, cross.against))
+		return
+	}
 
 	if !s.lock(o, w, r) {
 		return
@@ -495,7 +516,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rel := Release{ID: ids.New("rel_"), KeyID: who.id, Level: who.level, Identity: who.identity, Request: q, Created: s.now(), Status: store.StatusDenied, IdempotencyKey: idem, BodyHash: hash}
-	var err error
+	if cross != nil {
+		if rel.CrossCheck = &cross.CrossCheck; cross.Confirmed {
+			rel.Level = 3
+		}
+	}
 	if o.Rules.Expired(rel.Created) {
 		rel.Decision = o.Rules.Denied(q.Environment)
 	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level, StarterKnown: who.identity.KnowsStarter()}); err != nil {
@@ -536,8 +561,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, o, err)
 		return
 	}
+	if rel.Level > 2 {
+		s.rechecks.put(rel.ID, *cross, cross.Time)
+	}
 	s.cfg.Log.Info("release request", "organisation", o.name, "id", rel.ID, "project", q.Project, "environment", q.Environment, "artifact", q.Artifact, "status", rel.Status,
-		"level", rel.Level, "needed_level", rel.Decision.MinLevel, "mode", rel.Decision.Mode, "reasons", rel.Decision.Reasons)
+		"level", rel.Level, "needed_level", rel.Decision.MinLevel, "mode", rel.Decision.Mode, "reasons", rel.Decision.Reasons, "cross_check", rel.CrossCheck.String())
 	s.accepted(w, 201, o, rel)
 }
 
@@ -724,7 +752,21 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		}
 		g := rel.Grant
 		if rel.Status == store.StatusPending && !o.Rules.Expired(now) {
-			g, err = s.issue(r.Context(), o, rel, id, epoch, now)
+			var confirmed *time.Time
+			if rel.Level > 2 {
+				if confirmed, stopped = s.confirmed(o, rel, now); stopped != "" {
+					if err := expire(r.Context(), o, rel, stopped+"; nothing was deployed"); err != nil {
+						s.unavailable(w, r, o, err)
+						return
+					}
+					continue
+				}
+				if confirmed == nil {
+					changed-- // many that wait for the CI system must not stop the others
+					continue
+				}
+			}
+			g, err = s.issue(r.Context(), o, rel, id, epoch, now, confirmed)
 			if errors.Is(err, store.ErrNotApproved) {
 				g, err = nil, expire(r.Context(), o, rel, err.Error()+"; nothing was deployed")
 			}
@@ -770,7 +812,7 @@ func (s *Server) stopped(ctx context.Context, o *organisation, keys []PipelineKe
 	return keys[i].Revoked, err
 }
 
-func (s *Server) issue(ctx context.Context, o *organisation, rel *Release, gateway, epoch string, now time.Time) (*store.Grant, error) {
+func (s *Server) issue(ctx context.Context, o *organisation, rel *Release, gateway, epoch string, now time.Time, confirmed *time.Time) (*store.Grant, error) {
 	ref, err := artifact.Parse(rel.Request.Artifact)
 	if err != nil {
 		return nil, err
@@ -793,7 +835,7 @@ func (s *Server) issue(ctx context.Context, o *organisation, rel *Release, gatew
 		return nil, err
 	}
 	// The grant is on record before it leaves the server.
-	out := store.Grant{ID: g.ID, Epoch: epoch, Expires: g.ExpiresAt, Envelope: env}
+	out := store.Grant{ID: g.ID, Epoch: epoch, Expires: g.ExpiresAt, Envelope: env, Confirmed: confirmed}
 	if err := o.Store.AddGrant(ctx, rel, out); err != nil {
 		return nil, err
 	}

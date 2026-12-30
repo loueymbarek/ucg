@@ -14,6 +14,7 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-134, SEC-023 pipelines prove who they are | Done and tested with real identity tokens of GitLab CE 19.7.0 and Jenkins 2.580.3 ([identity.md](identity.md)). GitHub Actions: the test runs in this repository on each push, see the job `identity` |
 | FR-006, SEC-004 separate identities with mutual TLS | Done |
 | FR-137, 038 levels, modes and policy history | Done and tested: observe, warn, canary (named projects) and enforce, on the server and on the gateway; every used policy is in the audit record ([policy.md](policy.md)). A report to download comes later |
+| FR-137 level L3 | Done and tested with GitLab CE 19.7.0: UCG asks GitLab itself about the run, before the decision, and again before the grant when the answer is older than 30 seconds (ADR-0038). GitHub: L2 until its test with the real one ran. Jenkins: L2 |
 | FR-034 decisions by OPA/Rego | Done: decision, reasons, reason codes and one obligation, the approval ([policy.md](policy.md)) |
 | FR-035 signed policies | Done and tested; one signature for each organisation, with an end date. Nobody has to approve a policy yet |
 | FR-036 CI cannot change policies | Done: no API changes a policy, and the signing key is not on the server |
@@ -30,7 +31,7 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-007, SEC-003 messages from CI systems | Done and tested with GitLab CE 19.7.0: only signed ones, each counts once, and they are only hints ([connections.md](connections.md)). GitHub: built and tested with a small GitHub of our own, **not yet with the real one**. Inside UCG they wait in PostgreSQL, not in NATS (ADR-0036) |
 | FR-020 connections, FR-027, FR-028 | Done for GitLab: tokens are encrypted, checked, replaced and deleted, and never shown ([connections.md](connections.md)). GitHub: the same with an App, not yet tested with the real one |
 | FR-021 GitHub: repositories, workflows, runs, jobs, runners, branch rules | Built (ADR-0037). **Tested only with a small GitHub of our own**; the test with the real one is ready (`scripts/github-e2e.sh`) and needs an App |
-| FR-022, 026 GitLab: projects, runs, jobs, runners, branch rules | Done and tested with GitLab CE 19.7.0. Only a copy: decisions do not use it yet |
+| FR-022, 026 GitLab: projects, runs, jobs, runners, branch rules | Done and tested with GitLab CE 19.7.0. The copies are only for reading; level L3 asks GitLab itself |
 | FR-025 what each CI system can do | Done: `GET /api/v1/capabilities`; GitLab says "yes", the others "planned". GitHub stays "planned" until its test with the real one ran |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 | SEC-014 signing keys | Encrypted with a passphrase, for the CA, policies and grants ([keys.md](keys.md)). No hardware module, and no command that replaces a key of a running server |
@@ -44,7 +45,7 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
   revoked. A stolen identity token (L2) can do the same for its project, but only until it ends.
 - The gateway cannot check that people approved a release, and UCG knows who started the run, not who wrote the code
   ([approvals.md](approvals.md)).
-- UCG does not know who may push to the branch that the policy names, or change the Jenkins job. That comes with L3.
+- Somebody who may push to the protected branch can release with L3. UCG only warns about that. For L2, it does not check the branch itself, or who may change a Jenkins job.
 - **No artifact signatures yet.** A compromised server could approve another file with
   the registered name if an attacker can also write to the artifact folder.
 - The gateway checks the signed policy itself (FR-102), but believes the server that an identity token was checked. A

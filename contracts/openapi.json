@@ -2651,33 +2651,34 @@
        "code": {
         "type": "string",
         "enum": [
+         "CI_SYSTEM_DISAGREES",
+         "CONNECTION_CONFLICT",
          "GATEWAY_IDENTITY",
          "IDEMPOTENCY_CONFLICT",
          "IDENTITY_MISMATCH",
          "INVALID_REQUEST",
          "LAST_OWNER",
          "LEDGER_ROLLBACK",
+         "MESSAGE_REFUSED",
          "NOT_ALLOWED",
          "NOT_FOUND",
+         "NOT_WAITING",
+         "NO_ACCOUNT",
+         "NO_TOKEN_KEY",
          "OTHER_WEBSITE",
          "OUTCOME_UNKNOWN",
+         "OWN_APPROVALS",
+         "OWN_RELEASE",
          "PIPELINE_NOT_ALLOWED",
+         "POLICY_EXPIRED",
          "RESULT_CONFLICT",
+         "TOKEN_REFUSED",
          "TOO_LARGE",
+         "TOO_MANY_MESSAGES",
          "TOO_MANY_RELEASES",
          "UNAUTHENTICATED",
          "UNAVAILABLE",
-         "WRONG_PROJECT",
-         "OWN_APPROVALS",
-         "OWN_RELEASE",
-         "NO_ACCOUNT",
-         "NOT_WAITING",
-         "NO_TOKEN_KEY",
-         "CONNECTION_CONFLICT",
-         "POLICY_EXPIRED",
-         "TOKEN_REFUSED",
-         "MESSAGE_REFUSED",
-         "TOO_MANY_MESSAGES"
+         "WRONG_PROJECT"
         ]
        },
        "message": {
@@ -2809,7 +2810,7 @@
      },
      "assurance_level": {
       "type": "integer",
-      "description": "1: a registered key. 2: a verified identity"
+      "description": "1: a registered key. 2: a verified identity. 3: the CI system itself confirmed the run"
      },
      "request": {
       "$ref": "#/components/schemas/ReleaseRequest"
@@ -2854,6 +2855,9 @@
       "items": {
        "$ref": "#/components/schemas/Approval"
       }
+     },
+     "cross_check": {
+      "$ref": "#/components/schemas/CrossCheck"
      }
     },
     "additionalProperties": false
@@ -3580,6 +3584,10 @@
      "fork": {
       "type": "boolean",
       "description": "true: the code belongs to a copy of the repository, which a stranger can own. Its branch can have any name"
+     },
+     "tag": {
+      "type": "boolean",
+      "description": "true: branch is the name of a tag. Not in every copy"
      }
     },
     "additionalProperties": false
@@ -3723,6 +3731,43 @@
      "private_key": {
       "type": "string",
       "description": "The whole file with the private key that GitHub made"
+     }
+    },
+    "additionalProperties": false
+   },
+   "CrossCheck": {
+    "type": "object",
+    "description": "What the CI system said when UCG asked it about the run",
+    "required": [
+     "confirmed",
+     "time"
+    ],
+    "properties": {
+     "confirmed": {
+      "type": "boolean"
+     },
+     "time": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "detail": {
+      "type": "string",
+      "description": "Why it is not confirmed"
+     },
+     "connection": {
+      "type": "string",
+      "description": "ID of the connection that UCG used"
+     },
+     "commit": {
+      "type": "string",
+      "description": "The commit of the run, as the CI system says it"
+     },
+     "warnings": {
+      "type": "array",
+      "description": "What a person who approves should know about the branch",
+      "items": {
+       "type": "string"
+      }
      }
     },
     "additionalProperties": false

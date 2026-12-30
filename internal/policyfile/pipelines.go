@@ -20,7 +20,7 @@ const PipelinePrefix = "ci:"
 // CISystem is a CI system whose identity tokens are believed (FR-134). A new
 // one needs only these settings.
 type CISystem struct {
-	Type     string            `json:"type,omitempty"` // gitlab or github; only a connection needs it (ADR-0035)
+	Type     string            `json:"type,omitempty"` // gitlab or github; only a connection and level L3 need it (ADR-0035)
 	Issuer   string            `json:"issuer"`
 	Audience string            `json:"audience"`          // https://.../<organisation>
 	Keys     json.RawMessage   `json:"keys,omitempty"`    // public keys (JWKS); without them UCG asks the issuer
@@ -36,6 +36,15 @@ const githubIssuer = "https://token.actions.githubusercontent.com"
 func (s CISystem) fits() bool {
 	github := strings.HasPrefix(s.Issuer+"/", githubIssuer+"/")
 	return s.Type == "" || s.Type == "gitlab" && !github || s.Type == "github" && github
+}
+
+// Reaches is the highest level that a pipeline of this CI system can show. For L3, UCG asks the
+// system itself, and this must have been tested with a real one (ADR-0038).
+func (s CISystem) Reaches() int {
+	if s.Type == "gitlab" {
+		return 3
+	}
+	return 2
 }
 
 // Claims names the claims of a token. Two of them may be the same claim.
@@ -170,8 +179,8 @@ func (r *Policy) Proves(project, id string, level int) error {
 		return errors.New("a registered key gives level L1 only")
 	case identity && !slices.Contains(r.Pipelines[name].Projects, project):
 		return errors.New("the policy does not have this pipeline for this project")
-	case level > 2:
-		return errors.New("no pipeline can show more than level L2 yet")
+	case identity && level > r.CISystems[r.Pipelines[name].CISystem].Reaches():
+		return errors.New("the CI system of this pipeline cannot show this level")
 	}
 	return nil
 }

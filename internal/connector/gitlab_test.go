@@ -206,7 +206,7 @@ func TestGitLabRun(t *testing.T) {
 	now := time.Date(2026, 12, 29, 10, 0, 0, 5e6, time.UTC)
 	for word, want := range map[string]State{
 		"created": Waiting, "waiting_for_resource": Waiting, "preparing": Waiting, "pending": Waiting, "manual": Waiting, "scheduled": Waiting, "waiting_for_callback": Waiting,
-		"running": Running, "canceling": Running, "success": Succeeded, "failed": Failed, "canceled": Cancelled, "skipped": Skipped, "": Unknown, "SUCCESS": Unknown, "succeeded": Unknown, "new\nword": Unknown,
+		"running": Running, "canceling": Cancelled, "success": Succeeded, "failed": Failed, "canceled": Cancelled, "skipped": Skipped, "": Unknown, "SUCCESS": Unknown, "succeeded": Unknown, "new\nword": Unknown,
 	} {
 		f.Run("1", 9, word, now)
 		run, err := g.Run(t.Context(), "1", "9")

@@ -95,7 +95,7 @@ web a -X PUT -d "{$may}" "https://localhost:$port/api/v1/members/$(me k | jq -r 
 web a -X PUT -d '{"role":"tenant-owner","all_projects":true,"approves":["production"]}' "https://localhost:$port/api/v1/members/$id" | grep -q OWN_APPROVALS || fail "an owner took the right alone"
 stop; ucg-server member add -config "$i/server/server.json" -organisation demo -owner "$id" -approves production >/dev/null; start
 [ "$(approve k) $(approve k) $(approve a)" = "waiting_approval waiting_approval pending" ] || fail "two people approve"
-ucg-server audit timeline -config "$i/server/server.json" -organisation demo -id "$rel" | grep -q "person $id .*approved.*enough approvals" || fail "approvals in the audit record"
+ucg-server audit timeline -config "$i/server/server.json" -organisation demo -id "$rel" | grep "person $id .*approved.*enough approvals" >/dev/null || fail "approvals in the audit record"
 echo "ok: a release waits until two different people approve"
 login c demo pass-of-client-b >/dev/null; [ "$(me c | jq -r .error.code)" = UNAUTHENTICATED ] || fail "a wrong password"
 echo "ok: a person of client-b cannot sign in at demo"
@@ -111,7 +111,7 @@ stop; start
 login d demo pass-of-demo | grep -q "not strong enough" || fail "a password alone was accepted"
 [ "$(me d | jq -r .error.code)" = UNAUTHENTICATED ] || fail "a password alone gave a session"
 echo "ok: without the required strength nobody signs in"
-ucg-server audit verify -config "$i/server/server.json" -organisation demo | grep -q "no damage found" || fail "audit"
+ucg-server audit verify -config "$i/server/server.json" -organisation demo | grep "no damage found" >/dev/null || fail "audit"
 for w in signed_in signed_out; do [ "$(psql "$admin" -Atqc "select count(*) from ucg.audit_events where tenant_id = 'demo' and data->>'type' = '$w' and data->'person'->>'subject' = '$id'")" = 1 ] || fail "audit: $w"; done
 for o in demo client-b; do ! grep -qF "$(cat "$i/server/organisations/$o/sign-in.secret")" "$work/server.log" || fail "the client secret is in the log"; done
 ! grep -qE 'eyJ|pass-of|ucg_session' "$work/server.log" || fail "a secret is in the log"

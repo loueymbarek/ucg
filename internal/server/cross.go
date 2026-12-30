@@ -1,0 +1,253 @@
+//go:build unix
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"guardian/internal/connector"
+	"guardian/internal/store"
+)
+
+// Level L3 (ADR-0038): UCG asks the CI system itself about the run of a token, and does not use its
+// copies for that. It asks once when the pipeline asks for a release, and again before a grant.
+
+const (
+	crossLimit  = 10 * time.Second // for all questions about one run
+	crossFresh  = 30 * time.Second // how old an answer may be when a grant is made
+	crossKeep   = 15 * time.Minute // how long UCG remembers a clear no; longer than a release waits for its gateway
+	crossPause  = 10 * time.Second // before UCG asks again about a release that waits
+	crossSkew   = 5 * time.Minute  // how different the clock of the CI system may be
+	crossJobs   = 2000             // of one run
+	crossAtOnce = 10               // for one CI system of one organisation
+)
+
+// crossed is the answer of the CI systems about one run.
+type crossed struct {
+	store.CrossCheck
+	against string // what differs from the token
+	final   bool   // it was a clear answer, and asking again soon will not help
+}
+
+func (c crossed) not(final bool, detail string) crossed {
+	c.Confirmed, c.final, c.Detail = false, final, detail
+	return c
+}
+
+// cross asks about a run. asked is the time of the release, or zero when UCG asks for the first time: then a job of the
+// run must be running, because it is asking for the release. Later, nobody may have cancelled one.
+func (s *Server) cross(ctx context.Context, o *organisation, i *store.Identity, commit string, asked time.Time) (c crossed) {
+	c.Time = s.now()
+	if o.Rules.CISystems[i.CISystem].Reaches() < 3 {
+		return c.not(true, "UCG cannot ask this CI system for level L3")
+	}
+	if !idForm.MatchString(i.Project) {
+		return c.not(true, "for level L3, the policy must name the project by its ID")
+	}
+	list, err := o.Store.Connections(ctx)
+	if err != nil {
+		s.log(ctx, o, "cannot read the connections", err)
+		return c.not(false, "UCG cannot read its connections now")
+	}
+	list = slices.DeleteFunc(list, func(x store.Connection) bool { return !x.Removed.IsZero() || x.CISystem != i.CISystem })
+	if len(list) == 0 {
+		return c.not(false, "UCG has no connection to this CI system")
+	}
+	ctx, cancel := context.WithTimeout(ctx, crossLimit)
+	defer cancel()
+	select {
+	case o.asking[i.CISystem] <- struct{}{}:
+		defer func() { <-o.asking[i.CISystem] }()
+	case <-ctx.Done():
+		return c.not(false, "too many other questions to this CI system wait for an answer")
+	}
+	for n, x := range list {
+		c.Connection = x.ID
+		ci, ok := s.connect(o, x)
+		if !ok {
+			c = c.not(false, "the connection needs a new token")
+			continue
+		}
+		end, _ := ctx.Deadline()
+		own, cancel := context.WithTimeout(ctx, time.Until(end)/time.Duration(len(list)-n)) // so that one cannot use the time of the others
+		c = crossOne(own, c, ci, i, commit, asked)
+		cancel()
+		if c.Confirmed || c.final {
+			break
+		}
+	}
+	return c
+}
+
+// crossOne asks through one connection.
+func crossOne(ctx context.Context, c crossed, ci connector.Connector, i *store.Identity, commit string, asked time.Time) crossed {
+	unknown := func(what string, err error) crossed {
+		_, detail := verdict(err)
+		return c.not(false, what+": "+detail)
+	}
+	if err := ci.Check(ctx); err != nil { // one that can write is not used
+		return unknown("the connection", err)
+	}
+	run, err := ci.Run(ctx, i.Project, i.Run)
+	if err != nil {
+		return unknown("the run", err)
+	}
+	c.Commit = run.Commit
+	branch := strings.TrimPrefix(i.Branch, "refs/heads/")
+	switch {
+	case run.Tag:
+		c.against = "it is the run of a tag, not of a branch"
+	case run.Fork:
+		c.against = "the code of the run is from a copy of the repository"
+	case run.Branch != branch:
+		c.against = fmt.Sprintf("the branch of the run is %q, not %q", run.Branch, branch)
+	case run.Commit == "" || commit != "" && run.Commit != commit:
+		c.against = fmt.Sprintf("the commit of the run is %q, not %q", run.Commit, commit)
+	}
+	if c.against != "" {
+		return c.not(true, c.against)
+	}
+	switch run.State {
+	case connector.Cancelled:
+		return c.not(true, "the run was cancelled")
+	case connector.Unknown:
+		return c.not(false, "the run: UCG does not understand its state")
+	}
+	jobs, complete, err := readAll(crossJobs, func(j connector.Job) string { return j.ID }, func(page string) (connector.Page[connector.Job], error) {
+		return ci.Jobs(ctx, i.Project, i.Run, page)
+	})
+	if err != nil {
+		return unknown("the jobs of the run", err)
+	}
+	if asked.IsZero() {
+		if !slices.ContainsFunc(jobs, func(j connector.Job) bool { return j.State == connector.Running }) {
+			return c.not(complete, "no job of this run is running now")
+		}
+	} else {
+		// A run that was cancelled can say "failed", because of another job, or run again.
+		if slices.ContainsFunc(jobs, func(j connector.Job) bool {
+			return j.State == connector.Cancelled && (j.Finished.IsZero() || j.Finished.After(asked.Add(-crossSkew)))
+		}) {
+			return c.not(true, "a job of the run was cancelled")
+		}
+		if !complete {
+			return c.not(false, "the run has too many jobs")
+		}
+	}
+	p, err := ci.Protection(ctx, i.Project, branch)
+	if err != nil {
+		return unknown("the rules of the branch", err)
+	}
+	if !p.Protected {
+		return c.not(true, "the branch is not protected")
+	}
+	c.Confirmed, c.Detail, c.Warnings = true, "", weaknesses(p)
+	return c
+}
+
+// weaknesses says what a person who approves should know about a protected branch.
+func weaknesses(p connector.Protection) (list []string) {
+	switch {
+	case !p.RulesKnown:
+		list = append(list, "the CI system does not say who can push to the branch without a review")
+	case p.DirectPushers:
+		list = append(list, "somebody can push to the branch without a review")
+	}
+	if p.RulesKnown && p.ForcePush {
+		list = append(list, "somebody can perhaps replace the history of the branch")
+	}
+	switch {
+	case !p.ReviewsKnown:
+		list = append(list, "the CI system does not say how many people must review a change")
+	case p.Reviews == 0:
+		list = append(list, "a change needs no review")
+	}
+	return list
+}
+
+// ---- again, before the grant
+
+// rechecks remembers the last answers. It is not saved: after a restart UCG asks again.
+type rechecks struct {
+	mu   sync.Mutex
+	list map[string]*recheck // by ID of the release
+}
+
+type recheck struct {
+	running bool
+	at      time.Time
+	crossed
+}
+
+// put saves an answer, and forgets those that nobody can use any more. A slow answer is older than others that
+// are here already, and those stay.
+func (q *rechecks) put(id string, c crossed, at time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for other, r := range q.list {
+		if keep := map[bool]time.Duration{true: crossKeep, false: crossFresh}[r.final]; !r.running && at.Sub(r.at) >= keep {
+			delete(q.list, other)
+		}
+	}
+	q.list[id] = &recheck{at: at, crossed: c}
+}
+
+// recent also refuses a time in the future: the clock may have gone back.
+func (r *recheck) recent(now time.Time, limit time.Duration) bool {
+	return !now.Before(r.at) && now.Sub(r.at) < limit
+}
+
+// confirmed returns when the CI system confirmed the run of a release with level L3. nil means not yet, and UCG asks
+// in the background: the gateway and other releases do not wait for that. stop says why the release must end.
+func (s *Server) confirmed(o *organisation, rel *Release, now time.Time) (at *time.Time, stop string) {
+	s.rechecks.mu.Lock()
+	defer s.rechecks.mu.Unlock()
+	if r := s.rechecks.list[rel.ID]; r != nil {
+		switch {
+		case r.running:
+			return nil, ""
+		case r.Confirmed && r.recent(now, crossFresh):
+			return &r.at, ""
+		case !r.Confirmed && r.final: // also when somebody starts the run again
+			return nil, "the CI system does not confirm this release any more: " + r.Detail
+		case !r.Confirmed && r.recent(now, crossPause):
+			return nil, ""
+		}
+	}
+	s.rechecks.list[rel.ID] = &recheck{running: true}
+	i, commit, asked := *rel.Identity, rel.CrossCheck.Commit, rel.Created
+	go func() {
+		c := crossed{}.not(false, "a mistake in UCG")
+		began := s.now()
+		defer func() {
+			if p := recover(); p != nil { // without its text, which could have an answer of the CI system
+				s.cfg.Log.Error("asking a CI system stopped because of a mistake in UCG", "organisation", o.name, "id", rel.ID, "type", fmt.Sprintf("%T", p))
+			}
+			s.rechecks.put(rel.ID, c, began)
+		}()
+		if c = s.cross(context.Background(), o, &i, commit, asked); !c.Confirmed {
+			s.cfg.Log.Warn("the CI system did not confirm a release again, so it gets no grant", "organisation", o.name, "id", rel.ID, "detail", c.Detail)
+		}
+	}()
+	return nil, ""
+}
+
+// crossRequest asks about a new request, unless it will be denied or was answered before.
+func (s *Server) crossRequest(ctx context.Context, o *organisation, who asker, q ReleaseRequest, idem string) (*crossed, error) {
+	if who.identity == nil || o.Rules.Expired(s.now()) || !slices.Contains(o.Rules.Environments[q.Environment].Projects, q.Project) {
+		return nil, nil
+	}
+	if idem != "" {
+		if _, err := o.Store.Repeated(ctx, who.id, idem); !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	c := s.cross(ctx, o, who.identity, q.Commit, time.Time{})
+	return &c, nil
+}

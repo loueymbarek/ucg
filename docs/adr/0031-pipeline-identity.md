@@ -33,4 +33,4 @@ is only in the server's log. A wrong branch or file of a known project is in the
 - The gateway still believes the server that a token was checked.
 - The audit record keeps at most 60 refusals an hour for each pipeline. Somebody who may start jobs in the same CI project can use
   them up, and later refusals are then only in the server's log. Releases are always recorded.
-- The policy names a branch, but UCG does not know who may push to it. That is level L3 (2.8).
+- The policy names a branch, but UCG does not know who may push to it. Level L3 warns about that (ADR-0038).
