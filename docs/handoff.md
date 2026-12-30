@@ -29,7 +29,8 @@ there only after a test with the real system. Print or save a `connector.Token` 
 handles them, `internal/store/message.go` keeps them. They are hints only. A new CI system needs its own form in `connector.Open`.
 2.7 is built: GitHub with an App (ADR-0037). `internal/connector/github.go` asks, `client.go` is common for all, `githubtest` is a GitHub for tests.
 2.8 is built: level L3 for GitLab (ADR-0038). `internal/server/cross.go` asks before a decision (never with the lock) and again before a grant; `policyfile.Reaches` says who can have L3.
-**Next:** 2.9, when the owner asks for it.
+2.9 is built: web pages (`docs/web.md`, ADR-0039). Sources in `web/src`, finished files in `web/dist`: run `./scripts/web-check.sh` after a change of them or of the contract, and commit both.
+**Next:** 2.10, when the owner asks for it.
 **Open problems:** the job `github` is red until the owner sets the four values of the test App (names in `.github/workflows/check.yml`).
 It must pass before GitHub gets L3 in `policyfile.Reaches`; then also change its line in `connector.Systems`, `docs/status.md` and `docs/connections.md`. Also: a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints

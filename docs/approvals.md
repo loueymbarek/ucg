@@ -49,8 +49,8 @@ ucg-server member add -config server.json -organisation demo -owner <ID> \
 
 ## 3. Approve or reject
 
-There is no page for it yet (task 2.9), and UCG sends no message to people. `ucg` writes the ID of the release into the job log.
-Read the release first, with the session cookie of the browser:
+Use the page **Approvals** ([web.md](web.md)). UCG sends no message to people. `ucg` writes the ID of the release into the job log.
+With the API, read the release first, with the session cookie of the browser:
 
 | Call | Meaning |
 |---|---|

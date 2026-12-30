@@ -27,7 +27,8 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-008 organisation from the verified identity | Done and tested for pipeline keys, gateway certificates and people |
 | FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). Rights come from roles |
 | FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals: see FR-145 |
-| FR-145 approvals | Done and tested: one or two people, nobody approves their own release, with roles and environments ([approvals.md](approvals.md)). No page and no message to people yet |
+| FR-145 approvals | Done and tested: one or two people, nobody approves their own release, with roles and environments ([approvals.md](approvals.md)). With a page ([web.md](web.md)). No message to people yet |
+| Section 9.8 web app, NFR-017 accessibility | Partly: releases, approvals, connections, audit record and your account ([web.md](web.md)), tested in Chromium with each role, the keyboard and automatic checks for WCAG 2.2 AA. Not tried with a screen reader or another browser. The other pages come with their parts |
 | FR-007, SEC-003 messages from CI systems | Done and tested with GitLab CE 19.7.0: only signed ones, each counts once, and they are only hints ([connections.md](connections.md)). GitHub: built and tested with a small GitHub of our own, **not yet with the real one**. Inside UCG they wait in PostgreSQL, not in NATS (ADR-0036) |
 | FR-020 connections, FR-027, FR-028 | Done for GitLab: tokens are encrypted, checked, replaced and deleted, and never shown ([connections.md](connections.md)). GitHub: the same with an App, not yet tested with the real one |
 | FR-021 GitHub: repositories, workflows, runs, jobs, runners, branch rules | Built (ADR-0037). **Tested only with a small GitHub of our own**; the test with the real one is ready (`scripts/github-e2e.sh`) and needs an App |

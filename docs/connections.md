@@ -10,7 +10,7 @@ A connection lets UCG ask GitLab or GitHub about projects and runs. It needs a t
    to the `issuer` of a GitLab, or to `api.github.com`. Somebody who steals the session of an owner cannot send it elsewhere.
 2. In GitLab, make an access token: only the scope `read_api`, only the projects that UCG needs, and with an end date. With the role Reporter UCG sees everything
    but the runners; those need Maintainer. For GitHub see [below](#an-app-for-github).
-3. An owner sends it, with the session cookie of the browser. There is no page for it yet.
+3. An owner adds it on the page **Connections** ([web.md](web.md)), or sends it with the session cookie of the browser.
 
 | Call | Who | Meaning |
 |---|---|---|

@@ -67,8 +67,8 @@ login() { # cookie jar, organisation, password, user
   web "$1" --data-urlencode "username=${4:-amira}" --data-urlencode "password=$3" "$form"
 }
 me() { web "$1" "https://localhost:$port/api/v1/me"; }
-login a demo pass-of-demo | grep -q "Amira demo, organisation demo" || fail "sign-in"
-login b client-b pass-of-client-b | grep -q "Amira client-b, organisation client-b" || fail "sign-in of client-b"
+login a demo pass-of-demo | grep 'id="app"' >/dev/null && [ "$(me a | jq -r .name)" = "Amira demo" ] || fail "sign-in"
+login b client-b pass-of-client-b | grep 'id="app"' >/dev/null && [ "$(me b | jq -r .name)" = "Amira client-b" ] || fail "sign-in of client-b"
 [ "$(me a | jq -r '.organisation+" "+.issuer')" = "demo https://localhost:$kport/realms/demo" ] || fail "me: $(me a)"
 [ "$(me a | jq -r .subject)" != "$(me b | jq -r .subject)" ] || fail "two people with the same ID"
 echo "ok: people of two organisations sign in, each at their own provider"
@@ -83,7 +83,7 @@ stop; ucg-server member add -config "$i/server/server.json" -organisation demo -
 web a -X PUT -d '{"role":"developer","projects":["payments"]}' "https://localhost:$port/api/v1/members/somebody" | grep -q '"developer"' || fail "add a member"
 web a "https://localhost:$port/api/v1/audit" | jq -e --arg p "person $id" '[.events[] | select(.actor == $p and .action == "member changed")] | length == 1' >/dev/null || fail "audit of members"
 echo "ok: the first owner is made on the server, and adds others through the API"
-login k demo pass-of-karim karim | grep -q "Karim demo" || fail "sign-in of karim"
+login k demo pass-of-karim karim | grep 'id="app"' >/dev/null && [ "$(me k | jq -r .name)" = "Karim demo" ] || fail "sign-in of karim"
 key=$(ucg-server key create -config "$i/server/server.json" -organisation demo -project payments -name e2e 2>/dev/null)
 release() { curl -sS --cacert "$work/company-ca.crt" -H "Authorization: Bearer $key" -d "{\"project\":\"payments\",\"environment\":\"production\",\"artifact\":\"file:app.tar@sha256:$(printf '%064d' 1)\"}" "https://localhost:$port/api/v1/release-requests"; }
 r=$(release); rel=$(jq -r .id <<< "$r")

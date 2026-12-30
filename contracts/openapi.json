@@ -1137,7 +1137,7 @@
   },
   "/": {
    "get": {
-    "summary": "Page: who is signed in",
+    "summary": "The pages for people. The same for everybody",
     "security": [],
     "responses": {
      "200": {
@@ -1162,6 +1162,62 @@
      },
      "503": {
       "description": "Not possible now",
+      "content": {
+       "text/html": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/assets/{file}": {
+   "get": {
+    "summary": "A file of the pages",
+    "security": [],
+    "parameters": [
+     {
+      "name": "file",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "app.js",
+        "app.css",
+        "icon.svg"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The file",
+      "content": {
+       "text/javascript": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "text/css": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "image/svg+xml": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "304": {
+      "description": "The browser has it already"
+     },
+     "404": {
+      "description": "No such file",
       "content": {
        "text/html": {
         "schema": {

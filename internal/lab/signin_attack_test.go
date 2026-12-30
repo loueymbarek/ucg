@@ -318,12 +318,12 @@ func TestAttackSignInHostileText(t *testing.T) {
 	p.Claims = func(c map[string]any) { c["name"] = evil }
 	b := newBrowser(t, l)
 	_, page := b.get("/auth/login/lab-org")
-	if _, m := b.me(); strings.Contains(page, "<script") || strings.ContainsAny(m.Name, "\r\n\x00\u202e") || m.Name == "" {
+	if _, m := b.me(); strings.Contains(page, "alert(") || strings.ContainsAny(m.Name, "\r\n\x00\u202e") || m.Name == "" {
 		t.Error(page, m.Name)
 	}
 	p.Claims = func(c map[string]any) { delete(c, "name"); c["sub"] = `"><script>x</script> reason=forged` }
 	b = newBrowser(t, l)
-	if _, page := b.get("/auth/login/lab-org"); strings.Contains(page, "<script") {
+	if _, page := b.get("/auth/login/lab-org"); strings.Contains(page, "forged") {
 		t.Error("subject on the page:", page)
 	}
 	p.Claims = nil

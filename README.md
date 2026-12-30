@@ -16,6 +16,7 @@ database without administrator rights.
 ./scripts/db.sh start && export UCG_TEST_DATABASE=$(./scripts/db.sh url)
 go run ./cmd/attack-lab    # one good release, five attacks blocked
 ./scripts/e2e.sh           # the three real programs together (needs jq and curl)
+./scripts/web-check.sh     # the web pages in a real browser (needs Node.js 22 and Chrome)
 go test -race ./...        # all tests
 ```
 

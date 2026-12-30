@@ -2,6 +2,8 @@ module guardian
 
 go 1.26.0
 
+ignore ./web/node_modules
+
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/go-jose/go-jose/v4 v4.1.8

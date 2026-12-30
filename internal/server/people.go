@@ -149,6 +149,7 @@ func (s *Server) signIn(cfg Config) (err error) {
 		}
 	}
 	s.handle("GET /{$}", s.home)
+	s.handle("GET /assets/{file}", s.asset)
 	s.handle("GET /auth/login/{organisation}", s.login)
 	s.handle("GET /auth/callback/{organisation}", s.callback)
 	s.handle("POST /auth/logout", s.logout)
@@ -382,19 +383,16 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// home sends the pages, which are the same for everybody. They ask the API who is signed in and what it shows.
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	who, o, g, err := s.role(r)
+	_, _, _, err := s.role(r)
 	switch {
 	case errors.Is(err, errNobody):
-		show(w, 401, page{Title: "You are not signed in", Text: "Open the sign-in address of your organisation. Your administrator knows it."})
+		s.app(w, 401)
 	case err != nil:
 		s.noSignIn(w)
 	default:
-		role := string(g.Role)
-		if role == "" {
-			role = "none. Give your ID to an owner of your organisation"
-		}
-		show(w, 200, page{Title: "You are signed in", Text: who.Name + ", organisation " + o.name, Person: who.Subject, Role: role})
+		s.app(w, 200)
 	}
 }
 
@@ -414,22 +412,20 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		show(w, 503, page{Title: "You may still be signed in", Text: "UCG could not save the sign-out. Try again."})
 	default:
 		setCookie(w, sessionCookie, "", 0)
-		show(w, 200, page{Title: "You are signed out of UCG", Text: "You may still be signed in at your identity provider."})
+		show(w, 200, page{Title: "You are signed out of UCG", Text: "You may still be signed in at your identity provider.", Again: true})
 	}
 }
 
 type page struct {
 	Title, Text string
-	Person      string // signed in: the ID, the role and a button to sign out
-	Role        string
+	Again       bool // a link to sign in again
 	ID          string
 }
 
 var pages = template.Must(template.New("page").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}} - UCG</title></head>
 <body><h1>{{.Title}}</h1><p>{{.Text}}</p>
-{{if .Person}}<p>Your ID: {{.Person}}</p><p>Your role: {{.Role}}</p>
-<form method="post" action="/auth/logout"><button>Sign out</button></form>{{end}}{{if .ID}}<p>Reference: {{.ID}}</p>{{end}}</body></html>
+{{if .Again}}<p><a href="/">Sign in again</a></p>{{end}}{{if .ID}}<p>Reference: {{.ID}}</p>{{end}}</body></html>
 `))
 
 func show(w http.ResponseWriter, code int, p page) {
@@ -439,6 +435,7 @@ func show(w http.ResponseWriter, code int, p page) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "same-origin")
 	w.WriteHeader(code)
 	_ = pages.Execute(w, p)

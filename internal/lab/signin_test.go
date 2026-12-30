@@ -166,7 +166,7 @@ func TestSignIn(t *testing.T) {
 		t.Error("without a session:", code)
 	}
 	code, page := b.get("/auth/login/lab-org")
-	if code != 200 || !strings.Contains(page, "Amira &lt;b&gt;Test&lt;/b&gt;") || strings.Contains(page, "<b>") {
+	if code != 200 || !strings.Contains(page, `<div id="app">`) || strings.Contains(page, "Amira") {
 		t.Fatal(code, page)
 	}
 	code, m := b.me()
@@ -445,8 +445,9 @@ func TestCookiesAndHeaders(t *testing.T) {
 	if n != 3 || done.StatusCode != 303 || done.Header.Get("Location") != "/" {
 		t.Error(n, done.StatusCode, done.Header.Get("Location"))
 	}
-	_, _, page := b.do(http.NewRequest("GET", l.Web.URL+"/", nil))
-	for name, want := range map[string]string{"Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", "Referrer-Policy": "same-origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"} {
+	// A simple page. Those of the web app have other rules: TestWebPages.
+	_, _, page := b.do(http.NewRequest("GET", l.Web.URL+"/auth/login/nobody", nil))
+	for name, want := range map[string]string{"Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", "Referrer-Policy": "same-origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"} {
 		if got := page.Header.Get(name); got != want {
 			t.Error(name, got)
 		}

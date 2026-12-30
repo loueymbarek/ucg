@@ -28,7 +28,7 @@ ucg-server member add -config server.json -organisation demo -owner <ID>
 
 ## Give, change and take away a role
 
-Owners use the API with the session cookie of their browser. There are no pages for it yet.
+Owners use the API with the session cookie of their browser. There is no page for members yet.
 
 | Call | Meaning |
 |---|---|
