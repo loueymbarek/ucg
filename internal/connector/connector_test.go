@@ -116,7 +116,7 @@ func TestTokenForm(t *testing.T) {
 
 // FR-025: the list says something about each operation, and claims no test without a date.
 func TestSystems(t *testing.T) {
-	if n := reflect.TypeFor[Connector]().NumMethod() + reflect.TypeFor[Receiver]().NumMethod(); n != len(Operations)+2 { // "runs" is the list and one of them, and Check is none
+	if n := reflect.TypeFor[Connector]().NumMethod(); n != len(Operations)+1 { // "runs" is the list and one of them, Check is none, and the events are Envelope.Event
 		t.Error(n, "methods, but these operations:", Operations)
 	}
 	for _, s := range Systems() {

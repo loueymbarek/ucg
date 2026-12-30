@@ -221,7 +221,7 @@ func TestSignIn(t *testing.T) {
 func dump(t *testing.T, l *Lab) string {
 	t.Helper()
 	var all string
-	for _, q := range []string{"select coalesce(string_agg(data::text, ' '), '') from ucg.audit_events", "select coalesce(string_agg(s::text, ' '), '') from ucg.sessions s", "select coalesce(string_agg(c::text || encode(coalesce(token, ''), 'escape'), ' '), '') from ucg.connections c", "select coalesce(string_agg(c::text, ' '), '') from ucg.copies c", "select coalesce(string_agg(c::text, ' '), '') from ucg.connection_checks c"} {
+	for _, q := range []string{"select coalesce(string_agg(data::text, ' '), '') from ucg.audit_events", "select coalesce(string_agg(s::text, ' '), '') from ucg.sessions s", "select coalesce(string_agg(c::text || encode(coalesce(token, ''), 'escape'), ' '), '') from ucg.connections c", "select coalesce(string_agg(c::text, ' '), '') from ucg.copies c", "select coalesce(string_agg(c::text, ' '), '') from ucg.connection_checks c", "select coalesce(string_agg(w::text || encode(secret, 'escape'), ' '), '') from ucg.webhook_secrets w", "select coalesce(string_agg(m::text, ' '), '') from ucg.messages m"} {
 		s, err := storetest.Text(l.Database.Admin, q)
 		if err != nil {
 			t.Fatal(err)

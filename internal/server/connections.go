@@ -33,6 +33,7 @@ type Integration struct {
 	Copied     time.Time      `json:"copied,omitzero"`  // when the last copy ended
 	Created    time.Time      `json:"created"`
 	TokenSince time.Time      `json:"token_since"`
+	Messages   time.Time      `json:"messages_since,omitzero"` // of the secret for messages
 	Removed    time.Time      `json:"removed,omitzero"`
 	DeletedOn  time.Time      `json:"deleted_after,omitzero"` // then nothing is left but the audit record
 	Note       string         `json:"note,omitempty"`
@@ -42,12 +43,17 @@ type Integration struct {
 // JSON library can repeat a part of it, and so a token.
 const wrongBody = "send a JSON object with exactly the fields of the API contract"
 
-var connectionPath = regexp.MustCompile(`\A/api/v1/integrations/con_[0-9a-f]{32}(/token|/sync|/repositories(/[0-9]{1,19}(/runs)?)?)?\z`)
+var connectionPath = regexp.MustCompile(`\A/api/v1/integrations/con_[0-9a-f]{32}(/token|/sync|/webhook|/messages|/repositories(/[0-9]{1,19}(/runs)?)?)?\z`)
 
 // place is the address of a request for the log and the audit record. Somebody can put a
 // token there by mistake.
 func place(r *http.Request) string {
 	const all = "/api/v1/integrations/"
+	if id, ok := strings.CutPrefix(r.URL.Path, messagesPath); ok {
+		if kind, id, _ := strings.Cut(id, "/"); !connector.Has(connector.Kind(kind)) || !connectionID.MatchString(id) {
+			return messagesPath + "..."
+		}
+	}
 	if strings.HasPrefix(r.URL.Path, all) && !connectionPath.MatchString(r.URL.Path) {
 		return all + "..."
 	}
@@ -79,7 +85,8 @@ func (o *organisation) address(system string) (connector.Kind, string, error) {
 	return connector.Address(s)
 }
 
-func (s *Server) showConnection(o *organisation, c store.Connection, check store.Check) Integration {
+func (s *Server) showConnection(o *organisation, c store.Connection, k known) Integration {
+	check := k.checks[c.ID]
 	v := Integration{ID: c.ID, Name: c.Name, Kind: connector.Kind(c.Kind), CISystem: c.CISystem, Address: c.Address, Status: notChecked, Created: c.Created, TokenSince: c.TokenSince, Removed: c.Removed}
 	if !c.Removed.IsZero() {
 		v.Status = removed
@@ -87,6 +94,11 @@ func (s *Server) showConnection(o *organisation, c store.Connection, check store
 			v.DeletedOn = c.Removed.Add(o.Rules.KeepConnections())
 		}
 		return v
+	}
+	if hook, there := k.hooks[c.ID]; there && o.Tokens != nil {
+		if _, err := o.Tokens.Open(o.hookPlace(c), hook.Secret); err == nil {
+			v.Messages = hook.Since
+		}
 	}
 	// What UCG saw with the token before says nothing about this one.
 	if !check.Checked.IsZero() && !check.Checked.Before(c.TokenSince) {
@@ -100,15 +112,28 @@ func (s *Server) showConnection(o *organisation, c store.Connection, check store
 	return v
 }
 
+// known is what UCG knows about the connections besides their rows.
+type known struct {
+	checks map[string]store.Check
+	hooks  map[string]store.Webhook
+}
+
+func (o *organisation) known(ctx context.Context) (k known, err error) {
+	if k.checks, err = o.Store.Checks(ctx); err == nil {
+		k.hooks, err = o.Store.Webhooks(ctx)
+	}
+	return k, err
+}
+
 func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.may(w, r, roles.ReadConnections)
 	if !ok {
 		return
 	}
 	list, err := c.o.Store.Connections(r.Context())
-	var checks map[string]store.Check
+	var k known
 	if err == nil {
-		checks, err = c.o.Store.Checks(r.Context())
+		k, err = c.o.known(r.Context())
 	}
 	if err != nil {
 		s.notNow(w, r, c.o, err)
@@ -116,7 +141,7 @@ func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]Integration, len(list))
 	for i, one := range list {
-		views[i] = s.showConnection(c.o, one, checks[one.ID])
+		views[i] = s.showConnection(c.o, one, k)
 	}
 	reply(w, 200, map[string]any{"integrations": views})
 }
@@ -372,6 +397,7 @@ func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	err := c.o.Store.RemoveConnection(r.Context(), c.by(), now.ID, s.now())
 	s.syncs.forget(now.ID) // also when UCG does not know whether it was saved
+	s.inbox.changed(now.ID)
 	if s.connected(w, r, c, err) {
 		s.showOne(w, r, c, 200, now.ID, "UCG deleted its token here. Delete it in the CI system too: a copy, such as an old backup of the database and of the key, could still open it")
 	}
@@ -404,9 +430,9 @@ func (s *Server) known(w http.ResponseWriter, r *http.Request, c caller) (store.
 
 func (s *Server) showOne(w http.ResponseWriter, r *http.Request, c caller, status int, id, note string) {
 	list, err := c.o.Store.Connections(r.Context())
-	var checks map[string]store.Check
+	var k known
 	if err == nil {
-		checks, err = c.o.Store.Checks(r.Context())
+		k, err = c.o.known(r.Context())
 	}
 	if err != nil {
 		s.log(r.Context(), c.o, "cannot read a connection that was changed", err)
@@ -415,7 +441,7 @@ func (s *Server) showOne(w http.ResponseWriter, r *http.Request, c caller, statu
 	}
 	for _, one := range list {
 		if one.ID == id {
-			v := s.showConnection(c.o, one, checks[id])
+			v := s.showConnection(c.o, one, k)
 			v.Note = note
 			reply(w, status, v)
 			return
@@ -434,7 +460,7 @@ func (s *Server) connected(w http.ResponseWriter, r *http.Request, c caller, err
 	case errors.Is(err, store.ErrName), errors.Is(err, store.ErrTooMany), errors.Is(err, store.ErrTooManyKept):
 		fail(w, 409, "CONNECTION_CONFLICT", err.Error())
 	case errors.Is(err, store.ErrNotFound):
-		fail(w, 404, "NOT_FOUND", "no such connection")
+		fail(w, 404, "NOT_FOUND", "no such connection, or it has no secret for messages")
 	case errors.Is(err, store.ErrUnsure):
 		s.log(r.Context(), c.o, "cannot change a connection", err)
 		fail(w, 503, "OUTCOME_UNKNOWN", "UCG may have saved this; read the connections to find out")

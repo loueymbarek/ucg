@@ -88,18 +88,19 @@ func Migrate(ctx context.Context, owner, serverUser, first string) error {
 	if !there {
 		return fmt.Errorf("%q: %w", first, ErrNoOrganisation)
 	}
-	// Nothing here allows to delete anything but sessions, members, connections and copies, or to change an audit event or a request.
+	// Nothing here allows to delete anything but sessions, members, connections, copies and messages, or to change an audit event or a request.
 	user := pgx.Identifier{serverUser}.Sanitize()
 	_, err = c.Exec(ctx, strings.ReplaceAll(`begin;
 		revoke all on all tables in schema ucg from USER;
 		revoke all on schema ucg from USER;
 		grant usage on schema ucg to USER;
-		grant select on schema_migrations, organisations, audit_events, releases, gateways, sessions, members, connections, connection_checks, copies to USER;
-		grant insert on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies to USER;
+		grant select on schema_migrations, organisations, audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages to USER;
+		grant insert on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages to USER;
 		grant update (status, reason, grant_id, grant_epoch, grant_expires, grant_envelope, approvals) on releases to USER;
 		grant update (epoch, seq, head) on gateways to USER;
 		grant update (used), delete on sessions to USER;
-		grant delete on members, connections, connection_checks, copies to USER;
+		grant update (status, tries, next, detail) on messages to USER;
+		grant delete on members, connections, connection_checks, copies, webhook_secrets, messages to USER;
 		commit`, "USER", user))
 	if err != nil {
 		return fmt.Errorf("cannot give the server's database user its rights: %w", err)

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
-	"net/http"
 	"slices"
 	"time"
 
@@ -110,7 +109,7 @@ type Protection struct {
 	Reviews       int    `json:"reviews"`        // approvals that a change needs
 }
 
-// Event is something that the CI system reported.
+// Event is a message of the CI system. It is only a hint: UCG asks about the run.
 type Event struct {
 	ID, Kind, Repository, Run string
 	Time                      time.Time
@@ -148,12 +147,6 @@ type Connector interface {
 	Protection(ctx context.Context, repository, branch string) (Protection, error)
 }
 
-// Receiver takes the messages of one CI system (task 2.6).
-type Receiver interface {
-	// Event checks that the CI system sent a message, and reads it.
-	Event(header http.Header, body []byte) (Event, error)
-}
-
 // MaxPages is the most pages of one list that anybody should read.
 const MaxPages = 100
 
@@ -180,7 +173,7 @@ type System struct {
 	Missing   []string          `json:"limits"`              // what this system does not tell, or UCG does not check
 }
 
-// Operations are the names in System.Can, for what Connector and Receiver do.
+// Operations are the names in System.Can, for what a Connector does; the events are in message.go.
 var Operations = []string{"repositories", "workflows", "runs", "jobs", "runners", "branch_protection", "events"}
 
 func every(answer string) map[string]string {
@@ -195,10 +188,10 @@ func every(answer string) map[string]string {
 func Systems() []System {
 	const cannot = "UCG believes the identity token about the run, the commit and the branch, and does not ask the CI system yet"
 	gitlab := every("yes")
-	gitlab["events"] = "planned"
 	return slices.Clone([]System{
-		{Name: "GitLab CI", Levels: []string{"L1", "L2"}, Connector: true, Version: "19.7.0", Tested: "2026-12-29", Can: gitlab, Missing: []string{
-			"UCG copies what GitLab says every 15 minutes, but decisions do not use it yet: for them UCG believes the identity token",
+		{Name: "GitLab CI", Levels: []string{"L1", "L2"}, Connector: true, Version: "19.7.0", Tested: "2026-12-30", Can: gitlab, Missing: []string{
+			"UCG copies what GitLab says every 15 minutes, and after each signed message, but decisions do not use it yet: for them UCG believes the identity token",
+			"a GitLab that cannot sign its messages cannot send any",
 			"GitLab CE does not say how many people must review a change",
 			"only maintainers see the runners",
 			"runs, jobs and branch rules only of projects in the signed policy, and of the last 30 days"}},

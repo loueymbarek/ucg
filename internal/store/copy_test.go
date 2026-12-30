@@ -179,7 +179,7 @@ func TestCopiesOfTwoOrganisations(t *testing.T) {
 
 // Much data is deleted in small steps, and all of it.
 func TestDeleteManyCopies(t *testing.T) {
-	_, o := withOwner(t)
+	db, o := withOwner(t)
 	must(t, o.AddConnection(ctx, by("o1"), sampleConnection("c1")))
 	ids := make([]int, 2*deletedAtOnce+5)
 	for i := range ids {
@@ -197,8 +197,16 @@ func TestDeleteManyCopies(t *testing.T) {
 	if left("1") != 0 || left("2") != len(ids) {
 		t.Error(left("1"), left("2"))
 	}
+	must(t, storetest.Exec(db.Admin, fmt.Sprintf(`insert into ucg.messages (tenant_id, connection, id, received, sent, kind, repository, run, status, tries, next, detail)
+		select 'org-a', 'c1', n, now(), now(), 'pipeline', '1', '1', 'done', 0, now(), '' from generate_series(1, %d) n;
+		create function ucg.few() returns trigger language plpgsql as $$ begin if (select count(*) from gone) > %d then raise 'too many at once'; end if; return null; end $$;
+		create trigger few after delete on ucg.copies referencing old table as gone for each statement execute function ucg.few();
+		create trigger few after delete on ucg.messages referencing old table as gone for each statement execute function ucg.few()`, len(ids), deletedAtOnce)))
 	must(t, o.RemoveConnection(ctx, by("o1"), "c1", now))
 	if n, err := o.DeleteConnections(ctx, now.Add(time.Hour)); err != nil || n != 1 || left("2") != 0 {
 		t.Error(n, err, left("2"))
+	}
+	if n, err := storetest.Text(db.Admin, "select count(*) from ucg.messages"); err != nil || n != "0" {
+		t.Error("messages:", n, err)
 	}
 }

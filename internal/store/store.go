@@ -197,6 +197,17 @@ type Store interface {
 	SetCheck(ctx context.Context, token time.Time, c Check) error
 	SetCopies(ctx context.Context, connection string, token time.Time, repository string, list []Copy) error
 	KeepCopies(ctx context.Context, connection string, token time.Time, repositories []string) error
+	SetRun(ctx context.Context, connection string, token time.Time, repository, run string, list []Copy) error
+
+	// Secrets for messages of CI systems, and the messages.
+	Webhooks(ctx context.Context) (map[string]Webhook, error)
+	SetWebhook(ctx context.Context, by By, w Webhook) error
+	RemoveWebhook(ctx context.Context, by By, connection string) error
+	AddMessage(ctx context.Context, connection string, secret time.Time, m Message) (fresh bool, err error)
+	Messages(ctx context.Context, connection, before string, limit int) ([]Message, error)
+	WaitingMessages(ctx context.Context, connection string, now time.Time, limit int) ([]Message, error)
+	ConnectionsWithMessages(ctx context.Context, now time.Time) (map[string]bool, error)
+	SetMessages(ctx context.Context, connection string, token time.Time, list []Message) error
 	Copies(ctx context.Context, connection, repository, kind, before string, limit int) ([]Copy, error)
 	Releases(ctx context.Context, g roles.Grant, before string, limit int) ([]*Release, error)
 	Events(ctx context.Context, before uint64, limit int) (list []AuditEvent, next uint64, err error)

@@ -109,11 +109,12 @@ type admin struct {
 
 	members     map[personID]Member
 	connections map[string]connectionChange
-	signedIn    map[string]personID // cookies without a sign-out; only while the records are read
+	webhooks    map[string]webhookChange // by connection
+	signedIn    map[string]personID      // cookies without a sign-out; only while the records are read
 }
 
 func newAdmin() admin {
-	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, members: map[personID]Member{}, connections: map[string]connectionChange{}, signedIn: map[string]personID{}}
+	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, members: map[personID]Member{}, connections: map[string]connectionChange{}, webhooks: map[string]webhookChange{}, signedIn: map[string]personID{}}
 }
 
 func (a *admin) window(r Refusal, at time.Time) window {
@@ -157,6 +158,8 @@ func (a *admin) possible(ev event) bool {
 		return ev.Member != nil && a.members[ev.Member.id()].Subject != ""
 	case "connection_added", "connection_token", "connection_removed", "connection_deleted":
 		return a.possibleConnection(ev.Type, ev.Connection)
+	case "webhook_secret_set", "webhook_secret_removed":
+		return a.possibleWebhook(ev.Type, ev.Webhook)
 	case "signed_in", "signed_out":
 		return ev.Person != nil && ev.Person.Subject != "" && ev.Person.Session != ""
 	}
@@ -199,6 +202,13 @@ func (a *admin) note(ev event, at time.Time) bool {
 		}
 	case "connection_added", "connection_token", "connection_removed":
 		a.connections[ev.Connection.ID] = *ev.Connection
+		if ev.Type == "connection_removed" {
+			delete(a.webhooks, ev.Connection.ID)
+		}
+	case "webhook_secret_set":
+		a.webhooks[ev.Webhook.Connection] = *ev.Webhook
+	case "webhook_secret_removed":
+		delete(a.webhooks, ev.Webhook.Connection)
 	case "connection_deleted":
 		delete(a.connections, ev.Connection.ID)
 	case "signed_out":
@@ -580,6 +590,13 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 		return one(line(by, "member changed", "person "+m.Subject, append(detail, "identity provider "+m.Issuer)...))
 	case "connection_deleted":
 		return one(line("server", "connection deleted", "connection "+ev.Connection.ID, "name "+ev.Connection.Name, "removed at "+ev.Connection.Removed.Format(time.RFC3339)))
+	case "webhook_secret_set", "webhook_secret_removed":
+		w, by := ev.Webhook, person(ev.Webhook.By.Computer)
+		if w.By.Subject != "" {
+			by = visitor(w.By.Subject)
+		}
+		action := map[string]string{"webhook_secret_set": "secret for messages made", "webhook_secret_removed": "secret for messages removed"}[ev.Type]
+		return one(line(by, action, "connection "+w.Connection))
 	case "connection_added", "connection_token", "connection_removed":
 		c, by := ev.Connection, person(ev.Connection.By.Computer)
 		if c.By.Subject != "" {

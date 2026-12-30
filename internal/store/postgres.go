@@ -54,6 +54,7 @@ type event struct {
 	Person     *signed           `json:"person,omitempty"`
 	Member     *memberChange     `json:"member,omitempty"`
 	Connection *connectionChange `json:"connection,omitempty"`
+	Webhook    *webhookChange    `json:"webhook,omitempty"`
 	Reason     string            `json:"reason,omitempty"`         // of an expired release
 	Approval   *Approval         `json:"approval,omitempty"`       // or a rejection
 	Enough     bool              `json:"enough,omitempty"`         // with this approval, the release can go
@@ -236,10 +237,10 @@ func restricted(ctx context.Context, c *pgx.Conn) error {
 			or has_schema_privilege(r.oid, 'ucg', 'CREATE')
 			or exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and (
 				has_table_privilege(r.oid, t.oid, 'TRUNCATE, TRIGGER')
-				or relname not in ('sessions', 'members', 'connections', 'connection_checks', 'copies') and has_table_privilege(r.oid, t.oid, 'DELETE')
+				or relname not in ('sessions', 'members', 'connections', 'connection_checks', 'copies', 'webhook_secrets', 'messages') and has_table_privilege(r.oid, t.oid, 'DELETE')
 				or exists (select from pg_attribute where attrelid = t.oid and attnum > 0 and not attisdropped and has_column_privilege(r.oid, t.oid, attnum, 'UPDATE')
 					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope', 'releases.approvals',
-						'gateways.epoch', 'gateways.seq', 'gateways.head', 'sessions.used'))
+						'gateways.epoch', 'gateways.seq', 'gateways.head', 'sessions.used', 'messages.status', 'messages.tries', 'messages.next', 'messages.detail'))
 				or relname in ('organisations', 'schema_migrations') and has_any_column_privilege(r.oid, t.oid, 'INSERT'))))),
 		exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and relname <> 'schema_migrations' and not (
 			relrowsecurity and (relforcerowsecurity or relname = 'organisations') and (
@@ -742,6 +743,9 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.E
 	if _, err := o.connections(ctx, tx); err != nil {
 		return err
 	}
+	if _, err := o.webhooks(ctx, tx); err != nil {
+		return err
+	}
 	list, err := releases(ctx, tx, "")
 	if err != nil {
 		return err
@@ -828,7 +832,7 @@ func apply(seq uint64, ev event, releases map[string]*Release, positions map[str
 	case "gateway":
 		positions[ev.Gateway] = Position{ev.Epoch, ev.Seq, ev.Head}
 	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited", "signed_in", "signed_out", "member_set", "member_removed",
-		"connection_added", "connection_token", "connection_removed", "connection_deleted":
+		"connection_added", "connection_token", "connection_removed", "connection_deleted", "webhook_secret_set", "webhook_secret_removed":
 	default:
 		return false
 	}

@@ -414,7 +414,7 @@ func TestContractIdentities(t *testing.T) {
 			continue
 		}
 		for method, op := range methods {
-			if len(op.Security) == 0 {
+			if len(op.Security) == 0 && !strings.HasPrefix(path, "/api/v1/webhooks/") { // those need a signature, and refuse all of these
 				t.Error("no identity:", method, path)
 			}
 			for who, do := range send {

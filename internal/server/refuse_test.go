@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,8 @@ var errDisk = errors.New("the disk is broken")
 
 // brokenStore works until the call that a test names. It writes down what was saved.
 type brokenStore struct {
+	hooks       map[string]store.Webhook
+	messages    []store.Message
 	store.Store // nil: a call that no test expects is a panic
 	broken      string
 	releases    map[string]*store.Release
@@ -199,6 +202,59 @@ func (b *brokenStore) SetCopies(_ context.Context, _ string, _ time.Time, reposi
 			b.copies = map[string][]store.Copy{}
 		}
 		b.copies[repository] = list
+	}
+	return err
+}
+func (b *brokenStore) SetRun(_ context.Context, _ string, _ time.Time, repository, run string, list []store.Copy) error {
+	err := b.save("SetRun" + run)
+	if err == nil {
+		b.copies[repository] = append(slices.DeleteFunc(b.copies[repository], func(c store.Copy) bool { return c.ID == run }), list...)
+	}
+	return err
+}
+func (b *brokenStore) Webhooks(context.Context) (map[string]store.Webhook, error) {
+	return b.hooks, b.call("Webhooks")
+}
+func (b *brokenStore) SetWebhook(_ context.Context, _ store.By, w store.Webhook) error {
+	err := b.save("SetWebhook")
+	if err == nil {
+		b.hooks = map[string]store.Webhook{w.Connection: w}
+	}
+	return err
+}
+func (b *brokenStore) RemoveWebhook(context.Context, store.By, string) error {
+	return b.save("RemoveWebhook")
+}
+func (b *brokenStore) AddMessage(_ context.Context, _ string, _ time.Time, m store.Message) (bool, error) {
+	err := b.save("AddMessage")
+	if err != nil || slices.ContainsFunc(b.messages, func(x store.Message) bool { return x.ID == m.ID }) {
+		return false, err
+	}
+	b.messages = append(b.messages, m)
+	return true, nil
+}
+func (b *brokenStore) Messages(context.Context, string, string, int) ([]store.Message, error) {
+	return b.messages, b.call("Messages")
+}
+func (b *brokenStore) WaitingMessages(_ context.Context, _ string, now time.Time, _ int) (list []store.Message, err error) {
+	for _, m := range b.messages {
+		if m.Status == store.MessageWaiting && !m.Next.After(now) {
+			list = append(list, m)
+		}
+	}
+	return list, b.call("WaitingMessages")
+}
+func (b *brokenStore) ConnectionsWithMessages(context.Context, time.Time) (map[string]bool, error) {
+	return map[string]bool{"c1": true}, b.call("ConnectionsWithMessages")
+}
+func (b *brokenStore) SetMessages(_ context.Context, _ string, _ time.Time, list []store.Message) error {
+	err := b.save("SetMessages")
+	for _, m := range list {
+		for i := range b.messages {
+			if err == nil && b.messages[i].ID == m.ID {
+				b.messages[i] = m
+			}
+		}
 	}
 	return err
 }

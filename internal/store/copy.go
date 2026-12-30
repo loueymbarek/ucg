@@ -110,7 +110,7 @@ func (o *Organisation) SetCopies(ctx context.Context, connection string, token t
 func (o *Organisation) KeepCopies(ctx context.Context, connection string, token time.Time, repositories []string) error {
 	for more := true; more; {
 		err := o.asked(ctx, connection, token, func(ctx context.Context, tx pgx.Tx) (err error) {
-			more, err = deleteSome(ctx, tx, "connection = $1 and repository <> '' and repository <> all ($2)", connection, append([]string{}, repositories...))
+			more, err = deleteSome(ctx, tx, "copies", "connection = $1 and repository <> '' and repository <> all ($2)", connection, append([]string{}, repositories...))
 			return err
 		})
 		if err != nil {
@@ -122,9 +122,9 @@ func (o *Organisation) KeepCopies(ctx context.Context, connection string, token 
 
 const deletedAtOnce = 200
 
-// deleteSome deletes a few copies, so that releases can go on between two calls.
-func deleteSome(ctx context.Context, tx pgx.Tx, which string, args ...any) (more bool, err error) {
-	done, err := tx.Exec(ctx, fmt.Sprintf("delete from copies where ctid = any (array(select ctid from copies where %s limit %d))", which, deletedAtOnce), args...)
+// deleteSome deletes a few rows, so that releases can go on between two calls.
+func deleteSome(ctx context.Context, tx pgx.Tx, table, which string, args ...any) (more bool, err error) {
+	done, err := tx.Exec(ctx, fmt.Sprintf("delete from %[1]s where ctid = any (array(select ctid from %[1]s where %[2]s limit %[3]d))", table, which, deletedAtOnce), args...)
 	return done.RowsAffected() == deletedAtOnce, err
 }
 

@@ -14,7 +14,7 @@ change internal/store/migrations/0002_organisations.sql | alter table gateways  
 change internal/store/migrations/0002_organisations.sql | add foreign key (tenant_id, requested_seq) references audit_events (tenant_id, seq); | add check (true); | TestReferencesStayInTheOrganisation
 change internal/store/migrations/0004_sessions.sql | alter table sessions enable row level security, force row level security; | alter table sessions enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0005_members.sql | alter table members enable row level security, force row level security; | alter table members enable row level security; | TestEveryTableIsProtected
-change internal/store/migrate.go | grant insert on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies to USER; | grant insert, delete on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies to USER; | TestEveryTableIsProtected
+change internal/store/migrate.go | grant insert on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages to USER; | grant insert, delete on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages to USER; | TestEveryTableIsProtected
 change internal/store/migrate.go | revoke all on all tables in schema ucg from USER; |  | TestMigrateTakesExtraRightsAway
 change internal/store/postgres.go | "synchronous_commit": "on", |  | TestWritesAreDurable
 change internal/store/postgres.go | where id = $1 and status = 'pending' returning requested_seq | where id = $1 returning requested_seq | TestEachStepHappensOnce
@@ -32,7 +32,7 @@ change internal/gateway/client.go | CheckRedirect: func(*http.Request, []*http.R
 change internal/signin/signin.go | Transport: careful{t}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }} | Transport: careful{t}} | TestProviderProblems
 # The list of allowed signature types in internal/signin is a second protection: the key set of the library
 # refuses the same types, so no test can notice when only the list goes away.
-change internal/server/server.go | r.Body = http.MaxBytesReader(plain, r.Body, maxBody) |  | TestAttackWrapperTooLarge
+change internal/server/server.go | r.Body = http.MaxBytesReader(plain, r.Body, most) | _ = most | TestAttackWrapperTooLarge
 
 # ---- cookies
 change internal/server/people.go | Secure: true, |  | TestCookiesAndHeaders
@@ -147,10 +147,21 @@ accept internal/citoken/citoken.go Verify: claims["iat"] == nil | the library th
 accept internal/citoken/citoken.go ask: !ok | without claims the issuer is wrong
 accept internal/server/identity.go same: i == nil | the database keeps no pipeline without its identity
 change internal/store/migrations/0010_connections.sql | alter table connections enable row level security, force row level security; | alter table connections enable row level security; | TestEveryTableIsProtected
-change internal/store/migrate.go | grant delete on members, connections, connection_checks, copies to USER; | grant delete, update on members, connections, connection_checks, copies to USER; | TestConnectionsOfTwoOrganisations
+change internal/store/migrate.go | grant delete on members, connections, connection_checks, copies, webhook_secrets, messages to USER; | grant delete, update on members, connections, connection_checks, copies, webhook_secrets, messages to USER; | TestConnectionsOfTwoOrganisations
 change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Connection, p.Kind, p.Address) | TestSealedTokenOpensInOnePlace
 change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Organisation, p.Kind, p.Address) | TestSealedTokenOpensInOnePlace
 change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Organisation, p.Connection, p.Kind) | TestSealedTokenOpensInOnePlace
 change internal/store/migrations/0011_copies.sql | alter table copies enable row level security, force row level security; | alter table copies enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0011_copies.sql | alter table connection_checks enable row level security, force row level security; | alter table connection_checks enable row level security; | TestEveryTableIsProtected
 change internal/connector/gitlab.go | http.ErrUseLastResponse | nil | TestGitLab
+change internal/store/migrations/0012_messages.sql | alter table webhook_secrets enable row level security, force row level security; | alter table webhook_secrets enable row level security; | TestEveryTableIsProtected
+change internal/store/migrations/0012_messages.sql | alter table messages enable row level security, force row level security; | alter table messages enable row level security; | TestEveryTableIsProtected
+change internal/connector/message.go | mac.Write([]byte(e.id + "." + e.time + ".")) | mac.Write([]byte("m-1." + e.time + ".")) | TestFalseMessages
+change internal/connector/message.go | mac.Write([]byte(e.id + "." + e.time + ".")) | mac.Write([]byte(e.id + ".1800000000.")) | TestFalseMessages
+change internal/server/messages.go | p.Address = "messages to UCG" |  | TestSecretsHaveTheirPlace
+change internal/server/messages.go | list[i].Tries++ |  | TestTriesOfAMessage
+accept internal/connector/message.go Event: json.Unmarshal(body, &k) != nil | without JSON there is no kind, and the next check refuses that
+accept internal/store/message.go AddMessage: !fresh | saves looking for old messages when nothing was added
+accept internal/server/messages.go receive: !connectionID.MatchString(id) | UCG made each ID that it knows, so another form is never known
+accept internal/server/messages.go readMessages: ctx.Err() != nil | without it, the next question fails at once, before it is sent
+accept internal/server/messages.go hook: i < 0 | the store deletes the secret of a connection together with it

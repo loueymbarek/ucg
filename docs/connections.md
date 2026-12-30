@@ -23,6 +23,9 @@ A connection lets UCG ask GitLab or GitHub about projects and runs. It needs a t
 | `GET /api/v1/integrations/<ID>/repositories` | owner, security admin | The projects that the token can see |
 | `GET /api/v1/integrations/<ID>/repositories/<project ID>` | owner, security admin | Pipeline file, branch rules and runners |
 | `GET /api/v1/integrations/<ID>/repositories/<project ID>/runs` | owner, security admin | The runs with their jobs |
+| `POST /api/v1/integrations/<ID>/webhook` | owner | Make a secret for messages (see below) |
+| `DELETE /api/v1/integrations/<ID>/webhook` | owner | Accept no messages any more |
+| `GET /api/v1/integrations/<ID>/messages` | owner, security admin | The last messages, the newest first |
 | `GET /api/v1/capabilities` | everybody who is signed in | What UCG can do with each CI system, what is missing, and when it was tested |
 
 The two lists give the highest ID first. `?limit=` is 1 to 100, and `?before=<ID>` gives the next part.
@@ -62,6 +65,34 @@ A copy that stops leaves the old one of the project it was reading. A problem of
 have 8 MB of data; then the oldest runs are missing. `detail` says what is not there.
 When the policy has expired, UCG asks nothing.
 
+## Messages from GitLab
+
+With messages, UCG knows about a run some seconds after it begins or ends. Without them it still copies every 15 minutes.
+
+UCG takes messages only from GitLab, not yet from GitHub.
+
+1. An owner calls `POST /api/v1/integrations/<ID>/webhook`. The answer has an address and a secret. **UCG shows the secret only this one time.**
+2. In GitLab: project, Settings, Webhooks, new webhook. Enter the address. Enter the secret as the **signing token**, not as the "secret token". Choose
+   **pipeline events** and **job events**. GitLab must trust the certificate of UCG, and may need the permission to send to your network.
+
+UCG refuses a message (`MESSAGE_REFUSED`) without a good signature, with the secret of another connection, or with a time more than 5 minutes away from
+its own. So both computers need the right time. The same message again gets the answer `known`, and nothing happens.
+
+UCG believes nothing in a message. It takes the number of the run and asks GitLab. More than 300 messages of a connection in a minute (`TOO_MANY_MESSAGES`), or
+one with more than 1 MB (`TOO_LARGE`), or with a body that needs more than 5 seconds, are refused; the next copy has their runs.
+
+| Status of a message | Meaning |
+|---|---|
+| `waiting` | UCG asks soon, or again at `next_try` |
+| `done` | UCG has the run as GitLab shows it. `detail` says when jobs are missing |
+| `ignored` | Another kind of message, a project that is not in the policy or not copied yet, a run that did not change for 30 days, or a project with too much data |
+| `failed` | It did not work 5 times; `detail` says why. The next copy tries again |
+| `not_understood` | The signature is good, but UCG cannot read it |
+
+The list has the last 7 days, and at most about 5000 messages. When UCG was not reachable, GitLab waits before it sends again, up to a day after many failures.
+
+A new secret ends the old one at once: enter it in GitLab, too. Disconnecting deletes the secret.
+
 ## Disconnect
 
 UCG stops its requests at once. The copied data stays readable until the rest of the connection is deleted (see below).
@@ -82,7 +113,7 @@ ucg-server connection key -config server.json -organisation demo
 
 Then restart the server. Without this key releases still work, but nobody can add a connection.
 
-To replace the key: move the file away, run the command, restart, and enter each token again.
+To replace the key: move the file away, run the command, restart, enter each token again, and make each secret for messages again. `messages_since` is missing for a connection whose secret does not open.
 
 ## What this does not protect
 
@@ -96,4 +127,6 @@ To replace the key: move the file away, run the command, restart, and enter each
 - Everything that GitLab says is believed. A person who controls that GitLab can tell UCG anything.
 - UCG refuses an answer that repeats the token as it is, but a hostile GitLab could hide it in another form, and it would be saved.
 - Branch rules were tested with GitLab CE only. When UCG cannot be sure, `rules_known` is false, or it says that somebody can push.
+- Somebody who has the secret for messages can make UCG ask GitLab more often, up to the limit. They cannot change what UCG says about a run.
+- The list of messages is not in the audit record, like the copies.
 - UCG checks the scopes of a token, not what its person can do in GitLab.

@@ -415,11 +415,11 @@ func TestStatusBeforeTheFirstCopyAndAfterThePolicy(t *testing.T) {
 		t.Error(check)
 	}
 	good := store.Check{Connection: "c1", Status: working, Checked: time.Now()}
-	if v := x.s.showConnection(o, x.store.connections[0], good); v.Status != working {
+	if v := x.s.showConnection(o, x.store.connections[0], known{checks: map[string]store.Check{good.Connection: good}}); v.Status != working {
 		t.Error(v)
 	}
 	o.Rules.Expires = time.Now().Add(-time.Second)
-	if v := x.s.showConnection(o, x.store.connections[0], good); v.Status != policyEnded {
+	if v := x.s.showConnection(o, x.store.connections[0], known{checks: map[string]store.Check{good.Connection: good}}); v.Status != policyEnded {
 		t.Error(v)
 	}
 }

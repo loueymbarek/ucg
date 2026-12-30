@@ -171,11 +171,11 @@ func TestEveryTableIsProtected(t *testing.T) {
 	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	must(t, err)
 	want := []string{"audit_events true true true", "connection_checks true true true", "connections true true true", "copies true true true", "gateways true true true",
-		"members true true true",
+		"members true true true", "messages true true true",
 		"organisations true false false", // the owner lists it; the server user sees one row
 		"releases true true true",
 		"schema_migrations false false false", // no data of an organisation
-		"sessions true true true"}
+		"sessions true true true", "webhook_secrets true true true"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%q", got)
 	}

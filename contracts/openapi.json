@@ -2100,6 +2100,407 @@
      }
     }
    }
+  },
+  "/api/v1/integrations/{id}/webhook": {
+   "post": {
+    "summary": "Make a new secret for the messages of the CI system; it is shown only here, and the one before stops working",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "201": {
+      "description": "What to enter in the CI system",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "address",
+          "secret",
+          "note"
+         ],
+         "properties": {
+          "address": {
+           "type": "string",
+           "description": "Where the CI system sends its messages"
+          },
+          "secret": {
+           "type": "string",
+           "description": "The signing token"
+          },
+          "note": {
+           "type": "string"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "The server has no key for tokens, or UCG takes no messages of this CI system",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "Accept no messages for this connection any more",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The connection",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Integration"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/integrations/{id}/messages": {
+   "get": {
+    "summary": "List the last messages of the CI system and what happened to them, the newest first",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "name": "before",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The messages",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "messages"
+         ],
+         "properties": {
+          "messages": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Message"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/webhooks/gitlab/{id}": {
+   "post": {
+    "summary": "Take a signed message of GitLab. UCG only learns from it that it must ask GitLab about a run",
+    "security": [],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The connection"
+     },
+     {
+      "name": "webhook-id",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The same for a message that is sent again"
+     },
+     {
+      "name": "webhook-timestamp",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Seconds since 1970, not more than 5 minutes away"
+     },
+     {
+      "name": "webhook-signature",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "v1, and the HMAC-SHA256 of ID, time and body, joined with dots, in base64"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "UCG saved the message",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "message"
+         ],
+         "properties": {
+          "message": {
+           "type": "string",
+           "enum": [
+            "accepted",
+            "known"
+           ],
+           "description": "known: UCG had it before, and nothing happened"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No good signature, too old, or no such connection",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Larger than 1 MB, or too slow",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Too many messages",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -2172,7 +2573,9 @@
          "NO_TOKEN_KEY",
          "CONNECTION_CONFLICT",
          "POLICY_EXPIRED",
-         "TOKEN_REFUSED"
+         "TOKEN_REFUSED",
+         "MESSAGE_REFUSED",
+         "TOO_MANY_MESSAGES"
         ]
        },
        "message": {
@@ -2822,6 +3225,11 @@
      },
      "copied": {
       "type": "string"
+     },
+     "messages_since": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the secret for messages was made; missing when UCG accepts no messages"
      }
     },
     "additionalProperties": false
@@ -3104,6 +3512,60 @@
       "items": {
        "$ref": "#/components/schemas/Job"
       }
+     }
+    },
+    "additionalProperties": false
+   },
+   "Message": {
+    "type": "object",
+    "required": [
+     "id",
+     "received",
+     "sent",
+     "kind",
+     "status",
+     "tries"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "received": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "sent": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "waiting",
+       "done",
+       "ignored",
+       "failed",
+       "not_understood"
+      ]
+     },
+     "tries": {
+      "type": "integer"
+     },
+     "next_try": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "detail": {
+      "type": "string"
      }
     },
     "additionalProperties": false

@@ -3,8 +3,14 @@
 package lab
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -12,6 +18,7 @@ import (
 	"time"
 
 	"guardian/internal/connector"
+	"guardian/internal/store"
 )
 
 // scripts/pipelines-e2e.sh runs this with a real GitLab. UCG_REAL_GITLAB is a file with its address, its CA, a token
@@ -88,9 +95,105 @@ func TestRealGitLab(t *testing.T) {
 	if s.read(t, c.ID+"/repositories", &list); !slices.ContainsFunc(list.Repositories, func(r connector.Repository) bool { return r.ID == real.Project && r.Name == real.Path }) {
 		t.Error(list)
 	}
+	secret := realMessages(t, s, c.ID, real.Address, real.CA, real.Writes, real.Project)
 	s.owner.integration("DELETE", connectionsAPI+"/"+c.ID, "", 200)
 	time.Sleep(time.Second)
-	if everything := dump(t, s.Lab) + s.log.String(); strings.Contains(everything, real.Reads) || strings.Contains(everything, real.Writes) {
-		t.Error("a token is in the log or the database")
+	if everything := dump(t, s.Lab) + s.log.String(); strings.Contains(everything, real.Reads) || strings.Contains(everything, real.Writes) || strings.Contains(everything, secret[6:]) {
+		t.Error("a token or a secret is in the log or the database")
 	}
+}
+
+// realMessages lets GitLab send signed messages about a new pipeline, and one of them again.
+func realMessages(t *testing.T, s *copying, id, address, ca, token, project string) (secret string) {
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(ca))
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	gitlab := func(method, path string, body, into any) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		r, err := http.NewRequest(method, address+"/api/v4/"+path, bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("PRIVATE-TOKEN", token)
+		r.Header.Set("Content-Type", "application/json")
+		res, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		text, _ := io.ReadAll(res.Body)
+		if res.StatusCode >= 300 || into != nil && json.Unmarshal(text, into) != nil {
+			t.Fatalf("%s %s: %d %.500s", method, path, res.StatusCode, text)
+		}
+	}
+	gitlab("PUT", "application/settings", map[string]any{"allow_local_requests_from_web_hooks_and_services": true}, nil)
+	h := s.webhook(t, id)
+	where := s.Web.URL + "/api/v1/webhooks/gitlab/" + id // the lab has no address of its own
+	var hook struct {
+		ID     int
+		Signed bool `json:"signing_token_present"`
+	}
+	// GitLab does not know the CA of the lab, so it does not check the certificate here.
+	gitlab("POST", "projects/"+project+"/hooks", map[string]any{"url": where, "signing_token": h.Secret, "pipeline_events": true, "job_events": true, "log_successful_deliveries": true, "push_events": false, "enable_ssl_verification": false}, &hook)
+	hooks := fmt.Sprint("projects/", project, "/hooks/", hook.ID)
+	defer gitlab("DELETE", hooks, nil, nil)
+	if !hook.Signed {
+		t.Fatal("GitLab did not take the signing token")
+	}
+	var run struct{ ID int }
+	gitlab("POST", "projects/"+project+"/pipeline", map[string]any{"ref": "main"}, &run)
+	defer gitlab("DELETE", fmt.Sprint("projects/", project, "/pipelines/", run.ID), nil, nil)
+	gitlab("POST", fmt.Sprint("projects/", project, "/pipelines/", run.ID, "/cancel"), nil, nil)
+	state := ""
+	for range 60 {
+		var got runsAnswer
+		s.read(t, id+"/repositories/"+project+"/runs?limit=1", &got)
+		if state = fmt.Sprint(got.Runs[0].Run.ID, " ", got.Runs[0].Run.State); state == fmt.Sprint(run.ID, " cancelled") {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if state != fmt.Sprint(run.ID, " cancelled") {
+		t.Fatalf("UCG has %s, GitLab has %d; %+v", state, run.ID, s.messages(t, id))
+	}
+	list := s.messages(t, id)
+	for range 60 { // GitLab sends those about the pipeline after those about its jobs
+		if list = s.handled(t, id); slices.ContainsFunc(list, func(m store.Message) bool { return m.Kind == "pipeline" }) {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	t.Logf("%d messages: %+v", len(list), list)
+	kinds := map[string]bool{}
+	for _, m := range list {
+		if kinds[m.Kind] = true; m.Run != fmt.Sprint(run.ID) || m.Status == "failed" || m.Status == "not_understood" {
+			t.Errorf("%+v", m)
+		}
+	}
+	if !kinds["pipeline"] || !kinds["build"] {
+		t.Error("kinds:", kinds)
+	}
+	var sent []struct {
+		ID     int
+		Status string `json:"response_status"`
+	}
+	for range 90 { // GitLab writes its own list a little later
+		if gitlab("GET", hooks+"/events", nil, &sent); len(sent) > 0 {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if len(sent) == 0 || sent[0].Status != "202" {
+		t.Fatalf("GitLab says %+v", sent)
+	}
+	time.Sleep(2 * time.Second)
+	before := len(s.messages(t, id))
+	gitlab("POST", fmt.Sprint(hooks, "/events/", sent[0].ID, "/resend"), nil, nil)
+	time.Sleep(2 * time.Second)
+	if after := len(s.messages(t, id)); after != before {
+		t.Error("a message that GitLab sent again counts twice:", before, after)
+	}
+	return h.Secret
 }

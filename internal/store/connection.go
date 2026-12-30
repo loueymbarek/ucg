@@ -139,7 +139,12 @@ func (o *Organisation) RemoveConnection(ctx context.Context, by By, id string, n
 		}
 		c.Removed = exact(now)
 		return &event{Type: "connection_removed", Connection: c.change(by)}, nil
-	}, func(ctx context.Context, tx pgx.Tx, _ uint64) error { return o.setConnection(ctx, tx, c) })
+	}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		if _, err := tx.Exec(ctx, deleteWebhook, id); err != nil {
+			return err
+		}
+		return o.setConnection(ctx, tx, c)
+	})
 }
 
 // used returns a connection that was not removed, for a person who may change it.
@@ -158,14 +163,17 @@ func (o *Organisation) used(by By, id string) (Connection, error) {
 func (o *Organisation) DeleteConnections(ctx context.Context, before time.Time) (n int, err error) {
 	for {
 		id := ""
-		for more := true; more; { // first the copies, in small steps
+		for more := true; more; { // first the copies and messages, in small steps
 			err := o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) (err error) {
 				for _, c := range o.admin.connections {
 					if id == "" && !c.Removed.IsZero() && c.Removed.Before(before) {
 						id = c.ID
 					}
 				}
-				more, err = deleteSome(ctx, tx, "connection = $1", id)
+				if more, err = deleteSome(ctx, tx, "copies", "connection = $1", id); err != nil || more {
+					return err
+				}
+				more, err = deleteSome(ctx, tx, "messages", "connection = $1", id)
 				return err
 			})
 			if err != nil {
@@ -179,7 +187,7 @@ func (o *Organisation) DeleteConnections(ctx context.Context, before time.Time) 
 			c := o.admin.connections[id] // a removed one stays removed, and only this function deletes it
 			return &event{Type: "connection_deleted", Connection: c.Connection.change(By{})}, nil
 		}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
-			for _, q := range []string{"delete from copies where connection = $1", "delete from connection_checks where connection = $1", deleteConnection} {
+			for _, q := range []string{"delete from copies where connection = $1", "delete from messages where connection = $1", "delete from connection_checks where connection = $1", deleteConnection} {
 				if _, err := tx.Exec(ctx, q, id); err != nil {
 					return err
 				}

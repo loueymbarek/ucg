@@ -101,6 +101,7 @@ type Server struct {
 	flows         *flows
 	trusted       map[string]trusted // by issuer and audience
 	syncs         *syncs
+	inbox         *inbox
 	recorded      sync.Map // key ID to the PipelineKey that the audit record has
 }
 
@@ -115,7 +116,7 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Organisations) == 0 {
 		return nil, errors.New("server: at least one organisation is required")
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, trusted: map[string]trusted{}, wait: turnWait, syncs: newSyncs()}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, trusted: map[string]trusted{}, wait: turnWait, syncs: newSyncs(), inbox: newInbox()}
 	keys, grantKeys := map[string]string{}, map[string]bool{}
 	for _, o := range cfg.Organisations {
 		if len(o.SigningKey) == ed25519.PrivateKeySize {
@@ -216,7 +217,11 @@ func (s *Server) ServeHTTP(plain http.ResponseWriter, r *http.Request) {
 			s.cfg.Log.Warn("error answer", "correlation_id", w.number, "status", w.status, "code", w.code, "reason", short(w.reason), "method", short(r.Method), "path", short(place(r)))
 		}
 	}()
-	r.Body = http.MaxBytesReader(plain, r.Body, maxBody)
+	most := int64(maxBody)
+	if strings.HasPrefix(r.URL.Path, messagesPath) {
+		most = maxMessage
+	}
+	r.Body = http.MaxBytesReader(plain, r.Body, most)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	s.mux.ServeHTTP(w, r)

@@ -292,7 +292,7 @@ if has gitlab; then
     gl "projects/$project/pipelines/$id/jobs?include_retried=true&per_page=100" | jq --argjson run "$(gl "projects/$project/pipelines/$id")" '{ID: ($run.id | tostring), Status: $run.status, Jobs: (sort_by(.id) | map({ID: (.id | tostring), Name: .name, Status: .status}))}'
   done | jq -s --arg a "https://localhost:$gl_port" --rawfile ca $gl_ca --arg r "$reads" --arg w "$token" --arg p "$project" --arg n "$path" '{Address: $a, CA: $ca, Reads: $r, Writes: $w, Project: $p, Path: $n, Runs: .}' > "$work/real.json"
   UCG_REAL_GITLAB=$work/real.json go test -count=1 -run '^TestRealGitLab$' -v ./internal/lab > "$work/real.log" 2>&1 && grep -q '^--- PASS: TestRealGitLab' "$work/real.log" || { cat "$work/real.log"; fail "the connection to GitLab"; }
-  echo "ok: a connection copied $(jq '.Runs | length' "$work/real.json") runs like GitLab shows them, twice without doubles; a token that can write is refused"
+  echo "ok: a connection copied $(jq '.Runs | length' "$work/real.json") runs like GitLab shows them, twice without doubles; its signed messages work, one sent again counts once; a token that can write is refused"
 fi
 
 for s in "${keyed[@]}"; do ! grep -qF "${key[$s]}" "$work"/log-* "$work/server.log" "$work/gateway.log" || fail "the key of $s is in a log"; done

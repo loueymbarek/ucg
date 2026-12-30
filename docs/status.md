@@ -27,6 +27,7 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). Rights come from roles |
 | FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals: see FR-145 |
 | FR-145 approvals | Done and tested: one or two people, nobody approves their own release, with roles and environments ([approvals.md](approvals.md)). No page and no message to people yet |
+| FR-007, SEC-003 messages from CI systems | Done and tested with GitLab CE 19.7.0: only signed ones, each counts once, and they are only hints ([connections.md](connections.md)). GitHub: task 2.7. Inside UCG they wait in PostgreSQL, not in NATS (ADR-0036) |
 | FR-020 connections, FR-027, FR-028 | Done for GitLab: tokens are encrypted, checked, replaced and deleted, and never shown ([connections.md](connections.md)). GitHub: UCG only keeps the token |
 | FR-022, 026 GitLab: projects, runs, jobs, runners, branch rules | Done and tested with GitLab CE 19.7.0. Only a copy: decisions do not use it yet |
 | FR-025 what each CI system can do | Done: `GET /api/v1/capabilities`; GitLab says "yes" but for events, the others "planned" |
@@ -71,6 +72,8 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 - Somebody who controls the running server can read the tokens of connections ([connections.md](connections.md)).
 - The copies from a CI system are not protected by the audit record, and one connection can fill 5000 projects and 1000 runs for each
   project of the policy.
+- Somebody who knows the address for messages can send many false ones. They cost no question to the database, but some work, a line in the log each, and with 80 in a second
+  they can keep true messages of that connection out. There is no limit for each sender. The copy every 15 minutes still works.
 - Vault passwords are fixed ones. The vault does not make a new one for each deployment yet.
 - A deployment program that prints a part of the password, or another form of it such as base64, leaves that in
   the gateway's log.

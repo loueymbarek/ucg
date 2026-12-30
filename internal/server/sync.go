@@ -66,9 +66,10 @@ type syncs struct {
 }
 
 type job struct {
-	of    string // the organisation
+	of    string // whose limit it uses
 	began time.Time
 	due   time.Time
+	pause time.Time          // no messages before
 	stop  context.CancelFunc // nil when it does not run
 }
 
@@ -127,6 +128,28 @@ func (q *syncs) begin(ctx context.Context, of, id string, now time.Time) (contex
 	return ctx, j
 }
 
+// beginMessages returns a context when nothing else asks this connection now. A copy handles the messages itself, so
+// an old answer never replaces a newer one. Long copies do not use up the limit for messages.
+func (q *syncs) beginMessages(ctx context.Context, of, id string, now time.Time) (context.Context, *job) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	j := q.jobs[id]
+	if of += "/messages"; j == nil || j.stop != nil || now.Before(j.pause) || q.busy[of] >= syncsAtOnce { // nil: its first copy comes now
+		return nil, nil
+	}
+	q.busy[of]++
+	j.of = of
+	ctx, j.stop = context.WithTimeout(ctx, messagesWorkLimit)
+	return ctx, j
+}
+
+// rest stops the work on messages for a while. Otherwise the loop would come back at once, for ever.
+func (q *syncs) rest(j *job, until time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	j.pause = until
+}
+
 func (q *syncs) end(j *job) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -142,14 +165,31 @@ func (s *Server) Sync(ctx context.Context) {
 	defer running.Wait()
 	for ctx.Err() == nil {
 		for _, o := range s.organisations {
-			for _, c := range s.due(ctx, o) {
+			list := s.due(ctx, o)
+			var told map[string]bool // those with messages
+			if len(list) > 0 {
+				var err error
+				if told, err = o.Store.ConnectionsWithMessages(ctx, s.now()); err != nil {
+					s.cfg.Log.Error("cannot read the messages", "organisation", o.name, "error", err)
+				}
+			}
+			for _, c := range list {
+				work := func(ctx context.Context, _ *job) { s.syncOne(ctx, o, c) }
 				own, j := s.syncs.begin(ctx, o.name, c.ID, s.now())
+				if j == nil && told[c.ID] {
+					work = func(ctx context.Context, j *job) {
+						if !s.onlyMessages(ctx, o, c) {
+							s.syncs.rest(j, s.now().Add(syncGap))
+						}
+					}
+					own, j = s.syncs.beginMessages(ctx, o.name, c.ID, s.now())
+				}
 				if j == nil {
 					continue
 				}
 				running.Go(func() {
 					defer s.syncs.end(j)
-					s.syncOne(own, o, c)
+					work(own, j)
 				})
 			}
 		}
@@ -225,6 +265,16 @@ func verdict(err error) (status, detail string) {
 	return notReachable, "UCG could not save the copy; see the log of the server" // the text could say something about the database
 }
 
+// again reads a connection again: after begin, removing it stops the requests.
+func (s *Server) again(ctx context.Context, o *organisation, c store.Connection) (store.Connection, bool) {
+	list, err := o.Store.Connections(ctx)
+	i := slices.IndexFunc(list, func(x store.Connection) bool { return x.ID == c.ID && x.Removed.IsZero() })
+	if err != nil || i < 0 {
+		return c, false
+	}
+	return list[i], true
+}
+
 // syncOne asks one CI system. Whatever happens here, releases go on.
 func (s *Server) syncOne(ctx context.Context, o *organisation, c store.Connection) {
 	var copied time.Time
@@ -236,13 +286,10 @@ func (s *Server) syncOne(ctx context.Context, o *organisation, c store.Connectio
 			}
 		}
 	}()
-	// Read it again: from here on, removing it stops the requests.
-	list, err := o.Store.Connections(ctx)
-	i := slices.IndexFunc(list, func(x store.Connection) bool { return x.ID == c.ID && x.Removed.IsZero() })
-	if err != nil || i < 0 {
+	c, ok := s.again(ctx, o, c)
+	if !ok {
 		return
 	}
-	c = list[i]
 	ci, ok := s.connect(o, c)
 	if !ok {
 		return // the list shows needs_token
@@ -346,6 +393,7 @@ func (s *Server) copy(ctx context.Context, o *organisation, c store.Connection, 
 	var problem error
 	rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
 	for _, id := range ids {
+		s.readMessages(ctx, o, c, ci, false) // so that they do not wait for a long copy
 		more, err := s.copyRepository(ctx, o, c, ci, id, wanted[id])
 		if errors.Is(err, connector.ErrAnswer) || errors.Is(err, connector.ErrUnreachable) {
 			problem = fmt.Errorf("project %s: %w", id, err)
@@ -488,7 +536,7 @@ func (s *Server) copyRuns(ctx context.Context, o *organisation, c store.Connecti
 				}
 				continue
 			}
-			found, complete, err := readAll(maxJobs, func(j connector.Job) string { return j.ID }, func(page string) (connector.Page[connector.Job], error) { return ci.Jobs(ctx, id, r.ID, page) })
+			found, complete, err := readJobs(ctx, ci, id, r.ID)
 			if errors.Is(err, connector.ErrForbidden) || errors.Is(err, connector.ErrNotFound) { // not found: perhaps deleted meanwhile
 				if hidden = true; there {
 					add(asCopy(copyRun, r.ID, saved[r.ID]), kept)
@@ -501,7 +549,7 @@ func (s *Server) copyRuns(ctx context.Context, o *organisation, c store.Connecti
 			if !complete {
 				gap("the run " + r.ID + " has more than 200 jobs")
 			}
-			kept = asCopy(copyJobs, r.ID, append([]connector.Job{}, found...))
+			kept = asCopy(copyJobs, r.ID, found)
 		}
 		add(asCopy(copyRun, r.ID, r), kept)
 	}
