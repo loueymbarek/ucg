@@ -29,7 +29,8 @@ there only after a test with the real system. Print or save a `connector.Token` 
 handles them, `internal/store/message.go` keeps them. They are hints only. A new CI system needs its own form in `connector.Open`.
 2.7 is built: GitHub with an App (ADR-0037). `internal/connector/github.go` asks, `client.go` is common for all, `githubtest` is a GitHub for tests.
 **Next:** 2.8, when the owner asks for it.
-**Open problems:** a hanging network between server and database was not tested on real machines.
+**Open problems:** the job `github` is red until the owner sets the four values of the test App (names in `.github/workflows/check.yml`).
+It must pass before 2.8 uses data of GitHub; then change its line in `connector.Systems`, `docs/status.md` and `docs/connections.md`. Also: a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints
 much less. Tests need `UCG_TEST_DATABASE`; each test makes its own database.
 `./scripts/keycloak-e2e.sh` is not in `check.sh`: run it after a change of the sign-in.
