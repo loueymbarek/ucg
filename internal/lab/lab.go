@@ -89,6 +89,7 @@ type Lab struct {
 	PolicyKey  ed25519.PrivateKey             // signs the policies of both organisations
 	Signed     map[string][]byte              // the signed policy of each organisation
 	Now        func() time.Time               // of the server; nil is the real time
+	Connector  server.Connect                 // of the server; nil is the real one
 	signed     string                         // the policies that are in Signed
 	SignIn     map[string]signin.Config       // of each organisation whose people can sign in
 	Log        *slog.Logger                   // of the server
@@ -225,7 +226,7 @@ func (l *Lab) StartServer() (err error) {
 		return err
 	}
 	l.Web = httptest.NewUnstartedServer(nil)
-	if l.Server, err = server.New(server.Config{Organisations: organisations, Keys: l.Keys, Now: l.Now, Log: l.Log, Address: "https://" + l.Web.Listener.Addr().String()}); err != nil {
+	if l.Server, err = server.New(server.Config{Organisations: organisations, Keys: l.Keys, Now: l.Now, Log: l.Log, Connector: l.Connector, Address: "https://" + l.Web.Listener.Addr().String()}); err != nil {
 		l.Web.Listener.Close()
 		return err
 	}

@@ -382,7 +382,7 @@ func TestCleanText(t *testing.T) {
 	if got := clean("a\x00b\x1b[2J\xff" + strings.Repeat("é", 600)); strings.ContainsAny(got, "\x00\x1b") || strings.Contains(got, "\xff") || len([]rune(got)) != maxText+3 {
 		t.Errorf("%q", got)
 	}
-	if fmt.Sprintf("%v %+v", NewGitLab("https://a.example", hide(gitlabtest.Token), nil, nil), &gitLab{token: hide(gitlabtest.Token)}) == "" || strings.Contains(fmt.Sprintf("%+v", &gitLab{token: hide(gitlabtest.Token)}), "CANARY") {
+	if fmt.Sprintf("%v %+v", NewGitLab("https://a.example", hide(gitlabtest.Token), nil, nil), &gitLab{api{token: hide(gitlabtest.Token)}}) == "" || strings.Contains(fmt.Sprintf("%+v", &gitLab{api{token: hide(gitlabtest.Token)}}), "CANARY") {
 		t.Error("a connector shows its token")
 	}
 }

@@ -34,6 +34,7 @@ const (
 	maxNewRuns      = 200  // of one repository in one copy; each needs a request for its jobs
 	maxJobs         = 200  // of one run
 	maxRunners      = 500
+	maxWorkflows    = 200
 )
 
 // The status of a connection.
@@ -227,12 +228,13 @@ func (s *Server) connect(o *organisation, c store.Connection) (connector.Connect
 	if err != nil {
 		return nil, false
 	}
-	return connector.New(kind, address, token, roots(o.Rules.CISystems[c.CISystem]), func() error {
+	ci := s.cfg.Connector(kind, address, token, roots(o.Rules.CISystems[c.CISystem]), func() error {
 		if o.Rules.Expired(s.now()) {
 			return errExpired
 		}
 		return nil
-	}), true
+	})
+	return ci, ci != nil // nil: the token has not the form for this kind
 }
 
 var errExpired = errors.New("the signed policy has expired")
@@ -449,9 +451,12 @@ func (s *Server) copyRepository(ctx context.Context, o *organisation, c store.Co
 		return false
 	}
 	var list []store.Copy
-	files, _, err := readAll(1, func(w connector.Workflow) string { return w.ID }, func(page string) (connector.Page[connector.Workflow], error) { return ci.Workflows(ctx, id, page) })
-	if err != nil && !skip(err, "the pipeline file") {
+	files, complete, err := readAll(maxWorkflows, func(w connector.Workflow) string { return w.ID }, func(page string) (connector.Page[connector.Workflow], error) { return ci.Workflows(ctx, id, page) })
+	if err != nil && !skip(err, "the pipeline files") {
 		return nil, err
+	}
+	if err == nil && !complete {
+		gap("there are more than 200 pipeline files")
 	}
 	for _, w := range files {
 		list = append(list, asCopy(copyWorkflow, w.ID, w))

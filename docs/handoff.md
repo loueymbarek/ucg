@@ -27,7 +27,8 @@ there only after a test with the real system. Print or save a `connector.Token` 
 `internal/store/copy.go` saves. `gitlabtest` is a GitLab for tests. The copies are no evidence: 2.8 must ask GitLab itself.
 2.6 is built: signed messages of GitLab (ADR-0036, no NATS). `internal/connector/message.go` checks them, `internal/server/messages.go` takes and
 handles them, `internal/store/message.go` keeps them. They are hints only. A new CI system needs its own form in `connector.Open`.
-**Next:** 2.7, when the owner asks for it.
+2.7 is built: GitHub with an App (ADR-0037). `internal/connector/github.go` asks, `client.go` is common for all, `githubtest` is a GitHub for tests.
+**Next:** 2.8, when the owner asks for it.
 **Open problems:** a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints
 much less. Tests need `UCG_TEST_DATABASE`; each test makes its own database.

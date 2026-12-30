@@ -1,23 +1,22 @@
 # Connections to CI systems
 
-A connection lets UCG ask GitLab or GitHub about projects and runs. It needs a token that **can only read**.
+A connection lets UCG ask GitLab or GitHub about projects and runs. It needs a token, or for GitHub an App, that **can only read**.
 
-**GitLab works** (tested with GitLab CE 19.7.0). For GitHub, UCG only keeps the token, and the connection says `not_checked`; the calls come with task
-2.7. **Decisions about releases do not use this data yet** (task 2.8), and never wait for it.
+**GitLab was tested with GitLab CE 19.7.0. GitHub was not yet tested with the real GitHub.** **Decisions about releases do not use this data yet** (task 2.8), and never wait for it.
 
 ## Add one
 
 1. The CI system must be in `ci_systems` of the [signed policy](identity.md), with `"type": "gitlab"` or `"type": "github"`. The policy alone decides where the token goes:
    to the `issuer` of a GitLab, or to `api.github.com`. Somebody who steals the session of an owner cannot send it elsewhere.
-2. Make a token in GitLab or GitHub: only reading, only the projects that UCG needs, and with an end date. In GitLab: an access token with only
-   the scope `read_api`. With the role Reporter UCG sees everything but the runners; those need Maintainer.
+2. In GitLab, make an access token: only the scope `read_api`, only the projects that UCG needs, and with an end date. With the role Reporter UCG sees everything
+   but the runners; those need Maintainer. For GitHub see [below](#an-app-for-github).
 3. An owner sends it, with the session cookie of the browser. There is no page for it yet.
 
 | Call | Who | Meaning |
 |---|---|---|
-| `POST /api/v1/integrations` | owner | `{"name":"main","ci_system":"<name in the policy>","token":"..."}` |
+| `POST /api/v1/integrations` | owner | `{"name":"main","ci_system":"<name in the policy>","token":"..."}`, for GitHub `"app"` in place of `"token"` |
 | `GET /api/v1/integrations` | owner, security admin | List them. The token is never shown |
-| `PUT /api/v1/integrations/<ID>/token` | owner | `{"token":"..."}` replaces the token |
+| `PUT /api/v1/integrations/<ID>/token` | owner | `{"token":"..."}` or `{"app":{...}}` replaces it |
 | `DELETE /api/v1/integrations/<ID>` | owner | Disconnect |
 | `POST /api/v1/integrations/<ID>/sync` | owner | Copy soon, but at most once in a minute |
 | `GET /api/v1/integrations/<ID>/repositories` | owner, security admin | The projects that the token can see |
@@ -29,6 +28,20 @@ A connection lets UCG ask GitLab or GitHub about projects and runs. It needs a t
 | `GET /api/v1/capabilities` | everybody who is signed in | What UCG can do with each CI system, what is missing, and when it was tested |
 
 The two lists give the highest ID first. `?limit=` is 1 to 100, and `?before=<ID>` gives the next part.
+
+### An App for GitHub
+
+1. In GitHub: Settings (of your organisation, or your own), Developer settings, GitHub Apps, New GitHub App. Give it a name and any homepage address. Turn off "Active" under Webhook for now.
+2. Repository permissions: **Actions: read-only** and **Administration: read-only**. GitHub adds Metadata: read-only. Nothing else. Without Administration, UCG does not see runners
+   and branch protection. Choose "Only on this account", and create it. Note the **App ID**.
+3. Under "Private keys", generate one. The browser saves a file. It is a password: give it only to UCG, then delete the file.
+4. "Install App": choose **only the repositories that UCG needs**. The number at the end of the address of the next page is the **installation ID**.
+5. An owner sends `{"name":"main","ci_system":"<name>","app":{"app_id":"...","installation_id":"...","private_key":"<the whole file>"}}`. In JSON each line break of the file is `\n`;
+   `jq -Rs . <file>` writes it so.
+
+To replace the key: generate a second one, send it with `PUT .../token`, and delete the old one in GitHub. More in [ADR-0037](adr/0037-github-connection.md).
+
+What follows is the same for GitHub, unless it says something else.
 
 UCG asks GitLab about a new token before it saves it. A token that GitLab refuses, or that can write, is not saved (`TOKEN_REFUSED`). When
 GitLab does not answer in 10 seconds or has a problem, the token is saved without this check. UCG then checks it before it copies anything. If it can
@@ -56,7 +69,7 @@ Every 15 minutes, or when an owner asks:
 
 - the ID, name, main branch and visibility of each project that the token can see (at most 5000),
 - only for projects in `pipelines` of the signed policy: the runs that changed in the last 30 days (at most 1000), their jobs (at most 200 of each run),
-  the runners, the pipeline file, and the rules of the main branch and of the branches in the policy.
+  the runners, the pipeline files, and the rules of the main branch and of the branches in the policy.
 
 No code, no job logs and no variables. The states are `waiting`, `running`, `succeeded`, `failed`, `cancelled`, `skipped` and
 `unknown`. A word that UCG does not know is `unknown`, never `succeeded`. `native_state` has the word of GitLab.
@@ -65,18 +78,24 @@ A copy that stops leaves the old one of the project it was reading. A problem of
 have 8 MB of data; then the oldest runs are missing. `detail` says what is not there.
 When the policy has expired, UCG asks nothing.
 
-## Messages from GitLab
+For GitHub: a run that was made more than 30 days ago and started again since is missing. Only the runners of the repository itself are there, not those of an
+organisation. `fork` is true for a run with the code of a copy of the repository: a stranger can own it, and its branch can have any name.
+`rules_known` is false when only a ruleset protects a branch, because GitHub does not show UCG who can go around it. `force_push` is never
+false, because GitHub does not show who may do it.
+
+## Messages from the CI system
 
 With messages, UCG knows about a run some seconds after it begins or ends. Without them it still copies every 15 minutes.
-
-UCG takes messages only from GitLab, not yet from GitHub.
 
 1. An owner calls `POST /api/v1/integrations/<ID>/webhook`. The answer has an address and a secret. **UCG shows the secret only this one time.**
 2. In GitLab: project, Settings, Webhooks, new webhook. Enter the address. Enter the secret as the **signing token**, not as the "secret token". Choose
    **pipeline events** and **job events**. GitLab must trust the certificate of UCG, and may need the permission to send to your network.
 
+   In GitHub: the settings of the App. Under Webhook, turn on "Active", and enter the address and the secret. Under "Permissions & events", choose the events
+   **workflow run** and **workflow job**. One App has one address, so use one App for each connection.
+
 UCG refuses a message (`MESSAGE_REFUSED`) without a good signature, with the secret of another connection, or with a time more than 5 minutes away from
-its own. So both computers need the right time. The same message again gets the answer `known`, and nothing happens.
+its own. So both computers need the right time. GitHub signs no time: there UCG checks only the signature, and knows a repeated message by its content. The same message again gets the answer `known`, and nothing happens.
 
 UCG believes nothing in a message. It takes the number of the run and asks GitLab. More than 300 messages of a connection in a minute (`TOO_MANY_MESSAGES`), or
 one with more than 1 MB (`TOO_LARGE`), or with a body that needs more than 5 seconds, are refused; the next copy has their runs.
@@ -125,8 +144,9 @@ To replace the key: move the file away, run the command, restart, enter each tok
 - **The copied data is not in the audit record.** Somebody who can change the database can change it without notice, so
   no decision uses it.
 - Everything that GitLab says is believed. A person who controls that GitLab can tell UCG anything.
-- UCG refuses an answer that repeats the token as it is, but a hostile GitLab could hide it in another form, and it would be saved.
+- UCG refuses an answer that repeats the token, but a hostile GitLab could hide it in another form, and it would be saved.
 - Branch rules were tested with GitLab CE only. When UCG cannot be sure, `rules_known` is false, or it says that somebody can push.
 - Somebody who has the secret for messages can make UCG ask GitLab more often, up to the limit. They cannot change what UCG says about a run.
 - The list of messages is not in the audit record, like the copies.
 - UCG checks the scopes of a token, not what its person can do in GitLab.
+- Somebody with the private key of a GitHub App can read what the App can read, until you delete the key in GitHub.

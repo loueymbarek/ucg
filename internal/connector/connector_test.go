@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"guardian/internal/connector/githubtest"
 	"guardian/internal/policyfile"
 )
 
@@ -27,10 +28,14 @@ func TestAddress(t *testing.T) {
 			t.Error(c.s, kind, got, err)
 		}
 	}
-	if New(GitLab, gitlab, Token{}, nil, nil) == nil || New(GitHub, gitlab, Token{}, nil, nil) != nil || New("", gitlab, Token{}, nil, nil) != nil {
+	hub, err := NewApp("1", "2", githubtest.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if New(GitLab, gitlab, Token{}, nil, nil) == nil || New(GitHub, gitlab, Token{}, nil, nil) != nil || New(GitHub, gitlab, hub, nil, nil) == nil || New("", gitlab, Token{}, nil, nil) != nil {
 		t.Error("the wrong connectors")
 	}
-	if !Has(GitLab) || Has(GitHub) || Has("") {
+	if !Has(GitLab) || !Has(GitHub) || Has("") {
 		t.Error("the wrong answers")
 	}
 }

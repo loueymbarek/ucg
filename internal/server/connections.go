@@ -63,7 +63,7 @@ func place(r *http.Request) string {
 func readSecret(body []byte, into any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	if unique.Check(body, 1) != nil || dec.Decode(into) != nil {
+	if unique.Check(body, 2) != nil || dec.Decode(into) != nil {
 		return errors.New(wrongBody)
 	}
 	if _, more := dec.Token(); more != io.EOF {
@@ -175,11 +175,34 @@ func (s *Server) forToken(w http.ResponseWriter, r *http.Request, into any) (cal
 	return c, true
 }
 
+// credential is what an owner enters: a token of GitLab, or a GitHub App.
+type credential struct {
+	Token *string `json:"token"`
+	App   *struct {
+		ID           string `json:"app_id"`
+		Installation string `json:"installation_id"`
+		Key          string `json:"private_key"`
+	} `json:"app"`
+}
+
+func (q credential) of(kind connector.Kind) (connector.Token, error) {
+	if kind != connector.GitHub {
+		if q.App != nil || q.Token == nil {
+			return connector.Token{}, errors.New("this CI system needs a token; app is only for GitHub")
+		}
+		return connector.NewToken(*q.Token)
+	}
+	if q.App == nil || q.Token != nil {
+		return connector.Token{}, errors.New("GitHub needs app with app_id, installation_id and private_key, and no token")
+	}
+	return connector.NewApp(q.App.ID, q.App.Installation, q.App.Key)
+}
+
 func (s *Server) addConnection(w http.ResponseWriter, r *http.Request) {
 	var q struct {
 		Name     string `json:"name"`
 		CISystem string `json:"ci_system"`
-		Token    string `json:"token"`
+		credential
 	}
 	c, ok := s.forToken(w, r, &q)
 	if !ok {
@@ -189,8 +212,11 @@ func (s *Server) addConnection(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !ids.ValidName(q.Name) {
 		err = errors.New("name must have only lower-case letters, digits and hyphens")
 	}
-	token, bad := connector.NewToken(q.Token)
-	if err = errors.Join(err, bad); err != nil {
+	var token connector.Token
+	if err == nil {
+		token, err = q.of(kind)
+	}
+	if err != nil {
 		fail(w, 400, "INVALID_REQUEST", err.Error())
 		return
 	}
@@ -212,9 +238,10 @@ func exact(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) } 
 // write, is never saved. Only when the CI system does not answer or has a problem, the token is saved without
 // this check. Before it is used for anything else, the check must work.
 func (s *Server) tryToken(w http.ResponseWriter, r *http.Request, c caller, n store.Connection) (store.Check, bool) {
-	ci, _ := s.connect(c.o, n)
-	if ci == nil { // no connector for this kind yet; with one, a token that does not open is shown as needs_token
-		return store.Check{}, true
+	ci, ok := s.connect(c.o, n)
+	if !ok {
+		fail(w, 503, "UNAVAILABLE", "UCG cannot use this connection now; nothing was saved")
+		return store.Check{}, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), checkLimit)
 	defer cancel()
@@ -346,16 +373,9 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) replaceToken(w http.ResponseWriter, r *http.Request) {
-	var q struct {
-		Token string `json:"token"`
-	}
+	var q credential
 	c, ok := s.forToken(w, r, &q)
 	if !ok {
-		return
-	}
-	token, err := connector.NewToken(q.Token)
-	if err != nil {
-		fail(w, 400, "INVALID_REQUEST", err.Error())
 		return
 	}
 	now, ok := s.connection(w, r, c)
@@ -365,6 +385,10 @@ func (s *Server) replaceToken(w http.ResponseWriter, r *http.Request) {
 	kind, address, err := c.o.address(now.CISystem)
 	if err == nil && string(kind) != now.Kind {
 		err = errors.New("the policy says another type for this CI system now; disconnect, and add a new connection")
+	}
+	var token connector.Token
+	if err == nil {
+		token, err = q.of(kind)
 	}
 	if err != nil {
 		fail(w, 400, "INVALID_REQUEST", err.Error())

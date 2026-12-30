@@ -199,6 +199,16 @@ func (c *contract) check(schema map[string]any, v any, at string) error {
 					return err
 				}
 			}
+		case "oneOf": // here only: which names must be there
+			n := 0
+			for _, one := range rule.([]any) {
+				if !slices.ContainsFunc(one.(map[string]any)["required"].([]any), func(name any) bool { _, there := v.(map[string]any)[name.(string)]; return !there }) {
+					n++
+				}
+			}
+			if n != 1 {
+				return fmt.Errorf("%s: %d of the forms fit", at, n)
+			}
 		case "items":
 			for i, value := range v.([]any) {
 				if err := c.check(rule.(map[string]any), value, fmt.Sprintf("%s[%d]", at, i)); err != nil {

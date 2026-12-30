@@ -168,6 +168,7 @@ func (s *Server) signIn(cfg Config) (err error) {
 	s.handle("DELETE /api/v1/integrations/{id}/webhook", s.removeWebhook)
 	s.handle("GET /api/v1/integrations/{id}/messages", s.listMessages)
 	s.handle("POST "+messagesPath+"gitlab/{id}", s.receive(connector.GitLab))
+	s.handle("POST "+messagesPath+"github/{id}", s.receive(connector.GitHub))
 	s.handle("GET /api/v1/integrations/{id}/repositories", s.listRepositories)
 	s.handle("GET /api/v1/integrations/{id}/repositories/{repository}", s.readRepository)
 	s.handle("GET /api/v1/integrations/{id}/repositories/{repository}/runs", s.listRuns)

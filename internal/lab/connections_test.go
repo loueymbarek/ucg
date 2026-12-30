@@ -5,6 +5,7 @@ package lab
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"guardian/internal/connector"
+	"guardian/internal/connector/githubtest"
 	"guardian/internal/connector/gitlabtest"
 	"guardian/internal/roles"
 	"guardian/internal/server"
@@ -30,10 +32,11 @@ const (
 	addGitLab      = `{"name":"main","ci_system":"gitlab","token":"` + readToken + `"}`
 )
 
-// gitlabs are the people of the lab with two GitLabs. The policy names the first one.
+// gitlabs are the people of the lab with two GitLabs and a GitHub. The policy names the first GitLab, and GitHub.
 type gitlabs struct {
 	*staff
 	gitlab, other *gitlabtest.GitLab
+	hub           *githubtest.GitHub
 }
 
 func (s *gitlabs) policies(more string) {
@@ -45,7 +48,7 @@ func (s *gitlabs) policies(more string) {
 			"gitlab":{"type":"gitlab","issuer":"`+s.gitlab.URL+`","ca":CERTIFICATE,`+claims+`},
 			"untyped":{"issuer":"https://other.example",`+claims+`},
 			"github":{"type":"github","issuer":"https://token.actions.githubusercontent.com",`+claims+`}},
-			"pipelines":{"main":{"ci_system":"gitlab","projects":["payments"],"from":{"project":"1","branch":"refs/heads/main","pipeline_file":"x"}},
+			"pipelines":{"hub":{"ci_system":"github","projects":["payments"],"from":{"project":"acme/pay","branch":"refs/heads/main","pipeline_file":"x"}},"main":{"ci_system":"gitlab","projects":["payments"],"from":{"project":"1","branch":"refs/heads/main","pipeline_file":"x"}},
 				"release":{"ci_system":"gitlab","projects":["payments"],"from":{"project":"1","branch":"refs/heads/release","pipeline_file":"x"}},
 				"tag":{"ci_system":"gitlab","projects":["payments"],"from":{"project":"group/shop","branch":"refs/tags/v1","pipeline_file":"x"}}}}`, "ORG", org)
 		// Last, because the letters of a certificate can be anything, also ORG.
@@ -56,7 +59,7 @@ func (s *gitlabs) policies(more string) {
 func connected(t *testing.T) *gitlabs {
 	t.Helper()
 	s := &gitlabs{staff: newStaff(t)}
-	for _, g := range []**gitlabtest.GitLab{&s.gitlab, &s.other} {
+	pair := func() *tls.Certificate {
 		cert, key, err := s.CA.Server("127.0.0.1")
 		if err != nil {
 			t.Fatal(err)
@@ -65,9 +68,23 @@ func connected(t *testing.T) *gitlabs {
 		if err != nil {
 			t.Fatal(err)
 		}
-		*g = gitlabtest.New(&pair)
+		return &pair
+	}
+	for _, g := range []**gitlabtest.GitLab{&s.gitlab, &s.other} {
+		*g = gitlabtest.New(pair())
 		(*g).Tokens = []string{readToken, otherToken}
 		t.Cleanup((*g).Close)
+	}
+	// The address of GitHub is fixed, so the lab leads only its requests to another one.
+	s.hub = githubtest.New(pair())
+	t.Cleanup(s.hub.Close)
+	ca := x509.NewCertPool()
+	ca.AddCert(s.CA.Cert)
+	s.Connector = func(k connector.Kind, address string, token connector.Token, roots *x509.CertPool, may func() error) connector.Connector {
+		if address == "https://api.github.com" {
+			address, roots = s.hub.URL, ca
+		}
+		return connector.New(k, address, token, roots, may)
 	}
 	s.TokenKeys = map[string][]byte{"lab-org": bytes.Repeat([]byte{1}, 32), "client-b": bytes.Repeat([]byte{2}, 32)}
 	s.policies("")
@@ -174,7 +191,7 @@ func TestLifeOfAConnection(t *testing.T) {
 	if c.Address != s.gitlab.URL || c.Status != "working" || c.Name != "main" || c.Kind != connector.GitLab {
 		t.Error(c)
 	}
-	hub := owner.integration("POST", connectionsAPI, `{"name":"hub","ci_system":"github","token":"`+otherToken+`"}`, 201)
+	hub := owner.integration("POST", connectionsAPI, addGitHub("hub"), 201)
 	if hub.Address != "https://api.github.com" {
 		t.Error(hub)
 	}

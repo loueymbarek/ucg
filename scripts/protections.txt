@@ -153,11 +153,13 @@ change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection
 change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Organisation, p.Connection, p.Kind) | TestSealedTokenOpensInOnePlace
 change internal/store/migrations/0011_copies.sql | alter table copies enable row level security, force row level security; | alter table copies enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0011_copies.sql | alter table connection_checks enable row level security, force row level security; | alter table connection_checks enable row level security; | TestEveryTableIsProtected
-change internal/connector/gitlab.go | http.ErrUseLastResponse | nil | TestGitLab
+change internal/connector/client.go | http.ErrUseLastResponse | nil | TestGitLab
 change internal/store/migrations/0012_messages.sql | alter table webhook_secrets enable row level security, force row level security; | alter table webhook_secrets enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0012_messages.sql | alter table messages enable row level security, force row level security; | alter table messages enable row level security; | TestEveryTableIsProtected
 change internal/connector/message.go | mac.Write([]byte(e.id + "." + e.time + ".")) | mac.Write([]byte("m-1." + e.time + ".")) | TestFalseMessages
 change internal/connector/message.go | mac.Write([]byte(e.id + "." + e.time + ".")) | mac.Write([]byte(e.id + ".1800000000.")) | TestFalseMessages
+change internal/connector/github.go | ask := rights{"actions": "read", "metadata": "read"} | ask := rights{} | TestRightsOfAnApp
+change internal/connector/message.go | sum := sha256.Sum256(body) | sum := sha256.Sum256([]byte(e.id)) | TestMessageOfGitHub
 change internal/server/messages.go | p.Address = "messages to UCG" |  | TestSecretsHaveTheirPlace
 change internal/server/messages.go | list[i].Tries++ |  | TestTriesOfAMessage
 accept internal/connector/message.go Event: json.Unmarshal(body, &k) != nil | without JSON there is no kind, and the next check refuses that
@@ -165,3 +167,4 @@ accept internal/store/message.go AddMessage: !fresh | saves looking for old mess
 accept internal/server/messages.go receive: !connectionID.MatchString(id) | UCG made each ID that it knows, so another form is never known
 accept internal/server/messages.go readMessages: ctx.Err() != nil | without it, the next question fails at once, before it is sent
 accept internal/server/messages.go hook: i < 0 | the store deletes the secret of a connection together with it
+accept internal/connector/github.go NewApp: block == nil | without a block, the rest is the whole text or the start is missing, and the next checks refuse that

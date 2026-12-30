@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -77,7 +78,11 @@ type Config struct {
 	Address       string // https://... of this server, for people
 	Log           *slog.Logger
 	Now           func() time.Time
+	Connector     Connect // replaced by tests; nil: connector.New
 }
+
+// Connect makes the connector of a connection, like connector.New.
+type Connect func(connector.Kind, string, connector.Token, *x509.CertPool, func() error) connector.Connector
 
 // organisation is found only with a verified key or certificate. Everything that
 // belongs to an organisation is reached through it.
@@ -112,6 +117,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Connector == nil {
+		cfg.Connector = connector.New
 	}
 	if len(cfg.Organisations) == 0 {
 		return nil, errors.New("server: at least one organisation is required")

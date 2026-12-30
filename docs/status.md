@@ -27,10 +27,11 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). Rights come from roles |
 | FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals: see FR-145 |
 | FR-145 approvals | Done and tested: one or two people, nobody approves their own release, with roles and environments ([approvals.md](approvals.md)). No page and no message to people yet |
-| FR-007, SEC-003 messages from CI systems | Done and tested with GitLab CE 19.7.0: only signed ones, each counts once, and they are only hints ([connections.md](connections.md)). GitHub: task 2.7. Inside UCG they wait in PostgreSQL, not in NATS (ADR-0036) |
-| FR-020 connections, FR-027, FR-028 | Done for GitLab: tokens are encrypted, checked, replaced and deleted, and never shown ([connections.md](connections.md)). GitHub: UCG only keeps the token |
+| FR-007, SEC-003 messages from CI systems | Done and tested with GitLab CE 19.7.0: only signed ones, each counts once, and they are only hints ([connections.md](connections.md)). GitHub: built and tested with a small GitHub of our own, **not yet with the real one**. Inside UCG they wait in PostgreSQL, not in NATS (ADR-0036) |
+| FR-020 connections, FR-027, FR-028 | Done for GitLab: tokens are encrypted, checked, replaced and deleted, and never shown ([connections.md](connections.md)). GitHub: the same with an App, not yet tested with the real one |
+| FR-021 GitHub: repositories, workflows, runs, jobs, runners, branch rules | Built (ADR-0037). **Tested only with a small GitHub of our own**; the test with the real one is ready (`scripts/github-e2e.sh`) and needs an App |
 | FR-022, 026 GitLab: projects, runs, jobs, runners, branch rules | Done and tested with GitLab CE 19.7.0. Only a copy: decisions do not use it yet |
-| FR-025 what each CI system can do | Done: `GET /api/v1/capabilities`; GitLab says "yes" but for events, the others "planned" |
+| FR-025 what each CI system can do | Done: `GET /api/v1/capabilities`; GitLab says "yes", the others "planned". GitHub stays "planned" until its test with the real one ran |
 | FR-100 decision independent of the pipeline's own status | Partly: the job status is never used, but security evidence is step 3 |
 | SEC-014 signing keys | Encrypted with a passphrase, for the CA, policies and grants ([keys.md](keys.md)). No hardware module, and no command that replaces a key of a running server |
 | SEC-024 warning for a weak policy | Done, when signing and in the log of the start. It always warns now: evidence cannot be required yet |

@@ -76,6 +76,8 @@ type Run struct {
 	Created    time.Time `json:"created,omitzero"`
 	Updated    time.Time `json:"updated,omitzero"`
 	Finished   time.Time `json:"finished,omitzero"` // not in a list of runs
+	// The code belongs to a copy of the repository, which a stranger can own. Its branch can have any name.
+	Fork bool `json:"fork,omitempty"`
 }
 
 // Job is a part of a run.
@@ -102,8 +104,8 @@ type Runner struct {
 type Protection struct {
 	Branch        string `json:"branch"`
 	Protected     bool   `json:"protected"`
-	RulesKnown    bool   `json:"rules_known"` // false: the CI system does not show the next two to this token
-	ForcePush     bool   `json:"force_push"`
+	RulesKnown    bool   `json:"rules_known"`    // false: the CI system does not show the next two to this token
+	ForcePush     bool   `json:"force_push"`     // also when the CI system does not say who can
 	DirectPushers bool   `json:"direct_pushers"` // somebody can push without a review
 	ReviewsKnown  bool   `json:"reviews_known"`  // false: the CI system does not tell the next one
 	Reviews       int    `json:"reviews"`        // approvals that a change needs
@@ -151,13 +153,16 @@ type Connector interface {
 const MaxPages = 100
 
 // Has reports whether there is a connector for a kind.
-func Has(k Kind) bool { return k == GitLab }
+func Has(k Kind) bool { return k == GitLab || k == GitHub }
 
-// New returns the connector for a kind, or nil when there is none yet. It does not connect.
+// New returns the connector for a kind, or nil when there is none or the token has not its form. It does not connect.
 // Before each request it calls may, and an error of may is the result.
 func New(k Kind, address string, t Token, roots *x509.CertPool, may func() error) Connector {
-	if k == GitLab {
+	switch k {
+	case GitLab:
 		return NewGitLab(address, t, roots, may)
+	case GitHub:
+		return NewGitHub(address, t, roots, may)
 	}
 	return nil
 }
@@ -195,7 +200,8 @@ func Systems() []System {
 			"GitLab CE does not say how many people must review a change",
 			"only maintainers see the runners",
 			"runs, jobs and branch rules only of projects in the signed policy, and of the last 30 days"}},
-		{Name: "GitHub Actions", Levels: []string{"L1", "L2"}, Version: "github.com", Tested: "2026-12-29", Can: every("planned"), Missing: []string{cannot, "GitHub Enterprise Server was not tested"}},
+		{Name: "GitHub Actions", Levels: []string{"L1", "L2"}, Version: "github.com", Tested: "2026-12-29", Can: every("planned"), Missing: []string{cannot, "UCG can copy from GitHub, but this was not tested with the real one yet",
+			"GitHub does not show who can go around a ruleset, or force-push", "the runners of an organisation are missing", "GitHub Enterprise Server was not tested"}},
 		{Name: "Jenkins", Levels: []string{"L1", "L2"}, Version: "2.580.3 with the plugin OpenID Connect Provider", Tested: "2026-12-29", Can: every("planned"), Missing: []string{cannot, "its tokens do not say who started the run, or the commit"}},
 		{Name: "Any other system or script", Levels: []string{"L1"}, Version: "a shell script", Tested: "2026-12-29", Can: every("no"), Missing: []string{"UCG knows only that somebody has the key", "a system that gives identity tokens can reach L2 with settings in the policy; it was not tested"}},
 	})

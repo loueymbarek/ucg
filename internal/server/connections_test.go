@@ -153,3 +153,14 @@ func TestDeleteOldConnections(t *testing.T) {
 	x.s.organisations["org"].Rules, x.s.organisations["org"].Store = rules, nil // damaged
 	x.s.DeleteOldConnections(t.Context())
 }
+
+// A connection that UCG cannot use is not saved.
+func TestUselessConnection(t *testing.T) {
+	x, o, _, _ := syncRig(t)
+	c := x.store.connections[0]
+	c.Kind = "github"
+	w := httptest.NewRecorder()
+	if _, ok := x.s.tryToken(w, httptest.NewRequest("POST", "/", nil), caller{o: o}, c); ok || w.Code != 503 {
+		t.Error(ok, w.Code)
+	}
+}

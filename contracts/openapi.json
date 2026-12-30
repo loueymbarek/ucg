@@ -2501,6 +2501,108 @@
      }
     }
    }
+  },
+  "/api/v1/webhooks/github/{id}": {
+   "post": {
+    "summary": "Take a signed message of GitHub. UCG only learns from it that it must ask GitHub about a run",
+    "security": [],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "The connection"
+     },
+     {
+      "name": "X-Hub-Signature-256",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "sha256= and the HMAC-SHA256 of the body in hex. GitHub signs nothing else, so UCG knows a message again by its body"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "UCG saved the message",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "message"
+         ],
+         "properties": {
+          "message": {
+           "type": "string",
+           "enum": [
+            "accepted",
+            "known"
+           ],
+           "description": "known: UCG had it before, and nothing happened"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No good signature, or no such connection",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Larger than 1 MB, or too slow",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Too many messages",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -3121,8 +3223,7 @@
     "type": "object",
     "required": [
      "name",
-     "ci_system",
-     "token"
+     "ci_system"
     ],
     "properties": {
      "name": {
@@ -3134,22 +3235,50 @@
      },
      "token": {
       "type": "string",
-      "description": "A token that can only read"
+      "description": "Only for GitLab: a token that can only read"
+     },
+     "app": {
+      "$ref": "#/components/schemas/GitHubApp"
      }
     },
-    "additionalProperties": false
+    "additionalProperties": false,
+    "oneOf": [
+     {
+      "required": [
+       "token"
+      ]
+     },
+     {
+      "required": [
+       "app"
+      ]
+     }
+    ]
    },
    "NewToken": {
     "type": "object",
-    "required": [
-     "token"
-    ],
     "properties": {
      "token": {
-      "type": "string"
+      "type": "string",
+      "description": "Only for GitLab"
+     },
+     "app": {
+      "$ref": "#/components/schemas/GitHubApp"
      }
     },
-    "additionalProperties": false
+    "additionalProperties": false,
+    "oneOf": [
+     {
+      "required": [
+       "token"
+      ]
+     },
+     {
+      "required": [
+       "app"
+      ]
+     }
+    ]
    },
    "Integration": {
     "type": "object",
@@ -3447,6 +3576,10 @@
      },
      "finished": {
       "type": "string"
+     },
+     "fork": {
+      "type": "boolean",
+      "description": "true: the code belongs to a copy of the repository, which a stranger can own. Its branch can have any name"
      }
     },
     "additionalProperties": false
@@ -3536,7 +3669,8 @@
      },
      "sent": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "description": "By the clock of the CI system. GitHub signs no time, so there it is when UCG received the message"
      },
      "kind": {
       "type": "string"
@@ -3566,6 +3700,29 @@
      },
      "detail": {
       "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "GitHubApp": {
+    "type": "object",
+    "description": "Only for GitHub: a GitHub App that can only read",
+    "required": [
+     "app_id",
+     "installation_id",
+     "private_key"
+    ],
+    "properties": {
+     "app_id": {
+      "type": "string"
+     },
+     "installation_id": {
+      "type": "string",
+      "description": "The number at the end of the address of its installation"
+     },
+     "private_key": {
+      "type": "string",
+      "description": "The whole file with the private key that GitHub made"
      }
     },
     "additionalProperties": false

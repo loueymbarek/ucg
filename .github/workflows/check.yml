@@ -1,4 +1,5 @@
-# Runs on every change. It has no secrets and can only read the repository.
+# Runs on every change. It can only read the repository. Only the job github has a secret: the key of an App that can
+# only read one small public repository. GitHub gives no secret to a pull request from a fork.
 name: check
 on:
   push:
@@ -39,6 +40,23 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version: 1.27.5}
       - run: UCG_SYSTEMS=github ./scripts/pipelines-e2e.sh
+  # This job copies from the real GitHub (docs/adr/0037-github-connection.md).
+  github:
+    if: github.event_name == 'push' && vars.UCG_TEST_APP != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: 1.27.5}
+      - run: ./scripts/github-e2e.sh
+        env:
+          UCG_REAL_GITHUB_KEY: ${{ secrets.UCG_TEST_APP_KEY }}
+          UCG_REAL_GITHUB_APP: ${{ vars.UCG_TEST_APP }}
+          UCG_REAL_GITHUB_INSTALLATION: ${{ vars.UCG_TEST_INSTALLATION }}
+          UCG_REAL_GITHUB_REPOSITORY: ${{ vars.UCG_TEST_REPOSITORY }}
+          GITHUB_TOKEN: ${{ github.token }}
   weaknesses-and-secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

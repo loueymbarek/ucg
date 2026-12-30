@@ -15,5 +15,5 @@ Approved by the owner on 28 December 2026. One task is one branch. Rules as in [
 | 2.9 | First web pages: sign in, releases, approvals, connections, audit record | section 9.8 | in a real browser |
 | 2.10 | Close the step: remove each protection, run everything, documents, film | all 12 | `./scripts/check.sh all` |
 
-No NATS in step 2 (ADR-0036). The owner decides before 2.7 about a GitHub test account, and before 2.9 about React and TypeScript.
+No NATS in step 2 (ADR-0036). For 2.7 the owner chose a GitHub App and one small test repository. The owner decides before 2.9 about React and TypeScript.
 Azure DevOps stays at L1 until it was tested.

@@ -2,6 +2,7 @@ package connector
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"guardian/internal/connector/gitlabtest"
 )
 
 func TestAttackRedirectGetsNoToken(t *testing.T) {
@@ -83,6 +86,18 @@ func TestAttackDatesOutsideJSON(t *testing.T) {
 			if _, err := json.Marshal(v); err != nil {
 				t.Error(date, err)
 			}
+		}
+	}
+}
+
+// Also an escaped token in an answer is found.
+func TestAttackGitLabRepeatsTheTokenEscaped(t *testing.T) {
+	f, g, _ := fakeGitLab(t)
+	escaped := `\u0061` + gitlabtest.Token[1:]
+	for _, body := range []string{`[{"id":1,"path_with_namespace":"x ` + escaped + `"}]`, `[{"id":1,"` + escaped + `":2}]`} {
+		f.Before = func(w http.ResponseWriter, _ *http.Request) bool { fmt.Fprint(w, body); return true }
+		if p, err := g.Repositories(t.Context(), ""); !errors.Is(err, ErrAnswer) {
+			t.Error(p, err)
 		}
 	}
 }

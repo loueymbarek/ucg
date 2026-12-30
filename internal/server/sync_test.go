@@ -200,7 +200,7 @@ func TestWhoIsNotAsked(t *testing.T) {
 		"no key":       func(_ *rig, o *organisation) { o.Tokens = nil },
 		"expired":      func(_ *rig, o *organisation) { o.Rules.Expires = time.Now().Add(-time.Second) },
 		"removed":      func(x *rig, _ *organisation) { x.store.connections[0].Removed = time.Now() },
-		"no connector": func(x *rig, _ *organisation) { x.store.connections[0].Kind = "github" },
+		"no connector": func(x *rig, _ *organisation) { x.store.connections[0].Kind = "jenkins" },
 	} {
 		x, o, _, _ := syncRig(t)
 		if len(x.s.due(t.Context(), o)) != 1 {

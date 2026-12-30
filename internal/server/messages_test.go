@@ -567,9 +567,9 @@ func (l *limitStore) WaitingMessages(ctx context.Context, id string, now time.Ti
 	return l.brokenStore.WaitingMessages(ctx, id, now, limit)
 }
 
-func TestNoMessagesOfGitHubYet(t *testing.T) {
+func TestNoMessagesWithoutAConnector(t *testing.T) {
 	x, _, _, _ := messageRig(t)
-	x.store.connections[0].Kind = "github"
+	x.store.connections[0].Kind = "jenkins"
 	if code, out := x.do(asPerson, "POST", "/api/v1/integrations/"+messageConnection+"/webhook", "", "Sec-Fetch-Site", "same-origin"); code != 409 || !strings.Contains(out, "CONNECTION_CONFLICT") || x.store.has("SetWebhook") {
 		t.Error(code, out)
 	}
@@ -593,6 +593,30 @@ func TestMessagesThatCannotBegin(t *testing.T) {
 	x.store.connections[0] = good
 	x.store.messages = append(x.store.messages, store.Message{ID: "ended", Repository: "1", Run: "32", Status: store.MessageWaiting, Tries: messageTries})
 	if !x.s.onlyMessages(t.Context(), o, good) || x.statuses() != "a done 1; ended failed 5; " || x.gitlab.Asked("/pipelines/32") != 0 {
+		t.Error(x.statuses())
+	}
+}
+
+// "Too many requests" from the CI system stops the work for a minute, also for new messages.
+func TestMessagesRestWhenTheCISystemIsBusy(t *testing.T) {
+	x, o, send, _ := messageRig(t)
+	send("a", pipelineOf(1, 31))
+	busy := false
+	x.gitlab.Before = func(w http.ResponseWriter, r *http.Request) bool {
+		if !busy || !strings.Contains(r.URL.Path, "/pipelines/") {
+			return false
+		}
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(429)
+		return true
+	}
+	busy = true
+	if x.s.onlyMessages(t.Context(), o, x.store.connections[0]) {
+		t.Error("goes on")
+	}
+	busy = false
+	x.store.messages[0].Next = time.Time{}
+	if !x.s.onlyMessages(t.Context(), o, x.store.connections[0]) || x.statuses() != "a done 2; " {
 		t.Error(x.statuses())
 	}
 }

@@ -345,6 +345,9 @@ func (s *Server) receive(kind connector.Kind) http.HandlerFunc {
 			return
 		}
 		m := store.Message{ID: ev.ID, Received: now, Sent: ev.Time, Kind: ev.Kind, Repository: ev.Repository, Run: ev.Run, Status: store.MessageWaiting}
+		if ev.Time.IsZero() { // GitHub signs no time
+			m.Sent = now
+		}
 		switch {
 		case err != nil:
 			m.Status, m.Detail = store.MessageNotUnderstood, "it was signed, but UCG does not understand it"
@@ -402,7 +405,7 @@ func (s *Server) newWebhook(w http.ResponseWriter, r *http.Request) {
 	reply(w, 201, map[string]string{
 		"address": s.cfg.Address + messagesPath + one.Kind + "/" + one.ID,
 		"secret":  secret.Reveal(),
-		"note":    "UCG shows this secret only now. In the CI system, enter it as the signing token (not as the secret token), and choose the pipeline and job events. A secret from before does not work any more",
+		"note":    "UCG shows this secret only now. " + connector.WhereSecret(connector.Kind(one.Kind)) + ". A secret from before does not work any more",
 	})
 }
 
@@ -460,7 +463,8 @@ func (s *Server) onlyMessages(ctx context.Context, o *organisation, c store.Conn
 }
 
 // readMessages handles the messages that wait. Several about one run need one question. With check, it first makes
-// sure that the token can only read. It reports false when it could not count the tries.
+// sure that the token can only read. It reports false when it could not count the tries, or when
+// the CI system wants a rest.
 func (s *Server) readMessages(ctx context.Context, o *organisation, c store.Connection, ci connector.Connector, check bool) bool {
 	problem := func(err error) {
 		if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
@@ -553,7 +557,7 @@ func (s *Server) readMessages(ctx context.Context, o *organisation, c store.Conn
 			return true
 		}
 	}
-	return true
+	return !errors.Is(stop, connector.ErrBusy)
 }
 
 // wanted returns the copied repositories that the policy names.
