@@ -1,5 +1,5 @@
 /bin/
-/data/
+data/
 *.key
 *.jsonl
 /.review.diff
