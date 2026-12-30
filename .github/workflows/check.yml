@@ -42,7 +42,7 @@ jobs:
       - run: UCG_SYSTEMS=github ./scripts/pipelines-e2e.sh
   # This job copies from the real GitHub (docs/adr/0037-github-connection.md).
   github:
-    if: github.event_name == 'push' && vars.UCG_TEST_APP != ''
+    if: github.event_name == 'push' && github.repository == 'loueymbarek/ucg' # a copy has no key; here a missing value is an error
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
