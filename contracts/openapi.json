@@ -1684,6 +1684,422 @@
      }
     }
    }
+  },
+  "/api/v1/integrations/{id}/sync": {
+   "post": {
+    "summary": "Ask for a new copy soon",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "The connection",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Integration"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/integrations/{id}/repositories": {
+   "get": {
+    "summary": "List the repositories that the token can see, the highest ID first",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "name": "before",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The last copy",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "repositories"
+         ],
+         "properties": {
+          "repositories": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Repository"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/integrations/{id}/repositories/{repository}": {
+   "get": {
+    "summary": "What UCG knows about a repository of the policy",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "repository",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The last copy. Empty lists: UCG did not read it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "workflows",
+          "branches",
+          "runners"
+         ],
+         "properties": {
+          "workflows": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Workflow"
+           }
+          },
+          "branches": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/BranchProtection"
+           }
+          },
+          "runners": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Runner"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/integrations/{id}/repositories/{repository}/runs": {
+   "get": {
+    "summary": "List the runs of the last 30 days of a repository of the policy, the highest ID first",
+    "security": [
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "repository",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "name": "before",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The last copy",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "runs"
+         ],
+         "properties": {
+          "runs": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/RunWithJobs"
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "It does not exist, or the caller cannot see it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -1755,7 +2171,8 @@
          "NOT_WAITING",
          "NO_TOKEN_KEY",
          "CONNECTION_CONFLICT",
-         "POLICY_EXPIRED"
+         "POLICY_EXPIRED",
+         "TOKEN_REFUSED"
         ]
        },
        "message": {
@@ -2301,20 +2718,12 @@
     "type": "object",
     "required": [
      "name",
-     "kind",
      "ci_system",
      "token"
     ],
     "properties": {
      "name": {
       "type": "string"
-     },
-     "kind": {
-      "type": "string",
-      "enum": [
-       "gitlab",
-       "github"
-      ]
      },
      "ci_system": {
       "type": "string",
@@ -2376,7 +2785,11 @@
       "type": "string",
       "enum": [
        "not_checked",
+       "working",
+       "token_refused",
+       "not_reachable",
        "needs_token",
+       "policy_expired",
        "removed"
       ],
       "description": "needs_token: the policy or the key changed, so an owner must enter a token again"
@@ -2398,6 +2811,16 @@
       "format": "date-time"
      },
      "note": {
+      "type": "string"
+     },
+     "detail": {
+      "type": "string",
+      "description": "Why it does not work, or what the last copy does not have"
+     },
+     "checked": {
+      "type": "string"
+     },
+     "copied": {
       "type": "string"
      }
     },
@@ -2448,6 +2871,238 @@
       "type": "array",
       "items": {
        "type": "string"
+      }
+     }
+    },
+    "additionalProperties": false
+   },
+   "Repository": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "private"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "default_branch": {
+      "type": "string"
+     },
+     "private": {
+      "type": "boolean"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Workflow": {
+    "type": "object",
+    "required": [
+     "id",
+     "repository",
+     "path"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "BranchProtection": {
+    "type": "object",
+    "required": [
+     "branch",
+     "protected",
+     "rules_known",
+     "force_push",
+     "direct_pushers",
+     "reviews_known",
+     "reviews"
+    ],
+    "properties": {
+     "branch": {
+      "type": "string"
+     },
+     "protected": {
+      "type": "boolean"
+     },
+     "rules_known": {
+      "type": "boolean",
+      "description": "false: the CI system does not show force_push and direct_pushers to this token"
+     },
+     "force_push": {
+      "type": "boolean"
+     },
+     "direct_pushers": {
+      "type": "boolean",
+      "description": "Somebody can push without a review"
+     },
+     "reviews_known": {
+      "type": "boolean",
+      "description": "false: the CI system does not tell reviews"
+     },
+     "reviews": {
+      "type": "integer"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Runner": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "shared",
+     "online"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "shared": {
+      "type": "boolean"
+     },
+     "online": {
+      "type": "boolean"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Run": {
+    "type": "object",
+    "required": [
+     "id",
+     "repository",
+     "workflow",
+     "branch",
+     "commit",
+     "state",
+     "native_state"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "workflow": {
+      "type": "string"
+     },
+     "branch": {
+      "type": "string"
+     },
+     "commit": {
+      "type": "string"
+     },
+     "starter": {
+      "type": "string"
+     },
+     "trigger": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "waiting",
+       "running",
+       "succeeded",
+       "failed",
+       "cancelled",
+       "skipped",
+       "unknown"
+      ]
+     },
+     "native_state": {
+      "type": "string",
+      "description": "In the words of the CI system"
+     },
+     "created": {
+      "type": "string"
+     },
+     "updated": {
+      "type": "string"
+     },
+     "finished": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "Job": {
+    "type": "object",
+    "required": [
+     "id",
+     "run",
+     "name",
+     "state",
+     "native_state"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "runner": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "waiting",
+       "running",
+       "succeeded",
+       "failed",
+       "cancelled",
+       "skipped",
+       "unknown"
+      ]
+     },
+     "native_state": {
+      "type": "string"
+     },
+     "started": {
+      "type": "string"
+     },
+     "finished": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "RunWithJobs": {
+    "type": "object",
+    "required": [
+     "run",
+     "jobs"
+    ],
+    "properties": {
+     "run": {
+      "$ref": "#/components/schemas/Run"
+     },
+     "jobs": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Job"
       }
      }
     },

@@ -236,7 +236,7 @@ func restricted(ctx context.Context, c *pgx.Conn) error {
 			or has_schema_privilege(r.oid, 'ucg', 'CREATE')
 			or exists (select from pg_class t where relnamespace = 'ucg'::regnamespace and relkind in ('r', 'p') and (
 				has_table_privilege(r.oid, t.oid, 'TRUNCATE, TRIGGER')
-				or relname not in ('sessions', 'members', 'connections') and has_table_privilege(r.oid, t.oid, 'DELETE')
+				or relname not in ('sessions', 'members', 'connections', 'connection_checks', 'copies') and has_table_privilege(r.oid, t.oid, 'DELETE')
 				or exists (select from pg_attribute where attrelid = t.oid and attnum > 0 and not attisdropped and has_column_privilege(r.oid, t.oid, attnum, 'UPDATE')
 					and relname || '.' || attname not in ('releases.status', 'releases.reason', 'releases.grant_id', 'releases.grant_epoch', 'releases.grant_expires', 'releases.grant_envelope', 'releases.approvals',
 						'gateways.epoch', 'gateways.seq', 'gateways.head', 'sessions.used'))

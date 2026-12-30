@@ -43,7 +43,12 @@ func TestAttackUnsureForEachConnectionEvent(t *testing.T) {
 				if step.name == "delete" {
 					must(t, o.RemoveConnection(ctx, by("o1"), "c1", now))
 				}
+				first := step.name == "delete" // the copies go first, in a step of their own that has no event
 				o.commit = func(ctx context.Context, tx pgx.Tx) error {
+					if first {
+						first = false
+						return tx.Commit(ctx)
+					}
 					if saved {
 						must(t, tx.Commit(ctx))
 					}

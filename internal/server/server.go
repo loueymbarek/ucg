@@ -100,7 +100,8 @@ type Server struct {
 	wait          time.Duration
 	flows         *flows
 	trusted       map[string]trusted // by issuer and audience
-	recorded      sync.Map           // key ID to the PipelineKey that the audit record has
+	syncs         *syncs
+	recorded      sync.Map // key ID to the PipelineKey that the audit record has
 }
 
 // New returns a ready server.
@@ -114,7 +115,7 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Organisations) == 0 {
 		return nil, errors.New("server: at least one organisation is required")
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, trusted: map[string]trusted{}, wait: turnWait}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), organisations: map[string]*organisation{}, trusted: map[string]trusted{}, wait: turnWait, syncs: newSyncs()}
 	keys, grantKeys := map[string]string{}, map[string]bool{}
 	for _, o := range cfg.Organisations {
 		if len(o.SigningKey) == ed25519.PrivateKeySize {

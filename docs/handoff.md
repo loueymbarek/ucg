@@ -23,7 +23,9 @@ settings are in the signed policy, the checks in `internal/citoken`, the answers
 `internal/store/approval.go`, in the same step as the audit event. `Release.Until` says when a waiting release ends.
 2.4 is built: connections (`docs/connections.md`, ADR-0034). `internal/connector` has the common interface and the list of abilities: change a line
 there only after a test with the real system. Print or save a `connector.Token` nowhere.
-**Next:** 2.5, when the owner asks for it.
+2.5 is built: UCG copies from GitLab (ADR-0035). `internal/connector/gitlab.go` asks, `internal/server/sync.go` says when, and
+`internal/store/copy.go` saves. `gitlabtest` is a GitLab for tests. The copies are no evidence: 2.8 must ask GitLab itself.
+**Next:** 2.6, when the owner asks for it.
 **Open problems:** a hanging network between server and database was not tested on real machines.
 **Learned:** run `./scripts/check.sh`, not the single commands. It starts the test database and prints
 much less. Tests need `UCG_TEST_DATABASE`; each test makes its own database.

@@ -28,7 +28,7 @@ says how long to keep it.
 
 **A list for each operation says "planned" until it was tested with a real system.** FR-025 forbids to claim more.
 
-**Open for 2.5:** the policy does not say which kind a CI system is, so the kind is what the owner of the connection says. The code that uses a token
+**Open for 2.5** (solved in ADR-0035): the policy does not say which kind a CI system is, so the kind is what the owner of the connection says. The code that uses a token
 must check the end of the policy, the address and the key itself.
 
 **The interface has only reading, and no words of one CI system.** It can still change: nothing uses it before 2.5.

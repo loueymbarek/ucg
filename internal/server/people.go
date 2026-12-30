@@ -162,6 +162,10 @@ func (s *Server) signIn(cfg Config) (err error) {
 	s.handle("POST /api/v1/integrations", s.addConnection)
 	s.handle("PUT /api/v1/integrations/{id}/token", s.replaceToken)
 	s.handle("DELETE /api/v1/integrations/{id}", s.removeConnection)
+	s.handle("POST /api/v1/integrations/{id}/sync", s.syncNow)
+	s.handle("GET /api/v1/integrations/{id}/repositories", s.listRepositories)
+	s.handle("GET /api/v1/integrations/{id}/repositories/{repository}", s.readRepository)
+	s.handle("GET /api/v1/integrations/{id}/repositories/{repository}/runs", s.listRuns)
 	s.handle("GET /api/v1/capabilities", s.capabilities)
 	return nil
 }

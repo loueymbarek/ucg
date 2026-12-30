@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"guardian/internal/connector/gitlabtest"
 	"guardian/internal/grant"
 	"guardian/internal/pki"
 	"guardian/internal/policy"
@@ -40,6 +41,8 @@ type brokenStore struct {
 	saved       []string
 	position    store.Position
 	connections []store.Connection
+	check       store.Check
+	copies      map[string][]store.Copy // by repository
 }
 
 func (b *brokenStore) call(name string) error {
@@ -48,6 +51,9 @@ func (b *brokenStore) call(name string) error {
 	}
 	if "unsure "+name == b.broken {
 		return store.ErrUnsure
+	}
+	if "late "+name == b.broken {
+		return store.ErrNotFound
 	}
 	return nil
 }
@@ -176,6 +182,37 @@ func (b *brokenStore) ReplaceToken(context.Context, store.By, string, string, []
 func (b *brokenStore) RemoveConnection(context.Context, store.By, string, time.Time) error {
 	return b.save("RemoveConnection")
 }
+func (b *brokenStore) Checks(context.Context) (map[string]store.Check, error) {
+	return map[string]store.Check{b.check.Connection: b.check}, b.call("Checks")
+}
+func (b *brokenStore) SetCheck(_ context.Context, _ time.Time, c store.Check) error {
+	err := b.save("SetCheck")
+	if err == nil {
+		b.check = c
+	}
+	return err
+}
+func (b *brokenStore) SetCopies(_ context.Context, _ string, _ time.Time, repository string, list []store.Copy) error {
+	err := b.save("SetCopies" + repository)
+	if err == nil {
+		if b.copies == nil {
+			b.copies = map[string][]store.Copy{}
+		}
+		b.copies[repository] = list
+	}
+	return err
+}
+func (b *brokenStore) KeepCopies(context.Context, string, time.Time, []string) error {
+	return b.save("KeepCopies")
+}
+func (b *brokenStore) Copies(_ context.Context, _, repository, kind, _ string, _ int) (list []store.Copy, err error) {
+	for _, c := range b.copies[repository] {
+		if kind == "" || c.Kind == kind {
+			list = append(list, c)
+		}
+	}
+	return list, b.call("Copies")
+}
 func (b *brokenStore) DeleteConnections(context.Context, time.Time) (int, error) {
 	return 1, b.save("DeleteConnections")
 }
@@ -198,6 +235,8 @@ type rig struct {
 	key   string
 	keys  KeyFile
 	tls   *tls.ConnectionState
+
+	gitlab *gitlabtest.GitLab // see connectionRig
 }
 
 const digest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

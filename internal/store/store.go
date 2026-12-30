@@ -190,6 +190,14 @@ type Store interface {
 	RemoveConnection(ctx context.Context, by By, id string, now time.Time) error
 	// DeleteConnections deletes what is left of connections that were removed before a time.
 	DeleteConnections(ctx context.Context, before time.Time) (int, error)
+
+	// What UCG read from a CI system. The changes need the time of the token that was used, and return
+	// ErrNotFound when the connection has another one now, or none.
+	Checks(ctx context.Context) (map[string]Check, error)
+	SetCheck(ctx context.Context, token time.Time, c Check) error
+	SetCopies(ctx context.Context, connection string, token time.Time, repository string, list []Copy) error
+	KeepCopies(ctx context.Context, connection string, token time.Time, repositories []string) error
+	Copies(ctx context.Context, connection, repository, kind, before string, limit int) ([]Copy, error)
 	Releases(ctx context.Context, g roles.Grant, before string, limit int) ([]*Release, error)
 	Events(ctx context.Context, before uint64, limit int) (list []AuditEvent, next uint64, err error)
 }

@@ -20,12 +20,22 @@ const PipelinePrefix = "ci:"
 // CISystem is a CI system whose identity tokens are believed (FR-134). A new
 // one needs only these settings.
 type CISystem struct {
+	Type     string            `json:"type,omitempty"` // gitlab or github; only a connection needs it (ADR-0035)
 	Issuer   string            `json:"issuer"`
 	Audience string            `json:"audience"`          // https://.../<organisation>
 	Keys     json.RawMessage   `json:"keys,omitempty"`    // public keys (JWKS); without them UCG asks the issuer
 	CA       string            `json:"ca,omitempty"`      // certificate of a private CA, as PEM text
 	Claims   Claims            `json:"claims"`            // where the token says what
 	Require  map[string]string `json:"require,omitempty"` // claims that must have exactly this value
+}
+
+const githubIssuer = "https://token.actions.githubusercontent.com"
+
+// fits reports whether the issuer can be one of the type. A company at GitHub can
+// have its name after the address.
+func (s CISystem) fits() bool {
+	github := strings.HasPrefix(s.Issuer+"/", githubIssuer+"/")
+	return s.Type == "" || s.Type == "gitlab" && !github || s.Type == "github" && github
 }
 
 // Claims names the claims of a token. Two of them may be the same claim.
@@ -72,6 +82,8 @@ func (r *Policy) checkPipelines() error {
 			return fmt.Errorf("invalid name of a CI system %q", name)
 		case !HTTPS(s.Issuer) || !HTTPS(s.Audience):
 			return fmt.Errorf("CI system %s: issuer and audience must be https:// addresses", name)
+		case !s.fits():
+			return fmt.Errorf("CI system %s: type must be gitlab or github, and github only with the issuer of GitHub", name)
 		case systems[id] != "":
 			return fmt.Errorf("CI systems %s and %s have the same issuer and audience", name, systems[id])
 		case !Plain(c.Project, 200) || !Plain(c.Branch, 200) || !Plain(c.PipelineFile, 200) || !Plain(c.Run, 200) || c.Commit != "" && !Plain(c.Commit, 200) || c.Starter != "" && !Plain(c.Starter, 200):

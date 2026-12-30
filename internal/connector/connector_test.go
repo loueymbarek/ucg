@@ -17,16 +17,21 @@ import (
 const secret = "aaaa-canary-aaaa-aaaa"
 
 func TestAddress(t *testing.T) {
-	gitlab, github := policyfile.CISystem{Issuer: "https://gitlab.example"}, policyfile.CISystem{Issuer: "https://token.actions.githubusercontent.com"}
-	company, trick := policyfile.CISystem{Issuer: "https://token.actions.githubusercontent.com/acme"}, policyfile.CISystem{Issuer: "https://token.actions.githubusercontent.com.evil.example"}
+	const gitlab = "https://gitlab.example"
 	for _, c := range []struct {
-		kind Kind
 		s    policyfile.CISystem
+		kind Kind
 		want string
-	}{{GitLab, gitlab, "https://gitlab.example"}, {GitHub, github, "https://api.github.com"}, {GitLab, github, ""}, {GitHub, company, "https://api.github.com"}, {GitLab, company, ""}, {GitHub, trick, ""}, {GitHub, gitlab, ""}, {"jenkins", gitlab, ""}, {"", gitlab, ""}, {"GitLab", gitlab, ""}} {
-		if got, err := Address(c.kind, c.s); got != c.want || (err == nil) != (c.want != "") {
-			t.Error(c.kind, c.s.Issuer, got, err)
+	}{{policyfile.CISystem{Type: "gitlab", Issuer: gitlab}, GitLab, gitlab}, {policyfile.CISystem{Type: "github", Issuer: "https://token.actions.githubusercontent.com/acme"}, GitHub, "https://api.github.com"}, {policyfile.CISystem{Issuer: gitlab}, "", ""}, {policyfile.CISystem{Type: "jenkins", Issuer: gitlab}, "", ""}} {
+		if kind, got, err := Address(c.s); got != c.want || kind != c.kind || (err == nil) != (c.want != "") {
+			t.Error(c.s, kind, got, err)
 		}
+	}
+	if New(GitLab, gitlab, Token{}, nil, nil) == nil || New(GitHub, gitlab, Token{}, nil, nil) != nil || New("", gitlab, Token{}, nil, nil) != nil {
+		t.Error("the wrong connectors")
+	}
+	if !Has(GitLab) || Has(GitHub) || Has("") {
+		t.Error("the wrong answers")
 	}
 }
 
@@ -111,7 +116,7 @@ func TestTokenForm(t *testing.T) {
 
 // FR-025: the list says something about each operation, and claims no test without a date.
 func TestSystems(t *testing.T) {
-	if n := reflect.TypeFor[Connector]().NumMethod(); n != len(Operations)+1 { // "runs" is the list and one of them
+	if n := reflect.TypeFor[Connector]().NumMethod() + reflect.TypeFor[Receiver]().NumMethod(); n != len(Operations)+2 { // "runs" is the list and one of them, and Check is none
 		t.Error(n, "methods, but these operations:", Operations)
 	}
 	for _, s := range Systems() {

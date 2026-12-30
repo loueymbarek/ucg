@@ -158,19 +158,35 @@ func (o *Organisation) used(by By, id string) (Connection, error) {
 func (o *Organisation) DeleteConnections(ctx context.Context, before time.Time) (n int, err error) {
 	for {
 		id := ""
+		for more := true; more; { // first the copies, in small steps
+			err := o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) (err error) {
+				for _, c := range o.admin.connections {
+					if id == "" && !c.Removed.IsZero() && c.Removed.Before(before) {
+						id = c.ID
+					}
+				}
+				more, err = deleteSome(ctx, tx, "connection = $1", id)
+				return err
+			})
+			if err != nil {
+				return n, err
+			}
+		}
+		if id == "" {
+			return n, nil
+		}
 		err := o.change(ctx, func() (*event, error) {
-			for _, c := range o.admin.connections {
-				if !c.Removed.IsZero() && c.Removed.Before(before) {
-					id = c.ID
-					return &event{Type: "connection_deleted", Connection: c.Connection.change(By{})}, nil
+			c := o.admin.connections[id] // a removed one stays removed, and only this function deletes it
+			return &event{Type: "connection_deleted", Connection: c.Connection.change(By{})}, nil
+		}, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+			for _, q := range []string{"delete from copies where connection = $1", "delete from connection_checks where connection = $1", deleteConnection} {
+				if _, err := tx.Exec(ctx, q, id); err != nil {
+					return err
 				}
 			}
-			return nil, nil
-		}, func(ctx context.Context, tx pgx.Tx, _ uint64) error { // also without an event; then no row has this ID
-			_, err := tx.Exec(ctx, deleteConnection, id)
-			return err
+			return nil
 		})
-		if err != nil || id == "" {
+		if err != nil {
 			return n, err
 		}
 		n++

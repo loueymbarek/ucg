@@ -13,6 +13,7 @@ Add two parts to `policy.json`, [sign it](policy.md), copy it to the server and 
    "production": {"gateway": "gateway-1", "projects": ["payments"], "min_level": 2, "mode": "enforce"}},
  "ci_systems": {
    "gitlab": {
+     "type": "gitlab",
      "issuer": "https://gitlab.example.tn",
      "audience": "https://ucg.example.tn:8443/my-company",
      "claims": {"project": "project_id", "branch": "ref_path", "pipeline_file": "ci_config_ref_uri",

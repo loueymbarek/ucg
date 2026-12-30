@@ -4,7 +4,9 @@ package lab
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"guardian/internal/connector"
+	"guardian/internal/connector/gitlabtest"
 	"guardian/internal/roles"
 	"guardian/internal/server"
 	"guardian/internal/store"
@@ -24,26 +27,48 @@ const (
 	otherToken = "bbbb-CANARY-bbbb-bbbb"
 
 	connectionsAPI = "/api/v1/integrations"
-	addGitLab      = `{"name":"main","kind":"gitlab","ci_system":"gitlab","token":"` + readToken + `"}`
+	addGitLab      = `{"name":"main","ci_system":"gitlab","token":"` + readToken + `"}`
 )
 
-func connectionPolicy(more string) string {
-	return `{` + more + `"environments":{"production":{"gateway":"gw-a","projects":["payments"],"min_level":1,"mode":"enforce"}},"ci_systems":{
-		"gitlab":{"issuer":"https://gitlab.example","audience":"https://ucg.example/ORG","claims":{"project":"project_id","branch":"ref","pipeline_file":"ci_config_ref_uri","run":"pipeline_id"}},
-		"other":{"issuer":"https://other.example","audience":"https://ucg.example/ORG","claims":{"project":"project_id","branch":"ref","pipeline_file":"ci_config_ref_uri","run":"pipeline_id"}},
-		"github":{"issuer":"https://token.actions.githubusercontent.com","audience":"https://ucg.example/ORG","claims":{"project":"project_id","branch":"ref","pipeline_file":"ci_config_ref_uri","run":"pipeline_id"}}}}`
+// gitlabs are the people of the lab with two GitLabs. The policy names the first one.
+type gitlabs struct {
+	*staff
+	gitlab, other *gitlabtest.GitLab
 }
 
-func (s *staff) policies(more string) {
+func (s *gitlabs) policies(more string) {
+	ca, _ := json.Marshal(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.CA.Cert.Raw})))
+	const claims = `"audience":"https://ucg.example/ORG","claims":{"project":"project_id","branch":"ref","pipeline_file":"ci_config_ref_uri","run":"pipeline_id"}`
 	s.Policies = map[string]string{}
 	for _, org := range []string{"lab-org", "client-b"} {
-		s.Policies[org] = strings.ReplaceAll(connectionPolicy(more), "ORG", org)
+		s.Policies[org] = strings.ReplaceAll(`{`+more+`"environments":{"production":{"gateway":"gw-a","projects":["payments"],"min_level":1,"mode":"enforce"}},"ci_systems":{
+			"gitlab":{"type":"gitlab","issuer":"`+s.gitlab.URL+`","ca":CERTIFICATE,`+claims+`},
+			"untyped":{"issuer":"https://other.example",`+claims+`},
+			"github":{"type":"github","issuer":"https://token.actions.githubusercontent.com",`+claims+`}},
+			"pipelines":{"main":{"ci_system":"gitlab","projects":["payments"],"from":{"project":"1","branch":"refs/heads/main","pipeline_file":"x"}},
+				"release":{"ci_system":"gitlab","projects":["payments"],"from":{"project":"1","branch":"refs/heads/release","pipeline_file":"x"}},
+				"tag":{"ci_system":"gitlab","projects":["payments"],"from":{"project":"group/shop","branch":"refs/tags/v1","pipeline_file":"x"}}}}`, "ORG", org)
+		// Last, because the letters of a certificate can be anything, also ORG.
+		s.Policies[org] = strings.Replace(s.Policies[org], "CERTIFICATE", string(ca), 1)
 	}
 }
 
-func connected(t *testing.T) *staff {
+func connected(t *testing.T) *gitlabs {
 	t.Helper()
-	s := newStaff(t)
+	s := &gitlabs{staff: newStaff(t)}
+	for _, g := range []**gitlabtest.GitLab{&s.gitlab, &s.other} {
+		cert, key, err := s.CA.Server("127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := tls.X509KeyPair(cert, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*g = gitlabtest.New(&pair)
+		(*g).Tokens = []string{readToken, otherToken}
+		t.Cleanup((*g).Close)
+	}
 	s.TokenKeys = map[string][]byte{"lab-org": bytes.Repeat([]byte{1}, 32), "client-b": bytes.Repeat([]byte{2}, 32)}
 	s.policies("")
 	s.restart(t)
@@ -106,12 +131,12 @@ func TestTokenOfAConnectionIsNeverShown(t *testing.T) {
 	add("GET", connectionsAPI, "")
 	add("POST", connectionsAPI, addGitLab) // the name exists
 	for _, bad := range []string{
-		`{"name":"main","kind":"gitlab","ci_system":"gitlab","token":["` + readToken + `"]}`,
-		`{"name":"main","kind":"gitlab","ci_system":"gitlab","` + readToken + `":"x"}`,
-		`{"name":"x","kind":"gitlab","ci_system":"gitlab","token":"` + readToken + ` "}`,
-		`{"name":"` + readToken + `","kind":"gitlab","ci_system":"gitlab","token":"` + readToken + `"}`,
+		`{"name":"main","ci_system":"gitlab","token":["` + readToken + `"]}`,
+		`{"name":"main","ci_system":"gitlab","` + readToken + `":"x"}`,
+		`{"name":"x","ci_system":"gitlab","token":"` + readToken + ` "}`,
+		`{"name":"` + readToken + `","ci_system":"gitlab","token":"` + readToken + `"}`,
 		`{"name":"x","kind":"` + readToken + `","ci_system":"gitlab","token":"` + readToken + `"}`,
-		`{"name":"x","kind":"gitlab","ci_system":"` + readToken + `","token":"` + readToken + `"}`,
+		`{"name":"x","ci_system":"` + readToken + `","token":"` + readToken + `"}`,
 		`{"token":"` + readToken + `","token":"` + readToken + `"}`, readToken, `{"token":"` + readToken,
 	} {
 		add("POST", connectionsAPI, bad)
@@ -146,10 +171,10 @@ func TestLifeOfAConnection(t *testing.T) {
 	owner.t = t
 	now := time.Now()
 	c := owner.integration("POST", connectionsAPI, addGitLab, 201)
-	if c.Address != "https://gitlab.example" || c.Status != "not_checked" || c.Name != "main" || c.Kind != connector.GitLab {
+	if c.Address != s.gitlab.URL || c.Status != "working" || c.Name != "main" || c.Kind != connector.GitLab {
 		t.Error(c)
 	}
-	hub := owner.integration("POST", connectionsAPI, `{"name":"hub","kind":"github","ci_system":"github","token":"`+otherToken+`"}`, 201)
+	hub := owner.integration("POST", connectionsAPI, `{"name":"hub","ci_system":"github","token":"`+otherToken+`"}`, 201)
 	if hub.Address != "https://api.github.com" {
 		t.Error(hub)
 	}
@@ -205,13 +230,13 @@ func TestAddressComesFromThePolicy(t *testing.T) {
 	owner := s.who["all tenant-owner"]
 	owner.t = t
 	for name, body := range map[string]string{
-		"address":        `{"name":"a","kind":"gitlab","ci_system":"gitlab","token":"` + readToken + `","address":"https://evil.example"}`,
-		"unknown system": `{"name":"a","kind":"gitlab","ci_system":"none","token":"` + readToken + `"}`,
-		"other kind":     `{"name":"a","kind":"github","ci_system":"gitlab","token":"` + readToken + `"}`,
-		"no kind":        `{"name":"a","ci_system":"gitlab","token":"` + readToken + `"}`,
-		"no name":        `{"kind":"gitlab","ci_system":"gitlab","token":"` + readToken + `"}`,
-		"odd name":       `{"name":"a b","kind":"gitlab","ci_system":"gitlab","token":"` + readToken + `"}`,
-		"no token":       `{"name":"a","kind":"gitlab","ci_system":"gitlab"}`,
+		"address":        `{"name":"a","ci_system":"gitlab","token":"` + readToken + `","address":"https://evil.example"}`,
+		"unknown system": `{"name":"a","ci_system":"none","token":"` + readToken + `"}`,
+		"a kind":         `{"name":"a","kind":"gitlab","ci_system":"gitlab","token":"` + readToken + `"}`,
+		"no type":        `{"name":"a","ci_system":"untyped","token":"` + readToken + `"}`,
+		"no name":        `{"ci_system":"gitlab","token":"` + readToken + `"}`,
+		"odd name":       `{"name":"a b","ci_system":"gitlab","token":"` + readToken + `"}`,
+		"no token":       `{"name":"a","ci_system":"gitlab"}`,
 		"two objects":    addGitLab + "{}",
 		"null":           "null",
 	} {
@@ -231,13 +256,13 @@ func TestAddressComesFromThePolicy(t *testing.T) {
 	}
 	status := func() string { t.Helper(); return owner.integrations()[0].Status }
 	for org, doc := range s.Policies {
-		s.Policies[org] = strings.ReplaceAll(doc, "https://gitlab.example", "https://new.example")
+		s.Policies[org] = strings.ReplaceAll(doc, s.gitlab.URL, s.other.URL)
 	}
 	s.restart(t)
 	if got := status(); got != "needs_token" {
 		t.Error("after a new address:", got)
 	}
-	if v := owner.integration("PUT", connectionsAPI+"/"+c.ID+"/token", `{"token":"`+otherToken+`"}`, 200); v.Address != "https://new.example" || v.Status != "not_checked" {
+	if v := owner.integration("PUT", connectionsAPI+"/"+c.ID+"/token", `{"token":"`+otherToken+`"}`, 200); v.Address != s.other.URL || v.Status != "working" {
 		t.Error(v)
 	}
 	s.TokenKeys["lab-org"] = bytes.Repeat([]byte{9}, 32)
@@ -256,7 +281,8 @@ func TestAddressComesFromThePolicy(t *testing.T) {
 		}
 	}
 	for org, doc := range s.Policies {
-		s.Policies[org] = strings.ReplaceAll(strings.ReplaceAll(doc, `"gitlab":`, `"renamed":`), "https://new.example", "https://gitlab.example")
+		doc = strings.ReplaceAll(strings.ReplaceAll(doc, `"gitlab":`, `"renamed":`), `"ci_system":"gitlab"`, `"ci_system":"renamed"`)
+		s.Policies[org] = strings.ReplaceAll(doc, s.other.URL, s.gitlab.URL)
 	}
 	s.TokenKeys["lab-org"] = bytes.Repeat([]byte{9}, 32)
 	s.restart(t)

@@ -406,6 +406,7 @@ func serve(args []string) error {
 	defer stop()
 	s.RecordKeys(ctx)
 	go s.WatchKeys(ctx, 5*time.Second)
+	go s.Sync(ctx)
 	go func() {
 		for {
 			s.CheckPolicies()

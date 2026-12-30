@@ -14,7 +14,7 @@ change internal/store/migrations/0002_organisations.sql | alter table gateways  
 change internal/store/migrations/0002_organisations.sql | add foreign key (tenant_id, requested_seq) references audit_events (tenant_id, seq); | add check (true); | TestReferencesStayInTheOrganisation
 change internal/store/migrations/0004_sessions.sql | alter table sessions enable row level security, force row level security; | alter table sessions enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0005_members.sql | alter table members enable row level security, force row level security; | alter table members enable row level security; | TestEveryTableIsProtected
-change internal/store/migrate.go | grant insert on audit_events, releases, gateways, sessions, members, connections to USER; | grant insert, delete on audit_events, releases, gateways, sessions, members, connections to USER; | TestEveryTableIsProtected
+change internal/store/migrate.go | grant insert on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies to USER; | grant insert, delete on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies to USER; | TestEveryTableIsProtected
 change internal/store/migrate.go | revoke all on all tables in schema ucg from USER; |  | TestMigrateTakesExtraRightsAway
 change internal/store/postgres.go | "synchronous_commit": "on", |  | TestWritesAreDurable
 change internal/store/postgres.go | where id = $1 and status = 'pending' returning requested_seq | where id = $1 returning requested_seq | TestEachStepHappensOnce
@@ -147,7 +147,10 @@ accept internal/citoken/citoken.go Verify: claims["iat"] == nil | the library th
 accept internal/citoken/citoken.go ask: !ok | without claims the issuer is wrong
 accept internal/server/identity.go same: i == nil | the database keeps no pipeline without its identity
 change internal/store/migrations/0010_connections.sql | alter table connections enable row level security, force row level security; | alter table connections enable row level security; | TestEveryTableIsProtected
-change internal/store/migrate.go | grant delete on members, connections to USER; | grant delete, update on members, connections to USER; | TestConnectionsOfTwoOrganisations
+change internal/store/migrate.go | grant delete on members, connections, connection_checks, copies to USER; | grant delete, update on members, connections, connection_checks, copies to USER; | TestConnectionsOfTwoOrganisations
 change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Connection, p.Kind, p.Address) | TestSealedTokenOpensInOnePlace
 change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Organisation, p.Kind, p.Address) | TestSealedTokenOpensInOnePlace
 change internal/connector/box.go | %q\n%q\n%q\n%q", p.Organisation, p.Connection, p.Kind, p.Address) | %q\n%q\n%q", p.Organisation, p.Connection, p.Kind) | TestSealedTokenOpensInOnePlace
+change internal/store/migrations/0011_copies.sql | alter table copies enable row level security, force row level security; | alter table copies enable row level security; | TestEveryTableIsProtected
+change internal/store/migrations/0011_copies.sql | alter table connection_checks enable row level security, force row level security; | alter table connection_checks enable row level security; | TestEveryTableIsProtected
+change internal/connector/gitlab.go | http.ErrUseLastResponse | nil | TestGitLab

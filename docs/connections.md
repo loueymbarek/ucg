@@ -2,28 +2,69 @@
 
 A connection lets UCG ask GitLab or GitHub about projects and runs. It needs a token that **can only read**.
 
-**Now UCG only keeps the token safely. It does not call GitLab or GitHub yet**, so a new connection says `not_checked`. The calls
-come with tasks 2.5 and 2.7.
+**GitLab works** (tested with GitLab CE 19.7.0). For GitHub, UCG only keeps the token, and the connection says `not_checked`; the calls come with task
+2.7. **Decisions about releases do not use this data yet** (task 2.8), and never wait for it.
 
 ## Add one
 
-1. The CI system must be in `ci_systems` of the [signed policy](identity.md). The policy alone decides where the token goes:
+1. The CI system must be in `ci_systems` of the [signed policy](identity.md), with `"type": "gitlab"` or `"type": "github"`. The policy alone decides where the token goes:
    to the `issuer` of a GitLab, or to `api.github.com`. Somebody who steals the session of an owner cannot send it elsewhere.
-2. Make a token in GitLab or GitHub: only reading, only the projects that UCG needs, and with an end date.
+2. Make a token in GitLab or GitHub: only reading, only the projects that UCG needs, and with an end date. In GitLab: an access token with only
+   the scope `read_api`. With the role Reporter UCG sees everything but the runners; those need Maintainer.
 3. An owner sends it, with the session cookie of the browser. There is no page for it yet.
 
 | Call | Who | Meaning |
 |---|---|---|
-| `POST /api/v1/integrations` | owner | `{"name":"main","kind":"gitlab","ci_system":"<name in the policy>","token":"..."}` |
+| `POST /api/v1/integrations` | owner | `{"name":"main","ci_system":"<name in the policy>","token":"..."}` |
 | `GET /api/v1/integrations` | owner, security admin | List them. The token is never shown |
 | `PUT /api/v1/integrations/<ID>/token` | owner | `{"token":"..."}` replaces the token |
 | `DELETE /api/v1/integrations/<ID>` | owner | Disconnect |
+| `POST /api/v1/integrations/<ID>/sync` | owner | Copy soon, but at most once in a minute |
+| `GET /api/v1/integrations/<ID>/repositories` | owner, security admin | The projects that the token can see |
+| `GET /api/v1/integrations/<ID>/repositories/<project ID>` | owner, security admin | Pipeline file, branch rules and runners |
+| `GET /api/v1/integrations/<ID>/repositories/<project ID>/runs` | owner, security admin | The runs with their jobs |
 | `GET /api/v1/capabilities` | everybody who is signed in | What UCG can do with each CI system, what is missing, and when it was tested |
 
-`needs_token` means that the saved token is not used: the address in the policy changed, the CI system is no longer in the
+The two lists give the highest ID first. `?limit=` is 1 to 100, and `?before=<ID>` gives the next part.
+
+UCG asks GitLab about a new token before it saves it. A token that GitLab refuses, or that can write, is not saved (`TOKEN_REFUSED`). When
+GitLab does not answer in 10 seconds or has a problem, the token is saved without this check. UCG then checks it before it copies anything. If it can
+write, UCG does not use it, but it stays saved, encrypted, until you replace it or disconnect.
+
+| Status | Meaning |
+|---|---|
+| `working` | The last try worked. `detail` says what the copy does not have, or that there is no copy yet |
+| `token_refused` | GitLab refuses the token, or the token can write now. Enter another one |
+| `not_reachable` | GitLab did not answer, or not in a way that UCG understands. UCG tries again |
+| `needs_token` | See below |
+| `policy_expired` | UCG asks nothing until somebody signs the policy again |
+| `not_checked` | UCG did not ask yet |
+| `removed` | Disconnected |
+
+`checked` is the time of the last try, and `copied` the time of the last copy that worked with this token.
+
+`needs_token` means that the saved token is not used: the CI system in the policy has no `type` (add the line; a new token does not
+help), the address in the policy changed, the CI system is no longer in the
 policy, or the server has another key. An owner enters a token again. When the policy has expired, UCG takes no new token.
 
+## What UCG copies
+
+Every 15 minutes, or when an owner asks:
+
+- the ID, name, main branch and visibility of each project that the token can see (at most 5000),
+- only for projects in `pipelines` of the signed policy: the runs that changed in the last 30 days (at most 1000), their jobs (at most 200 of each run),
+  the runners, the pipeline file, and the rules of the main branch and of the branches in the policy.
+
+No code, no job logs and no variables. The states are `waiting`, `running`, `succeeded`, `failed`, `cancelled`, `skipped` and
+`unknown`. A word that UCG does not know is `unknown`, never `succeeded`. `native_state` has the word of GitLab.
+
+A copy that stops leaves the old one of the project it was reading. A problem of one project does not stop the others. The first copy of a large project needs several turns: 200 new runs in each. A copy stops after 10 minutes. One project can
+have 8 MB of data; then the oldest runs are missing. `detail` says what is not there.
+When the policy has expired, UCG asks nothing.
+
 ## Disconnect
+
+UCG stops its requests at once. The copied data stays readable until the rest of the connection is deleted (see below).
 
 UCG deletes the encrypted token at once. **Delete the token in GitLab or GitHub too.** Only that stops every copy.
 The rest (name, address, times) is deleted after 90 days, or after `"keep_removed_connections_days"` (1 to 3650) in `policy.json`. The server looks
@@ -50,6 +91,9 @@ To replace the key: move the file away, run the command, restart, and enter each
 - A backup of the database has the encrypted tokens of its time. Together with the key and its passphrase it opens them. Keep the
   three apart. A restored backup also brings back connections that were removed since.
 - PostgreSQL can keep a deleted row on the disk for some time, until it cleans up.
-- **UCG cannot see that a CI system in the policy is really a GitLab.** A connection of the kind `gitlab` to a Jenkins is accepted, and the
-  token belongs to the address of that Jenkins. Check the address in the answer.
-- UCG does not check that a token can only read. That comes with the first call to the CI system.
+- **The copied data is not in the audit record.** Somebody who can change the database can change it without notice, so
+  no decision uses it.
+- Everything that GitLab says is believed. A person who controls that GitLab can tell UCG anything.
+- UCG refuses an answer that repeats the token as it is, but a hostile GitLab could hide it in another form, and it would be saved.
+- Branch rules were tested with GitLab CE only. When UCG cannot be sure, `rules_known` is false, or it says that somebody can push.
+- UCG checks the scopes of a token, not what its person can do in GitLab.

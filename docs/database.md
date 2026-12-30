@@ -6,7 +6,7 @@ PostgreSQL 16. The gateway does not use this database; it has its own ledger fil
 ## Prepare
 
 Use two database users. The **owner** changes the structure. The **server** user only reads, adds and
-updates what the server needs. It cannot change an audit event, and can delete only sessions, roles of people and [connections](connections.md).
+updates what the server needs. It cannot change an audit event, and can delete only sessions, roles of people and [connections](connections.md) with what was copied from them.
 
 ```sh
 sudo -u postgres createuser ucg_owner

@@ -30,7 +30,7 @@ func TestAttackHostileConnectionBodies(t *testing.T) {
 	owner.t = t
 	c := owner.integration("POST", connectionsAPI, addGitLab, 201)
 	const k = readToken
-	head := `{"name":"x","kind":"gitlab","ci_system":"gitlab",`
+	head := `{"name":"x","ci_system":"gitlab",`
 	var answers strings.Builder
 	for name, body := range map[string]string{
 		"twice, other case":   head + `"token":"` + k + `","Token":"` + k + `"}`,
@@ -49,8 +49,8 @@ func TestAttackHostileConnectionBodies(t *testing.T) {
 		"trailing":            head + `"token":"` + k + `"} ` + k,
 		"trailing bracket":    head + `"token":"` + k + `"}]`,
 		"array":               `[` + head + `"token":"` + k + `"}]`,
-		"huge name":           `{"name":"` + strings.Repeat(k, 1000) + `","kind":"gitlab","ci_system":"gitlab","token":"` + k + `"}`,
-		"name with newline":   `{"name":"a\nb","kind":"gitlab","ci_system":"gitlab","token":"` + k + `"}`,
+		"huge name":           `{"name":"` + strings.Repeat(k, 1000) + `","ci_system":"gitlab","token":"` + k + `"}`,
+		"name with newline":   `{"name":"a\nb","ci_system":"gitlab","token":"` + k + `"}`,
 	} {
 		for _, r := range [][2]string{{"POST", connectionsAPI}, {"PUT", connectionsAPI + "/" + c.ID + "/token"}} {
 			code, text := owner.send(r[0], r[1], body)
@@ -63,7 +63,7 @@ func TestAttackHostileConnectionBodies(t *testing.T) {
 	if list := owner.integrations(); len(list) != 1 || !list[0].TokenSince.Equal(c.TokenSince) {
 		t.Error("something changed:", list)
 	}
-	leaked(t, s, answers.String())
+	leaked(t, s.staff, answers.String())
 }
 
 // A token in a query or a header, and odd ids: not in the log or the record.
@@ -90,7 +90,7 @@ func TestAttackTokenInQueryAndHeaders(t *testing.T) {
 			answers.WriteString(text)
 		}
 	}
-	leaked(t, s, answers.String())
+	leaked(t, s.staff, answers.String())
 }
 
 // Nobody else gets in: a gateway, a pipeline key, another website without Sec-Fetch-Site.
@@ -119,7 +119,7 @@ func TestAttackOtherCallers(t *testing.T) {
 			t.Error("another origin:", r, code, text)
 		}
 	}
-	if list := owner.integrations(); len(list) != 1 || list[0].Status != "not_checked" {
+	if list := owner.integrations(); len(list) != 1 || list[0].Status != "working" || !list[0].TokenSince.Equal(c.TokenSince) {
 		t.Error(list)
 	}
 }

@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"guardian/internal/connector"
+	"guardian/internal/connector/gitlabtest"
 	"guardian/internal/policyfile"
 	"guardian/internal/store"
 )
@@ -20,13 +22,17 @@ import (
 func connectionRig(t *testing.T) (*rig, *bytes.Buffer) {
 	t.Helper()
 	x := newRig(t)
+	f := gitlabtest.New(nil)
+	t.Cleanup(f.Close)
+	f.Tokens = []string{"aaaa-canary-aaaa-aaaa"}
+	x.gitlab = f
 	o := x.s.organisations["org"]
-	o.Rules.CISystems = map[string]policyfile.CISystem{"gitlab": {Issuer: "https://gitlab.example"}}
+	o.Rules.CISystems = map[string]policyfile.CISystem{"gitlab": {Type: "gitlab", Issuer: f.URL, CA: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.Certificate().Raw}))}}
 	var err error
 	if o.Tokens, err = connector.NewBox(make([]byte, 32)); err != nil {
 		t.Fatal(err)
 	}
-	x.store.connections = []store.Connection{{ID: "c1", Name: "main", Kind: "gitlab", CISystem: "gitlab", Address: "https://gitlab.example"}}
+	x.store.connections = []store.Connection{{ID: "c1", Name: "main", Kind: "gitlab", CISystem: "gitlab", Address: f.URL}}
 	var log bytes.Buffer
 	x.s.cfg.Log = slog.New(slog.NewTextHandler(&log, nil))
 	return x, &log
@@ -36,7 +42,7 @@ func connectionRig(t *testing.T) (*rig, *bytes.Buffer) {
 func TestFailedChangesOfConnections(t *testing.T) {
 	const token = "aaaa-canary-aaaa-aaaa"
 	calls := map[string][3]string{
-		"AddConnection":    {"POST", "/api/v1/integrations", `{"name":"a","kind":"gitlab","ci_system":"gitlab","token":"` + token + `"}`},
+		"AddConnection":    {"POST", "/api/v1/integrations", `{"name":"a","ci_system":"gitlab","token":"` + token + `"}`},
 		"ReplaceToken":     {"PUT", "/api/v1/integrations/c1/token", `{"token":"` + token + `"}`},
 		"RemoveConnection": {"DELETE", "/api/v1/integrations/c1", ""},
 	}
@@ -97,7 +103,7 @@ func TestAnswersAboutConnections(t *testing.T) {
 func TestTokenInTheAddressIsNotLogged(t *testing.T) {
 	const token, good = "aaaa-canary-aaaa-aaaa", "/api/v1/integrations/con_0123456789abcdef0123456789abcdef"
 	x, log := connectionRig(t)
-	for _, path := range []string{"/api/v1/integrations/" + token, "/api/v1/integrations/" + token + "/token", good + "/" + token, good + token, "/api/v1/integrations/con_" + token} {
+	for _, path := range []string{"/api/v1/integrations/" + token, "/api/v1/integrations/" + token + "/token", good + "/" + token, good + token, good + "/repositories/" + token, good + "/repositories/1/" + token, good + "/repositories/1/runs/" + token, good + "/sync/" + token, "/api/v1/integrations/con_" + token} {
 		x.do(asPerson, "DELETE", path, "", "Sec-Fetch-Site", "same-origin")
 		if got := place(httptest.NewRequest("DELETE", path, nil)); strings.Contains(got, token) {
 			t.Error(got)
@@ -106,7 +112,7 @@ func TestTokenInTheAddressIsNotLogged(t *testing.T) {
 	if strings.Contains(log.String(), token) || !strings.Contains(log.String(), "/api/v1/integrations/...") {
 		t.Error(log)
 	}
-	for _, path := range []string{good, good + "/token", "/api/v1/integrations", "/api/v1/audit"} {
+	for _, path := range []string{good, good + "/token", good + "/sync", good + "/repositories", good + "/repositories/12", good + "/repositories/12/runs", "/api/v1/integrations", "/api/v1/audit"} {
 		if got := place(httptest.NewRequest("GET", path, nil)); got != path {
 			t.Error(got)
 		}
@@ -116,7 +122,7 @@ func TestTokenInTheAddressIsNotLogged(t *testing.T) {
 func TestExpiredPolicyTakesNoToken(t *testing.T) {
 	x, _ := connectionRig(t)
 	x.s.organisations["org"].Rules.Expires = time.Now().Add(-time.Second)
-	for _, c := range [][3]string{{"POST", "/api/v1/integrations", `{"name":"a","kind":"gitlab","ci_system":"gitlab","token":"aaaa-canary-aaaa-aaaa"}`}, {"PUT", "/api/v1/integrations/c1/token", `{"token":"aaaa-canary-aaaa-aaaa"}`}} {
+	for _, c := range [][3]string{{"POST", "/api/v1/integrations", `{"name":"a","ci_system":"gitlab","token":"aaaa-canary-aaaa-aaaa"}`}, {"PUT", "/api/v1/integrations/c1/token", `{"token":"aaaa-canary-aaaa-aaaa"}`}} {
 		if code, out := x.do(asPerson, c[0], c[1], c[2], "Sec-Fetch-Site", "same-origin"); code != 409 || !strings.Contains(out, "POLICY_EXPIRED") {
 			t.Error(code, out)
 		}

@@ -241,7 +241,7 @@ for s in "${systems[@]}"; do
     gitlab)
       identities+=(gitlab); gl "projects/$project/variables/UCG_KEY" -X DELETE # ucg refuses a key and a token together
       path=$(gl "projects/$project" | jq -r .path_with_namespace)
-      trust gitlab "$(jq -n --arg i "https://localhost:$gl_port" --rawfile ca $gl_ca '{issuer: $i, ca: $ca, require: {ref_protected: "true"},
+      trust gitlab "$(jq -n --arg i "https://localhost:$gl_port" --rawfile ca $gl_ca '{type: "gitlab", issuer: $i, ca: $ca, require: {ref_protected: "true"},
         claims: {project: "project_id", branch: "ref_path", pipeline_file: "ci_config_ref_uri", run: "pipeline_id", commit: "sha", starter: "user_id"}}')" \
         "$project" refs/heads/main "localhost:$gl_port/$path//.gitlab-ci.yml@refs/heads/main" ;;
     jenkins) # The address of a job stands for all three. This Jenkins has no https, so the policy has its keys
@@ -282,6 +282,17 @@ if [ ${#identities[@]} -gt 0 ]; then
     ucg-server audit timeline "${c[@]}" -organisation demo -id "$id" | grep -q "started by $starter" || fail "$s: who started it"
     echo "ok: a release from $s waits for a person who did not start it ($starter)"
   done
+fi
+
+# 10. A connection copies what GitLab shows about the runs above. The people and their sign-in are those of the tests
+if has gitlab; then
+  reads=read-$(openssl rand -hex 10)
+  echo "$reads" | docker exec -i "$gitlab" gitlab-rails runner 't = User.find_by_username("root").personal_access_tokens.build(name: "ucg", scopes: ["read_api"], expires_at: 2.days.from_now); t.set_token(STDIN.read.strip); t.save!' >"$work/rails.log" 2>&1 || fail "no token that can only read"
+  for id in $(gl "projects/$project/pipelines?order_by=id&sort=desc&per_page=100" | jq -r '.[].id'); do
+    gl "projects/$project/pipelines/$id/jobs?include_retried=true&per_page=100" | jq --argjson run "$(gl "projects/$project/pipelines/$id")" '{ID: ($run.id | tostring), Status: $run.status, Jobs: (sort_by(.id) | map({ID: (.id | tostring), Name: .name, Status: .status}))}'
+  done | jq -s --arg a "https://localhost:$gl_port" --rawfile ca $gl_ca --arg r "$reads" --arg w "$token" --arg p "$project" --arg n "$path" '{Address: $a, CA: $ca, Reads: $r, Writes: $w, Project: $p, Path: $n, Runs: .}' > "$work/real.json"
+  UCG_REAL_GITLAB=$work/real.json go test -count=1 -run '^TestRealGitLab$' -v ./internal/lab > "$work/real.log" 2>&1 && grep -q '^--- PASS: TestRealGitLab' "$work/real.log" || { cat "$work/real.log"; fail "the connection to GitLab"; }
+  echo "ok: a connection copied $(jq '.Runs | length' "$work/real.json") runs like GitLab shows them, twice without doubles; a token that can write is refused"
 fi
 
 for s in "${keyed[@]}"; do ! grep -qF "${key[$s]}" "$work"/log-* "$work/server.log" "$work/gateway.log" || fail "the key of $s is in a log"; done

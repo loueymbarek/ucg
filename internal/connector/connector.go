@@ -4,10 +4,10 @@ package connector
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"guardian/internal/policyfile"
@@ -21,35 +21,33 @@ const (
 	GitHub Kind = "github"
 )
 
-const (
-	githubIssuer = "https://token.actions.githubusercontent.com"
-	githubAPI    = "https://api.github.com"
-)
+const githubAPI = "https://api.github.com"
 
-// Address returns where the token of a connection goes. Only the signed policy
-// decides that, so nobody who can add a connection can send a token to another place.
-func Address(k Kind, s policyfile.CISystem) (string, error) {
-	// A company at GitHub can have its name after the address.
-	github := strings.HasPrefix(s.Issuer+"/", githubIssuer+"/")
-	switch {
-	case k == GitLab && !github:
-		return s.Issuer, nil
-	case k == GitHub && github:
-		return githubAPI, nil
+// Address returns the connector and the address for the token of a connection. Only the signed
+// policy decides that, so nobody who can add a connection can send a token to another place.
+func Address(s policyfile.CISystem) (Kind, string, error) {
+	switch k := Kind(s.Type); k {
+	case GitLab:
+		return k, s.Issuer, nil
+	case GitHub:
+		return k, githubAPI, nil
 	}
-	return "", errors.New("kind must be gitlab or github, and github only for the address of GitHub")
+	return "", "", errors.New(`the signed policy does not say the "type" of this CI system: gitlab or github`)
 }
 
 // Repository is a place with code. IDs are those of the CI system: they never change.
 type Repository struct {
-	ID, Name      string
-	DefaultBranch string
-	Private       bool
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+	Private       bool   `json:"private"`
 }
 
 // Workflow is a file that says what a run does.
 type Workflow struct {
-	ID, Repository, Path string
+	ID         string `json:"id"`
+	Repository string `json:"repository"`
+	Path       string `json:"path"`
 }
 
 // State is where a run or a job is.
@@ -67,34 +65,49 @@ const (
 
 // Run is one execution of a workflow.
 type Run struct {
-	ID, Repository, Workflow string
-	Branch, Commit           string
-	Starter                  string // ID of the person or program
-	State                    State
-	Created, Finished        time.Time
+	ID         string    `json:"id"`
+	Repository string    `json:"repository"`
+	Workflow   string    `json:"workflow"`
+	Branch     string    `json:"branch"`
+	Commit     string    `json:"commit"`
+	Starter    string    `json:"starter,omitempty"` // ID of the person or program; not in a list of runs
+	Trigger    string    `json:"trigger,omitempty"` // in the words of the CI system
+	State      State     `json:"state"`
+	Native     string    `json:"native_state"` // in the words of the CI system
+	Created    time.Time `json:"created,omitzero"`
+	Updated    time.Time `json:"updated,omitzero"`
+	Finished   time.Time `json:"finished,omitzero"` // not in a list of runs
 }
 
 // Job is a part of a run.
 type Job struct {
-	ID, Run, Name, Runner string
-	State                 State
-	Started, Finished     time.Time
+	ID       string    `json:"id"`
+	Run      string    `json:"run"`
+	Name     string    `json:"name"`
+	Runner   string    `json:"runner,omitempty"`
+	State    State     `json:"state"`
+	Native   string    `json:"native_state"`
+	Started  time.Time `json:"started,omitzero"`
+	Finished time.Time `json:"finished,omitzero"`
 }
 
 // Runner is a computer that runs jobs.
 type Runner struct {
-	ID, Name string
-	Shared   bool // not only for one repository or group
-	Online   bool
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Shared bool   `json:"shared"` // not only for one repository
+	Online bool   `json:"online"`
 }
 
 // Protection says who can change a branch.
 type Protection struct {
-	Protected     bool
-	ForcePush     bool
-	Reviews       int  // approvals that a change needs
-	ReviewsKnown  bool // false when the CI system does not tell
-	DirectPushers bool // somebody can push without a review
+	Branch        string `json:"branch"`
+	Protected     bool   `json:"protected"`
+	RulesKnown    bool   `json:"rules_known"` // false: the CI system does not show the next two to this token
+	ForcePush     bool   `json:"force_push"`
+	DirectPushers bool   `json:"direct_pushers"` // somebody can push without a review
+	ReviewsKnown  bool   `json:"reviews_known"`  // false: the CI system does not tell the next one
+	Reviews       int    `json:"reviews"`        // approvals that a change needs
 }
 
 // Event is something that the CI system reported.
@@ -109,20 +122,51 @@ type Page[T any] struct {
 	Next string
 }
 
-// ErrNotFound means that the CI system has no such thing, or does not show it to this token.
-var ErrNotFound = errors.New("the CI system does not have this, or does not show it")
+// The errors of a connector. They never have the token, or a text of the CI system.
+var (
+	ErrToken       = errors.New("the CI system refuses the token: it is wrong, has expired or was revoked")
+	ErrWrites      = errors.New("the token can do more than read; make one that can only read")
+	ErrForbidden   = errors.New("the token may not read this")
+	ErrNotFound    = errors.New("the CI system does not have this, or does not show it")
+	ErrBusy        = errors.New("the CI system says that there are too many requests")
+	ErrUnreachable = errors.New("the CI system cannot be reached, or has a problem")
+	ErrCertificate = errors.New("the certificate of the CI system is not trusted")
+	ErrAnswer      = errors.New("the answer of the CI system was not understood")
+)
 
 // Connector asks one CI system. It only reads.
 type Connector interface {
+	// Check asks what the token can do. It must be able to read, and nothing else.
+	Check(ctx context.Context) error
 	Repositories(ctx context.Context, page string) (Page[Repository], error)
 	Workflows(ctx context.Context, repository, page string) (Page[Workflow], error)
-	Runs(ctx context.Context, repository, page string) (Page[Run], error)
+	// Runs lists those that changed since a time, the newest first.
+	Runs(ctx context.Context, repository string, since time.Time, page string) (Page[Run], error)
 	Run(ctx context.Context, repository, id string) (Run, error)
 	Jobs(ctx context.Context, repository, run, page string) (Page[Job], error)
 	Runners(ctx context.Context, repository, page string) (Page[Runner], error)
 	Protection(ctx context.Context, repository, branch string) (Protection, error)
+}
+
+// Receiver takes the messages of one CI system (task 2.6).
+type Receiver interface {
 	// Event checks that the CI system sent a message, and reads it.
 	Event(header http.Header, body []byte) (Event, error)
+}
+
+// MaxPages is the most pages of one list that anybody should read.
+const MaxPages = 100
+
+// Has reports whether there is a connector for a kind.
+func Has(k Kind) bool { return k == GitLab }
+
+// New returns the connector for a kind, or nil when there is none yet. It does not connect.
+// Before each request it calls may, and an error of may is the result.
+func New(k Kind, address string, t Token, roots *x509.CertPool, may func() error) Connector {
+	if k == GitLab {
+		return NewGitLab(address, t, roots, may)
+	}
+	return nil
 }
 
 // System is one line of the list of what UCG can do with a CI system (FR-025).
@@ -136,7 +180,7 @@ type System struct {
 	Missing   []string          `json:"limits"`              // what this system does not tell, or UCG does not check
 }
 
-// Operations are the names in System.Can, one for each method of Connector.
+// Operations are the names in System.Can, for what Connector and Receiver do.
 var Operations = []string{"repositories", "workflows", "runs", "jobs", "runners", "branch_protection", "events"}
 
 func every(answer string) map[string]string {
@@ -150,8 +194,14 @@ func every(answer string) map[string]string {
 // Systems is the list. Change a line only after its test with the real system ran.
 func Systems() []System {
 	const cannot = "UCG believes the identity token about the run, the commit and the branch, and does not ask the CI system yet"
+	gitlab := every("yes")
+	gitlab["events"] = "planned"
 	return slices.Clone([]System{
-		{Name: "GitLab CI", Levels: []string{"L1", "L2"}, Version: "19.7.0", Tested: "2026-12-29", Can: every("planned"), Missing: []string{cannot}},
+		{Name: "GitLab CI", Levels: []string{"L1", "L2"}, Connector: true, Version: "19.7.0", Tested: "2026-12-29", Can: gitlab, Missing: []string{
+			"UCG copies what GitLab says every 15 minutes, but decisions do not use it yet: for them UCG believes the identity token",
+			"GitLab CE does not say how many people must review a change",
+			"only maintainers see the runners",
+			"runs, jobs and branch rules only of projects in the signed policy, and of the last 30 days"}},
 		{Name: "GitHub Actions", Levels: []string{"L1", "L2"}, Version: "github.com", Tested: "2026-12-29", Can: every("planned"), Missing: []string{cannot, "GitHub Enterprise Server was not tested"}},
 		{Name: "Jenkins", Levels: []string{"L1", "L2"}, Version: "2.580.3 with the plugin OpenID Connect Provider", Tested: "2026-12-29", Can: every("planned"), Missing: []string{cannot, "its tokens do not say who started the run, or the commit"}},
 		{Name: "Any other system or script", Levels: []string{"L1"}, Version: "a shell script", Tested: "2026-12-29", Can: every("no"), Missing: []string{"UCG knows only that somebody has the key", "a system that gives identity tokens can reach L2 with settings in the policy; it was not tested"}},
