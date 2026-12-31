@@ -331,6 +331,51 @@ func TestCrossCheckAgain(t *testing.T) {
 	}
 }
 
+// AT-004: a cancelled run releases nothing, also where L2 is enough. Only a clear answer stops it.
+func TestCancelledRunAtEveryLevel(t *testing.T) {
+	s := newCrossing(t, typed).connect(t)
+	level2 := func() string { // GitLab does not answer now
+		s.before(answer("/pipelines/1001", 429))
+		defer s.before(nil)
+		r, code := s.asks(t, "sensitive")
+		if code != 201 || r.Status != "pending" || r.Level != 2 {
+			t.Fatal(code, r)
+		}
+		return r.ID
+	}
+	first := level2()
+	s.change(gitlabtest.Object{"status": "canceled"})
+	for _, env := range []string{"production", "trial", "sensitive"} {
+		if r, code := s.asks(t, env); code != 403 || r.Error.Code != "CI_SYSTEM_DISAGREES" || !strings.Contains(r.Error.Message, "cancelled") {
+			t.Error(env, code, r)
+		}
+	}
+	// Cancelled after the request.
+	s.ahead.Add(int64(time.Minute))
+	if r := s.becomes(t, first, "expired"); !strings.Contains(r.Reason, "cancelled") {
+		t.Error(r.Reason)
+	}
+	// GitLab calls it "failed" when another job had failed before.
+	s.change(gitlabtest.Object{"status": "failed"})
+	s.gitlab.Lock()
+	job := s.gitlab.Jobs["1001"][0]
+	job["status"] = "canceled"
+	s.gitlab.Unlock()
+	if r, code := s.asks(t, "sensitive"); code != 403 || !strings.Contains(r.Error.Message, "cancelled") {
+		t.Error(code, r)
+	}
+	s.works(t, 0)
+	s.gitlab.Lock()
+	job["status"] = "running"
+	s.gitlab.Unlock()
+	// Without an answer, L2 goes on, also later.
+	s.change(gitlabtest.Object{"status": "running"})
+	second := level2()
+	s.before(answer("/pipelines/1001", 429))
+	s.ahead.Add(int64(time.Minute))
+	s.getsGrant(t, second)
+}
+
 // The job may have ended while people looked at the release. That is no reason to stop.
 func TestJobEndedBeforeApproval(t *testing.T) {
 	s := newCrossing(t, typed).connect(t)
@@ -395,10 +440,7 @@ func TestManyWaitForGitLab(t *testing.T) {
 	}
 	id := add(200, "sensitive", 2)
 	s.ahead.Add(int64(time.Minute))
-	s.works(t, 0)
-	if got, err := s.Stores["lab-org"].Release(context.Background(), id); err != nil || got.Grant == nil {
-		t.Error("no grant:", got.Status, got.Reason, err)
-	}
+	s.getsGrant(t, id)
 }
 
 // An owner disconnects GitLab while UCG asks it. The answer comes, but does not count.

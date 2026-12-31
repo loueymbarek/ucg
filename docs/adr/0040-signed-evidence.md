@@ -26,6 +26,6 @@ takes the newest by the signed time, because anybody can send an old result agai
 but not change or delete them, and compares all of them with the audit events when it starts. The same text with the same signers is kept once. When an independent key
 signed, the signature of the build job is left out. One pipeline or key can add 100 pieces and 20 MiB in an hour.
 
-**It decides nothing yet.** Task 3.2 makes checks required, on the server and again on the gateway.
+**Who needs it** is in [ADR-0041](0041-required-checks.md).
 
 Not chosen: the public Sigstore (it would publish names of projects, and needs the internet), keys in the database (whoever controls the server could add one), and Chainloop (one more system to run).

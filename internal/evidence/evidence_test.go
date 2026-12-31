@@ -186,6 +186,7 @@ func TestSignedNonsense(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, change := range map[string][2]string{
+		"a long result":       {`{"_type"`, strings.Repeat(" ", maxResult) + `{"_type"`},
 		"no statement":        {"https://in-toto.io/Statement/v1", "https://in-toto.io/Statement/v9"},
 		"no type":             {CheckResult, ""},
 		"no digest":           {file[7:], ""},

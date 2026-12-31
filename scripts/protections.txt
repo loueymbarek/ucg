@@ -56,7 +56,6 @@ change internal/policyfile/release.rego | input.level >= data.environments[input
 change internal/store/postgres.go | reason = $2 where id = $1 and status in ('pending', 'waiting_approval') | reason = $2 where id = $1 | TestExpire
 change internal/server/server.go | if o.Rules.Expired(rel.Created) { | if false { | TestPolicyExpiresWhileTheServerRuns
 change internal/server/server.go | rel.Decision.Allow, rel.Decision.WouldDeny, rel.Decision.Obligations = false, false, nil |  | TestBrokenPolicyDeniesAndIsRecorded
-change internal/server/server.go | rel.Status == store.StatusPending && !o.Rules.Expired(now) { | rel.Status == store.StatusPending { | TestPolicyExpiresWhileTheServerRuns
 change internal/server/server.go | g != nil && g.Epoch == epoch && | g != nil && | TestAnswerToGateway
 change internal/store/postgres.go | const maxOpen = 1000 | const maxOpen = 100000 | TestOpenIsLimited
 change internal/citoken/citoken.go | SupportedSigningAlgs: signin.Algorithms, Now: s.now | SkipExpiryCheck: true, SupportedSigningAlgs: signin.Algorithms, Now: s.now | TestExpiredLater
@@ -159,6 +158,11 @@ change internal/store/migrations/0012_messages.sql | alter table webhook_secrets
 change internal/store/migrations/0012_messages.sql | alter table messages enable row level security, force row level security; | alter table messages enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0015_evidence.sql | alter table evidence enable row level security, force row level security; | alter table evidence enable row level security; | TestEveryTableIsProtected
 change internal/store/migrations/0015_evidence.sql | alter table evidence_files enable row level security, force row level security; | alter table evidence_files enable row level security; | TestEveryTableIsProtected
+change internal/policyfile/release.rego | something_is_weak if count(check_reasons) > 0 |  | TestChecksInTheRules
+change internal/policyfile/release.rego | not is_good(name) | false | TestChecksInTheRules
+change internal/policyfile/release.rego | not is_bad(name) |  | TestChecksInTheRules
+change internal/store/evidence.go | order by (facts->>'finished')::timestamptz desc | order by seq desc | TestEvidenceForACheck
+change internal/server/cross.go | c.stopped = true; asked.IsZero() { | asked.IsZero() { | TestCancelledRunAtEveryLevel
 change internal/store/evidence.go | order by self_attested, seq desc | order by seq desc | TestManySelfAttested
 change internal/connector/message.go | mac.Write([]byte(e.id + "." + e.time + ".")) | mac.Write([]byte("m-1." + e.time + ".")) | TestFalseMessages
 change internal/connector/message.go | mac.Write([]byte(e.id + "." + e.time + ".")) | mac.Write([]byte(e.id + ".1800000000.")) | TestFalseMessages

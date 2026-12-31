@@ -44,6 +44,8 @@ type crossed struct {
 	since   time.Time // when the connection got the token that asked
 	against string    // what differs from the token
 	final   bool      // it was a clear answer, and asking again soon will not help
+	missed  bool      // UCG could not even ask
+	stopped bool      // somebody cancelled the run: no release at any level
 }
 
 func (c crossed) not(final bool, detail string) crossed {
@@ -64,6 +66,7 @@ func (s *Server) cross(ctx context.Context, o *organisation, i *store.Identity, 
 	list, err := o.Store.Connections(ctx)
 	if err != nil {
 		s.log(ctx, o, "cannot read the connections", err)
+		c.missed = true
 		return c.not(false, "UCG cannot read its connections now")
 	}
 	list = slices.DeleteFunc(list, func(x store.Connection) bool { return !x.Removed.IsZero() || x.CISystem != i.CISystem })
@@ -80,6 +83,7 @@ func (s *Server) cross(ctx context.Context, o *organisation, i *store.Identity, 
 	case place <- struct{}{}:
 		defer func() { <-place }()
 	case <-ctx.Done():
+		c.missed = true
 		return c.not(false, "too many other questions to this CI system wait for an answer")
 	}
 	for n, x := range list {
@@ -98,6 +102,19 @@ func (s *Server) cross(ctx context.Context, o *organisation, i *store.Identity, 
 		}
 	}
 	return c
+}
+
+// nobodyToAsk reports whether UCG surely has no connection to a CI system that could answer.
+func (s *Server) nobodyToAsk(ctx context.Context, o *organisation, system string) bool {
+	if o.Rules.CISystems[system].Reaches() < 3 {
+		return true
+	}
+	list, err := o.Store.Connections(ctx)
+	if err != nil {
+		s.log(ctx, o, "cannot read the connections", err)
+		return false
+	}
+	return !slices.ContainsFunc(list, func(x store.Connection) bool { return x.Removed.IsZero() && x.CISystem == system })
 }
 
 // still reports whether the connection that gave this answer is there, with the same token. An owner can disconnect it
@@ -143,6 +160,9 @@ func crossOne(ctx context.Context, c crossed, ci connector.Connector, i *store.I
 	}
 	switch run.State {
 	case connector.Cancelled:
+		if c.stopped = true; asked.IsZero() {
+			c.against = "the run was cancelled"
+		}
 		return c.not(true, "the run was cancelled")
 	case connector.Unknown:
 		return c.not(false, "the run: UCG does not understand its state")
@@ -155,6 +175,11 @@ func crossOne(ctx context.Context, c crossed, ci connector.Connector, i *store.I
 	}
 	if asked.IsZero() {
 		if !slices.ContainsFunc(jobs, func(j connector.Job) bool { return j.State == connector.Running }) {
+			// GitLab says "failed" for a cancelled run in which another job had failed.
+			if slices.ContainsFunc(jobs, func(j connector.Job) bool { return j.State == connector.Cancelled }) {
+				c.stopped, c.against = true, "the run was cancelled"
+				return c.not(true, c.against)
+			}
 			return c.not(complete, "no job of this run is running now")
 		}
 	} else {
@@ -162,6 +187,7 @@ func crossOne(ctx context.Context, c crossed, ci connector.Connector, i *store.I
 		if slices.ContainsFunc(jobs, func(j connector.Job) bool {
 			return j.State == connector.Cancelled && (j.Finished.IsZero() || j.Finished.After(asked.Add(-crossSkew)))
 		}) {
+			c.stopped = true
 			return c.not(true, "a job of the run was cancelled")
 		}
 		if !complete {
@@ -231,25 +257,38 @@ func (r *recheck) recent(now time.Time, limit time.Duration) bool {
 	return !now.Before(r.at) && now.Sub(r.at) < limit
 }
 
-// confirmed returns when the CI system confirmed the run of a release with level L3. nil means not yet, and UCG asks
-// in the background: the gateway and other releases do not wait for that. stop says why the release must end.
-func (s *Server) confirmed(ctx context.Context, o *organisation, rel *Release, now time.Time) (at *time.Time, stop string) {
+// confirmed says whether a release may get its grant now, by what the CI system says about its run. When it is not
+// ready, UCG asks in the background: the gateway and other releases do not wait for that. stop says why the release
+// must end. A release with level L3 needs a clear yes, and at is its time. For another one only a clear no counts:
+// somebody cancelled the run, or it is another one than the token says.
+func (s *Server) confirmed(ctx context.Context, o *organisation, rel *Release, now time.Time) (at *time.Time, ready bool, stop string) {
+	if rel.Level < 3 && s.nobodyToAsk(ctx, o, rel.Identity.CISystem) {
+		return nil, true, ""
+	}
 	s.rechecks.mu.Lock()
 	defer s.rechecks.mu.Unlock()
 	if r := s.rechecks.list[rel.ID]; r != nil {
 		switch {
 		case r.running:
-			return nil, ""
+			return nil, false, ""
+		case rel.Level < 3 && (r.stopped || r.against != ""):
+			return nil, false, "the CI system says that this release must stop: " + r.Detail
+		case rel.Level < 3 && !r.missed && r.recent(now, crossFresh):
+			return nil, true, ""
+		case rel.Level < 3: // too old: ask again
 		case r.Confirmed && r.recent(now, crossFresh) && s.still(ctx, o, r.crossed):
-			return &r.at, ""
+			return &r.at, true, ""
 		case !r.Confirmed && r.final: // also when somebody starts the run again
-			return nil, "the CI system does not confirm this release any more: " + r.Detail
+			return nil, false, "the CI system does not confirm this release any more: " + r.Detail
 		case !r.Confirmed && r.recent(now, crossPause):
-			return nil, ""
+			return nil, false, ""
 		}
 	}
 	s.rechecks.list[rel.ID] = &recheck{running: true}
 	i, commit, asked := *rel.Identity, rel.CrossCheck.Commit, rel.Created
+	if commit == "" {
+		commit = rel.Request.Commit
+	}
 	go func() {
 		c := crossed{}.not(false, "a mistake in UCG")
 		began := s.now()
@@ -260,10 +299,10 @@ func (s *Server) confirmed(ctx context.Context, o *organisation, rel *Release, n
 			s.rechecks.put(rel.ID, c, began)
 		}()
 		if c = s.cross(context.Background(), o, &i, commit, asked); !c.Confirmed {
-			s.cfg.Log.Warn("the CI system did not confirm a release again, so it gets no grant", "organisation", o.name, "id", rel.ID, "detail", c.Detail)
+			s.cfg.Log.Warn("the CI system did not confirm a release again", "organisation", o.name, "id", rel.ID, "detail", c.Detail)
 		}
 	}()
-	return nil, ""
+	return nil, false, ""
 }
 
 // crossRequest asks about a new request, unless it was answered before, or the pipeline or its policy cannot get a release now.

@@ -1,7 +1,7 @@
 # Decides whether a release may proceed. UCG has this file built in.
 #
-# input            facts that the server checked itself: project, environment, level, and
-#                  whether the pipeline's identity says who started the run
+# input            facts that the server checked itself: project, environment, level, whether
+#                  the pipeline's identity says who started the run, and the state of each required check
 # data.environments the environments of policy.json
 #
 # Everything is denied unless a rule below allows it. The server also denies when
@@ -18,23 +18,58 @@ decision := {
 
 default allow := false
 
-allow if level_is_enough
+allow if {
+	level_is_enough
+	checks_are_good
+}
 
 allow if would_deny
 
-# The mode only relaxes the level and the approvals. The environment must exist and list the project.
+# The mode only relaxes the level, the checks and the approvals. The environment must exist and list the project.
 default would_deny := false
 
 would_deny if {
-	level_is_too_low
+	something_is_weak
 	mode_allows_it
 }
 
-would_deny if {
-	level_is_enough
-	approvals >= 1
-	mode_allows_it
+something_is_weak if level_is_too_low
+
+something_is_weak if count(check_reasons) > 0
+
+something_is_weak if approvals >= 1
+
+# A required check that the server says nothing about is not good.
+checks_are_good if {
+	project_is_listed
+	count(check_reasons) == 0
 }
+
+check_reasons := [reason |
+	project_is_listed
+	some name, _ in data.environments[input.environment].checks
+	not is_good(name)
+	reason := {"code": "CHECK_NOT_VERIFIED", "text": sprintf("the check %q is %s", [name, state_of(name)])}
+]
+
+is_good(name) if {
+	some c in input.checks
+	c.name == name
+	c.state in {"VERIFIED", "NOT_APPLICABLE"}
+	not is_bad(name)
+}
+
+# Also when the server says two things about one check.
+is_bad(name) if {
+	some c in input.checks
+	c.name == name
+	not c.state in {"VERIFIED", "NOT_APPLICABLE"}
+}
+
+state_of(name) := c.text if {
+	some c in input.checks
+	c.name == name
+} else := "MISSING"
 
 # How many people must approve. When nobody knows who started the run, two different
 # people are needed: at least one of them is then not the requester.
@@ -61,6 +96,7 @@ default obligations := []
 
 obligations := ["HUMAN_APPROVAL"] if {
 	level_is_enough
+	checks_are_good
 	approvals >= 1
 	not mode_allows_it
 }
@@ -103,32 +139,23 @@ reasons := [{
 	not project_is_listed
 }
 
-level_reason := {
+reasons := array.concat(array.concat(level_reasons, check_reasons), approval_reasons) if project_is_listed
+
+default level_reasons := []
+
+level_reasons := [{
 	"code": "LEVEL_TOO_LOW",
 	"text": sprintf("this environment needs assurance level L%d, the request has L%d", [data.environments[input.environment].min_level, input.level]),
+}] if {
+	level_is_too_low
 }
 
-approval_reason := {
+default approval_reasons := []
+
+approval_reasons := [{
 	"code": "APPROVAL_MISSING",
 	"text": sprintf("this environment needs %d human approval(s), and this mode does not wait for them", [approvals]),
-}
-
-approval_is_missing if {
+}] if {
 	mode_allows_it
 	approvals >= 1
-}
-
-reasons := [level_reason] if {
-	level_is_too_low
-	not approval_is_missing
-}
-
-reasons := [level_reason, approval_reason] if {
-	level_is_too_low
-	approval_is_missing
-}
-
-reasons := [approval_reason] if {
-	level_is_enough
-	approval_is_missing
 }

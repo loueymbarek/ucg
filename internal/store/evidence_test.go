@@ -213,3 +213,47 @@ func TestEvidenceIsFoundWithTheIndex(t *testing.T) {
 		t.Error(text)
 	}
 }
+
+// What decides about a check: the newest by the signed time, and nothing hides it.
+func TestEvidenceForACheck(t *testing.T) {
+	o := open(t, database(t))
+	add := func(id, key string, finished time.Time, change func(*Evidence)) {
+		t.Helper()
+		e := proof(id)
+		e.Signers[0].Key, e.Finished, e.KeyID = key, &finished, id
+		if change != nil {
+			change(e)
+		}
+		_, _, err := o.AddEvidence(ctx, e)
+		must(t, err)
+	}
+	add("new", "good", now, nil)
+	add("old", "good", now.Add(-time.Hour), nil) // it arrives later
+	add("half", "good", now.Add(-time.Hour+time.Millisecond), nil)
+	add("sast", "good", now, func(e *Evidence) { e.Check = "sast" })
+	add("other file", "good", now, func(e *Evidence) { e.Digests = []string{fileB} })
+	add("other project", "good", now, func(e *Evidence) { e.Project = "website" })
+	add("unread", "good", now, func(e *Evidence) { e.Check, e.Tool, e.Finished = "", nil, nil })
+	for i := range maxDeciding + 5 {
+		add(fmt.Sprint("job", i), "job", now.Add(time.Duration(i)*time.Second), nil)
+	}
+	got, err := o.EvidenceFor(ctx, "payments", fileA, "secrets", []string{"good", "x"})
+	if err != nil || strings.Join(idsOf(got), " ") != fmt.Sprint("new half old job", maxDeciding+4) {
+		t.Error(idsOf(got), err)
+	}
+	if b, err := o.EvidenceEnvelope(ctx, "new"); err != nil || string(b) != `{"payload":"new"}` {
+		t.Error(string(b), err)
+	}
+	if b, err := o.EvidenceEnvelope(ctx, "gone"); err == nil {
+		t.Error(string(b))
+	}
+	if got, err := o.EvidenceFor(ctx, "payments", fileA, "secrets", []string{"job"}); err != nil || len(got) != maxDeciding+1 || got[0].ID != fmt.Sprint("job", maxDeciding+4) || got[maxDeciding].ID != "new" {
+		t.Error(idsOf(got), err)
+	}
+	if got, err := o.EvidenceFor(ctx, "payments", fileA, "secrets", []string{}); err != nil || len(got) != 1 {
+		t.Error(idsOf(got), err)
+	}
+	if got, err := o.EvidenceFor(ctx, "pay\x00", fileA, "secrets", []string{}); err != nil || len(got) != 0 {
+		t.Error(idsOf(got), err)
+	}
+}

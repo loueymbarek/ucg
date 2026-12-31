@@ -91,6 +91,61 @@ func TestSameDecisionsAsBefore(t *testing.T) {
 	}
 }
 
+// Required checks: only VERIFIED and NOT_APPLICABLE are good, and silence is not.
+func TestChecksInTheRules(t *testing.T) {
+	doc := `{"environments":{%s},"evidence_keys":{"k":{"public_key":"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----\n","signer":"independent","projects":["a"],"checks":["sast","secrets"]}}}`
+	envs := []string{}
+	for _, mode := range []string{"enforce", "warn"} {
+		for approvals := range 2 {
+			envs = append(envs, fmt.Sprintf(`"%s-%d":{"gateway":"g","projects":["a"],"min_level":2,"approvals":%d,"mode":"%s","checks":{"secrets":{"tool":"x"},"sast":{"tool":"y"}}}`, mode, approvals, approvals, mode))
+		}
+	}
+	r, err := Load(fmt.Appendf(nil, doc, strings.Join(envs, ",")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		states string
+		level  int
+		bad    int
+	}{{"VERIFIED VERIFIED", 2, 0}, {"VERIFIED NOT_APPLICABLE", 2, 0}, {"VERIFIED FAILED", 2, 1}, {"MISSING UNTRUSTED", 2, 2}, {"VERIFIED INCOMPLETE", 2, 1}, {"VERIFIED", 2, 1}, {"", 2, 2}, {"VERIFIED verified", 2, 1}, {"VERIFIED FAILED", 1, 1}, {"VERIFIED VERIFIED", 1, 0}} {
+		in := Input{Project: "a", Level: c.level, StarterKnown: true}
+		for i, s := range strings.Fields(c.states) {
+			in.Checks = append(in.Checks, Check{Name: []string{"secrets", "sast"}[i], State: s, Reason: "WHY"})
+		}
+		for _, env := range []string{"enforce-0", "enforce-1", "warn-0", "warn-1"} {
+			in.Environment = env
+			d, err := r.Decide(t.Context(), in)
+			if err != nil {
+				t.Fatal(c, env, err)
+			}
+			warn, person := strings.HasPrefix(env, "warn"), strings.HasSuffix(env, "1")
+			weak := c.bad > 0 || c.level < 2
+			n := 0
+			for i, code := range d.ReasonCodes {
+				if code == "CHECK_NOT_VERIFIED" {
+					n++
+					if !strings.Contains(d.Reasons[i], "WHY") && !strings.Contains(d.Reasons[i], "MISSING") {
+						t.Error(d.Reasons[i])
+					}
+				}
+			}
+			if d.Allow != (warn || !weak) || d.WouldDeny != (warn && (weak || person)) || d.Waits() != (!warn && !weak && person) || n != c.bad || len(d.Checks) != len(in.Checks) {
+				t.Errorf("%+v %s: %+v", c, env, d)
+			}
+		}
+	}
+	for _, twice := range [][]Check{{{Name: "sast", State: "FAILED"}, {Name: "sast", State: "VERIFIED"}}, {{Name: "sast", State: "VERIFIED"}, {Name: "sast", State: "MISSING"}}} {
+		if d, _ := r.Decide(t.Context(), Input{Project: "a", Environment: "enforce-0", Level: 2, StarterKnown: true, Checks: append(twice, Check{Name: "secrets", State: "VERIFIED"})}); d.Allow {
+			t.Error("two states:", d)
+		}
+	}
+	// A project that is not in the list gets no other reason.
+	if d, err := r.Decide(t.Context(), Input{Project: "b", Environment: "warn-0", Level: 4}); err != nil || d.Allow || !slices.Equal(d.ReasonCodes, []string{"PROJECT_NOT_ALLOWED"}) {
+		t.Error(d, err)
+	}
+}
+
 func TestReasonCodes(t *testing.T) {
 	r := everything(t)
 	for want, in := range map[string]Input{

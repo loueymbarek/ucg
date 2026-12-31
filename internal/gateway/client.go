@@ -119,20 +119,28 @@ func (c *Client) CheckLedger(ctx context.Context, l *ledger.Ledger) error {
 // Grants asks for the grants addressed to this gateway, and for the signed policy
 // when there are any.
 func (c *Client) Grants(ctx context.Context, l *ledger.Ledger) ([]grant.Envelope, []byte, error) {
+	w, err := c.work(ctx, l)
+	return w.Grants, w.Policy, err
+}
+
+// work is what the server wants from this gateway.
+type work struct {
+	Grants   []grant.Envelope             `json:"grants"`
+	Policy   json.RawMessage              `json:"policy"`
+	Evidence map[string][]json.RawMessage `json:"evidence"` // by ID of the grant
+}
+
+func (c *Client) work(ctx context.Context, l *ledger.Ledger) (out work, err error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", c.Base+"/api/v1/gateways/"+c.ID+"/grants", nil)
 	if err != nil {
-		return nil, nil, err
+		return out, err
 	}
 	seq, head := l.Position()
 	req.Header.Set("UCG-Ledger-Epoch", l.Epoch())
 	req.Header.Set("UCG-Ledger-Head", head)
 	req.Header.Set("UCG-Ledger-Seq", strconv.FormatUint(seq, 10))
-	var out struct {
-		Grants []grant.Envelope `json:"grants"`
-		Policy json.RawMessage  `json:"policy"`
-	}
 	err = c.do(req, &out)
-	return out.Grants, out.Policy, err
+	return out, err
 }
 
 // Report sends one outcome.
@@ -162,16 +170,20 @@ func (g *Gateway) Once(ctx context.Context, c *Client) error {
 	if err := g.report(ctx, c); err != nil {
 		return err
 	}
-	list, policy, err := c.Grants(ctx, g.ledger)
+	todo, err := c.work(ctx, g.ledger)
 	if err != nil {
 		return err
 	}
 	work := context.WithoutCancel(ctx)
-	for _, e := range list {
+	for _, e := range todo.Grants {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		o := g.Process(work, e, policy)
+		var name struct {
+			ID string `json:"grant_id"`
+		}
+		_ = json.Unmarshal(e.Payload, &name) // only to find its evidence; Process checks everything
+		o := g.Process(work, e, todo.Policy, todo.Evidence[name.ID]...)
 		// A replayed grant already has its outcome in the ledger, and a forged one has no
 		// release: they are only recorded. Any other refusal ends the release, so that the pipeline does not wait for nothing.
 		if o.Refused != nil && (errors.Is(o.Refused, ledger.ErrUsed) || o.Grant.ID == "") {

@@ -38,6 +38,7 @@ const (
 	// MaxPayload is how long a signed statement can be, and MaxFile the envelope around it.
 	MaxPayload = 1 << 20
 	MaxFile    = 3 << 19
+	maxResult  = 16 << 10 // for a check result: gateways get them with the grants
 
 	maxSignatures = 4 // each is tried with every key of the project
 	maxSubjects   = 20
@@ -292,6 +293,9 @@ func content(payload []byte, now time.Time) (e Evidence, err error) {
 	if e.Type = s.PredicateType; e.Type != CheckResult {
 		return e, nil
 	}
+	if len(payload) > maxResult {
+		return e, invalid("a check result can have %d bytes at most", maxResult)
+	}
 	var r Result
 	if err := one(s.Predicate, &r, true); err != nil {
 		return e, invalid("the result: %v", err)
@@ -333,7 +337,7 @@ func (e Evidence) Problems(p *policyfile.Policy, project, commit, run string) (l
 	trusted, independent := false, false
 	for _, s := range e.Signers {
 		k := p.EvidenceKeys[s.Name]
-		if k.ID != s.Key || !slices.Contains(k.Projects, project) || e.Check != "" && !slices.Contains(k.Checks, e.Check) {
+		if k.ID != s.Key || !slices.Contains(k.Projects, project) || e.Check != "" && !k.MaySign(project, e.Check) {
 			continue
 		}
 		trusted, independent = true, independent || k.Signer == policyfile.SignerIndependent

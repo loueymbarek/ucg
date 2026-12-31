@@ -25,6 +25,22 @@ type Input struct {
 	Level       int
 	// StarterKnown says that the pipeline's identity names the person who started the run.
 	StarterKnown bool
+	Checks       []Check // each one that the environment needs
+}
+
+// Check is the state of a required check (evidence.Judge).
+type Check struct {
+	Name     string `json:"check"`
+	State    string `json:"state"`
+	Reason   string `json:"reason,omitempty"`      // why it is not VERIFIED
+	Evidence string `json:"evidence_id,omitempty"` // what decided it
+}
+
+func (c Check) String() string {
+	if c.Reason == "" {
+		return c.State
+	}
+	return c.State + " (" + c.Reason + ")"
 }
 
 // HumanApproval is the obligation to wait for people.
@@ -40,6 +56,8 @@ type Decision struct {
 	Mode        string   `json:"mode,omitempty"`         // of the environment, when the policy has it
 	MinLevel    int      `json:"min_level,omitempty"`    // that the environment needs
 	Version     string   `json:"policy_version"`
+
+	Checks []Check `json:"checks,omitempty"` // when it was decided
 
 	Approvals       int `json:"approvals,omitempty"`        // how many people must approve
 	ApprovalMinutes int `json:"approval_minutes,omitempty"` // how long the release waits for them
@@ -94,17 +112,34 @@ func (r *Rules) Warnings() (list []string) {
 		if e.MinLevel < recommended {
 			weak = append(weak, fmt.Sprintf("it accepts level L%d, and L%d is recommended", e.MinLevel, recommended))
 		}
-		noWait := ""
+		noWait, noChecks := "", ""
+		if len(e.Checks) > 0 {
+			noChecks = " and does not need the checks"
+		}
 		if e.Approvals > 0 {
 			noWait = " and does not wait for approvals"
 		}
 		switch e.Mode {
 		case "observe", "warn":
-			weak = append(weak, e.Mode+" mode accepts every level"+noWait)
+			weak = append(weak, e.Mode+" mode accepts every level"+noChecks+noWait)
 		case "canary":
-			weak = append(weak, "canary mode accepts every level"+noWait+", except for "+strings.Join(e.Canary, ", "))
+			weak = append(weak, "canary mode accepts every level"+noChecks+noWait+", except for "+strings.Join(e.Canary, ", "))
 		}
-		weak = append(weak, "no security evidence is required") // a policy cannot require it yet
+		if len(e.Checks) == 0 {
+			weak = append(weak, "no security evidence is required")
+		}
+		for _, check := range slices.Sorted(maps.Keys(e.Checks)) {
+			c := e.Checks[check]
+			if c.SelfAttested {
+				weak = append(weak, fmt.Sprintf("the build job itself may sign the check %s, so an attacker in the job can invent it", check))
+			}
+			if c.OtherRun {
+				weak = append(weak, fmt.Sprintf("the check %s may come from another run", check))
+			}
+			if len(c.NotFor) > 0 {
+				weak = append(weak, fmt.Sprintf("the check %s is not needed for %s", check, strings.Join(c.NotFor, ", ")))
+			}
+		}
 		if e.Approvals == 0 {
 			weak = append(weak, "no human approval is required")
 		}

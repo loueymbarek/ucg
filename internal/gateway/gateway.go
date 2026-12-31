@@ -8,10 +8,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"guardian/internal/artifact"
+	"guardian/internal/evidence"
 	"guardian/internal/grant"
 	"guardian/internal/ledger"
 	"guardian/internal/pki"
@@ -128,11 +131,11 @@ type Outcome struct {
 }
 
 // Process checks a grant and, if everything is right, deploys once. policy is the
-// signed policy that came with it.
+// signed policy that came with it, and proof the signed evidence.
 //
 // The order matters: verify, then reserve in the ledger, then fix the artifact,
 // and only then read the credential.
-func (g *Gateway) Process(ctx context.Context, e grant.Envelope, policy []byte) Outcome {
+func (g *Gateway) Process(ctx context.Context, e grant.Envelope, policy []byte, proof ...json.RawMessage) Outcome {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -144,7 +147,7 @@ func (g *Gateway) Process(ctx context.Context, e grant.Envelope, policy []byte) 
 	if g.ledger.Used(gr.ID, gr.RequestID) {
 		return g.refuse(gr, ledger.ErrUsed)
 	}
-	env, err := g.permitted(gr, policy)
+	env, err := g.permitted(gr, policy, proof)
 	if err != nil {
 		return g.refuse(gr, err)
 	}
@@ -176,7 +179,7 @@ func (g *Gateway) refuse(gr grant.Grant, err error) Outcome {
 // permitted checks a grant against the policy, whatever the server decided. The
 // server cannot sign a policy, so it cannot invent a permission. It returns the
 // environment in the policy.
-func (g *Gateway) permitted(gr grant.Grant, file []byte) (env policyfile.Environment, err error) {
+func (g *Gateway) permitted(gr grant.Grant, file []byte, proof []json.RawMessage) (env policyfile.Environment, err error) {
 	if len(file) == 0 || string(file) == "null" {
 		return env, errors.New("the server sent no policy; it may be older than this gateway")
 	}
@@ -198,7 +201,38 @@ func (g *Gateway) permitted(gr grant.Grant, file []byte) (env policyfile.Environ
 	if err := p.Proves(gr.Project, gr.PipelineKeyID, gr.Level); err != nil {
 		return env, err
 	}
-	return p.Environments[gr.Environment], p.Permits(gr.Project, gr.Environment, g.cfg.ID, gr.Level)
+	env = p.Environments[gr.Environment]
+	if err := p.Permits(gr.Project, gr.Environment, g.cfg.ID, gr.Level); err != nil {
+		return env, err
+	}
+	return env, g.proved(p, env, gr, proof)
+}
+
+// proved checks the evidence for each required check again, from its signature on. A server can hide a newer bad
+// result, but it cannot make a good one.
+func (g *Gateway) proved(p *policyfile.Policy, env policyfile.Environment, gr grant.Grant, proof []json.RawMessage) error {
+	list := []evidence.Evidence{}
+	for _, raw := range proof {
+		e, err := evidence.Read(raw, p, gr.Project, g.now().Add(grant.MaxSkew))
+		if err != nil {
+			g.log.Warn("evidence is not valid", "request", gr.RequestID, "reason", err)
+			continue
+		}
+		list = append(list, e)
+	}
+	about := evidence.About{Project: gr.Project, Environment: gr.Environment, Digest: gr.Digest, Commit: gr.Commit, Run: gr.RunID}
+	for _, check := range slices.Sorted(maps.Keys(env.Checks)) {
+		// The clocks may differ, as for the grant itself.
+		state, reason, _ := evidence.Judge(p, about, check, list, g.now().Add(-grant.MaxSkew))
+		if evidence.Good(state) {
+			continue
+		}
+		if env.Enforces(gr.Project) {
+			return fmt.Errorf("the check %s is %s (%s)", check, state, reason)
+		}
+		g.log.Warn("a check is not verified, and only the mode allows it", "request", gr.RequestID, "check", check, "state", state, "reason", reason, "mode", env.Mode)
+	}
+	return nil
 }
 
 // match applies the gateway's own rules, whatever the server decided.

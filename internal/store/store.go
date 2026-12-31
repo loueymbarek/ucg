@@ -3,6 +3,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -203,6 +204,11 @@ type Store interface {
 	AddEvidence(ctx context.Context, e *Evidence) (kept *Evidence, fresh bool, err error)
 	// EvidenceOf lists the evidence about a file for a project, without the envelopes.
 	EvidenceOf(ctx context.Context, project, digest string) (list []Evidence, more bool, err error)
+
+	// EvidenceFor lists what can decide about a check: first what these keys signed, the newest first.
+	EvidenceFor(ctx context.Context, project, digest, check string, keys []string) ([]Evidence, error)
+	// EvidenceEnvelope returns the signed text of evidence.
+	EvidenceEnvelope(ctx context.Context, id string) (json.RawMessage, error)
 
 	// RecordKey, SetPolicy and AddRefusal only write to the audit record.
 	RecordKey(ctx context.Context, k Key) error

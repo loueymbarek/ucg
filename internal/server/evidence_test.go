@@ -36,3 +36,24 @@ func TestEvidenceNeedsTheRecord(t *testing.T) {
 		}
 	}
 }
+
+// When UCG cannot read the evidence, nobody gets a release or a grant.
+func TestChecksNeedTheDatabase(t *testing.T) {
+	x := newRig(t)
+	waiting := x.pending()
+	rules := x.s.organisations["org"].Rules
+	e := rules.Environments["production"]
+	e.Checks = map[string]policyfile.RequiredCheck{"secrets": {Tool: "a", MaxAge: 1}}
+	rules.Environments["production"] = e
+	x.store.saved, x.store.broken = nil, "EvidenceFor"
+	if code, out := x.do(asPipeline, "POST", "/api/v1/release-requests", goodRequest); code != 503 || x.store.has("AddRelease") {
+		t.Error(code, out)
+	}
+	if code, out := x.do(asGateway, "GET", "/api/v1/gateways/gw/grants", ""); code != 503 || waiting.Grant != nil {
+		t.Error(code, out)
+	}
+	x.store.broken = "" // and without evidence the release ends
+	if code, out := x.do(asGateway, "GET", "/api/v1/gateways/gw/grants", ""); code != 200 || waiting.Grant != nil || x.store.has("AddGrant") {
+		t.Error(code, out)
+	}
+}

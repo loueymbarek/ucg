@@ -161,6 +161,17 @@ func policySign(args []string) error {
 			people = fmt.Sprintf("after %d approval(s) within %d minutes, and always 2 when UCG does not know who started the run", e.Approvals, e.ApprovalMinutes)
 		}
 		fmt.Println(printable(fmt.Sprintf("  %s: %s may deploy through %s with level L%d or higher, %s%s", name, projects, e.Gateway, e.MinLevel, people, mode)))
+		for _, check := range slices.Sorted(maps.Keys(e.Checks)) {
+			c := e.Checks[check]
+			version, except := "", ""
+			if len(c.Versions) > 0 {
+				version = " " + strings.Join(c.Versions, " or ")
+			}
+			if len(c.NotFor) > 0 {
+				except = ", but not for " + strings.Join(c.NotFor, ", ")
+			}
+			fmt.Println(printable(fmt.Sprintf("    needs the check %s by %s%s, at most %d hours old%s", check, c.Tool, version, c.MaxAge, except)))
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.CISystems)) {
 		set := r.CISystems[name]

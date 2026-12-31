@@ -20,7 +20,8 @@ What proves each requirement: [step 1](step-1-proof.md) and [step 2](step-2-proo
 | FR-036 CI cannot change policies | Done: no API changes a policy, and the signing key is not on the server |
 | FR-009 audit record | Done for everything that exists: keys, policy, requests, grants, results, refusals and sign-ins |
 | FR-109 timeline of a release | Done with `ucg-server audit timeline`; with approvals; detections join when they exist |
-| FR-138, 061, 066, 068 signed evidence | Done and tested: UCG checks and keeps signed results of checks, and marks what only the build job signed ([evidence.md](evidence.md)). No release needs evidence yet (task 3.2). The web pages do not show it yet |
+| FR-138, 061, 066, 068 signed evidence | Done and tested: UCG checks and keeps signed results of checks, and marks what only the build job signed ([evidence.md](evidence.md)). The web pages do not show it yet |
+| FR-060, 062, 063, 064 required checks | Done and tested: each environment can need signed results, with six states; server and gateway both check them ([evidence.md](evidence.md)). For a project and an environment, not for a branch or a workflow |
 | FR-150 export of the audit record | Not started; `ucg-server audit verify` checks it |
 | FR-001, 002 several organisations | Done and tested, in the database and through the API |
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
@@ -48,7 +49,7 @@ What proves each requirement: [step 1](step-1-proof.md) and [step 2](step-2-proo
 - The gateway cannot check that people approved a release, and UCG knows who started the run, not who wrote the code
   ([approvals.md](approvals.md)).
 - Somebody who may push to the protected branch can release with L3. UCG only warns about that. For L2, it does not check the branch itself, or who may change a Jenkins job.
-- **Evidence does not decide anything yet.** UCG shows it, and also releases without it. It records the tool and its version, but does not compare them with anything (task 3.2). UCG believes the policy about which keys the build job cannot use.
+- UCG believes the policy about which evidence keys the build job cannot use. If a bad result is never sent, UCG does not know it, and a compromised server can hide one from the gateway. With a registered key (L1), the pipeline itself says the commit and the run ([ADR-0041](adr/0041-required-checks.md)).
 - Evidence is never deleted, and there is no total limit yet. A stolen pipeline key together with an evidence key can add 20 MiB each hour until one of them is
   removed. The server reads all evidence when it starts, so watch the size of the database.
 - **No artifact signatures yet.** A compromised server could approve another file with

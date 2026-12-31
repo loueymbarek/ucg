@@ -47,6 +47,8 @@ type Environment struct {
 
 	Approvals       int `json:"approvals"`                  // how many people must approve a release, at most 2
 	ApprovalMinutes int `json:"approval_minutes,omitempty"` // how long a release waits for them; Load fills it in
+
+	Checks map[string]RequiredCheck `json:"checks,omitempty"` // what a release needs evidence for
 }
 
 // Enforces reports whether a level that is too low blocks this project, and whether its
@@ -283,6 +285,9 @@ func Load(doc []byte) (*Policy, error) {
 		return nil, fmt.Errorf("policy: %w", err)
 	}
 	if err := r.checkEvidenceKeys(); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
+	if err := r.checkChecks(); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
 	}
 	if d := r.KeepConnectionsDays; d != nil && (*d < 1 || *d > 3650) {

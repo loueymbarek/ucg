@@ -39,7 +39,7 @@ func TestAttackPermitsAgreesWithRego(t *testing.T) {
 			continue // a name that is not allowed
 		}
 		for range 200 {
-			in := Input{pick(odd), pick(odd), levels[rand.IntN(len(levels))], rand.IntN(2) == 0}
+			in := Input{pick(odd), pick(odd), levels[rand.IntN(len(levels))], rand.IntN(2) == 0, nil}
 			d, err := r.Decide(context.Background(), in)
 			if err != nil {
 				t.Fatal(string(doc), in, err)

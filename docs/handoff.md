@@ -2,8 +2,8 @@
 
 Read this first. Keep it under 40 lines. Replace old text; do not add a history.
 
-**Now:** step 3, proof and supply chain. Tasks: `docs/plan/step-3.md`. Task 3.1 is built (proof of step 2: `docs/step-2-proof.md`).
-**Next:** task 3.2, required checks. First a plan for the owner.
+**Now:** step 3, proof and supply chain. Tasks: `docs/plan/step-3.md`. Tasks 3.1 and 3.2 are built (proof of step 2: `docs/step-2-proof.md`).
+**Next:** task 3.3, Cosign signatures. Ask the owner before a new package. The owner allowed commit, push and merge without asking when all checks pass.
 
 Where things are, and what to keep:
 - `internal/server`: reach everything of an organisation through the `organisation` that `pipeline`, `gateway` or `person` returns. Read the body before
@@ -15,7 +15,7 @@ Where things are, and what to keep:
 - Approvals: `internal/store/approval.go`, in the same step as the audit event (ADR-0033). `Release.Until` says when a waiting release ends.
 - Connections: `internal/connector` (ADR-0034 to 0037). Change a line in its list of abilities only after a test with the real system. Print or save a
   `connector.Token` nowhere. Copies (`sync.go`) and messages (`messages.go`) are only hints, never evidence.
-- Evidence: `internal/evidence` checks it, `internal/store/evidence.go` keeps it, keys in `policyfile/evidence.go` (ADR-0040). It blocks nothing before 3.2.
+- Evidence: `internal/evidence` checks it, `internal/store/evidence.go` keeps it, keys in `policyfile/evidence.go` (ADR-0040). `evidence.Judge` gives the state of a required check, for the server (`internal/server/checks.go`) and the gateway (ADR-0041).
 - Web pages: `web/src`, finished files in `web/dist` (ADR-0039). Run `./scripts/web-check.sh` after a change of them or of the contract, and commit both.
 - Not in `check.sh`: `./scripts/pipelines-e2e.sh` (real GitLab and Jenkins; after a change of `cmd/ucg`, `examples/`, tokens or connectors) and
   `./scripts/keycloak-e2e.sh` (after a change of the sign-in).

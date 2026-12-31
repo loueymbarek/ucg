@@ -53,7 +53,7 @@ the server sends them the signed file together with the grants.
 | older than one that was already used | the same. See "going back" below |
 | expired | new releases are denied with `POLICY_EXPIRED`, and there are no new grants. Gateways can still report results |
 
-`evidence_keys` lists the keys of scanners that UCG believes: see [evidence.md](evidence.md).
+`checks` in an environment lists the security checks that a release needs, and `evidence_keys` the keys of scanners that UCG believes: see [evidence.md](evidence.md).
 
 ## Policy history, and going back
 
@@ -116,6 +116,7 @@ controls can also hide a new policy until the old one expires, or until the gate
 | `would_deny` | true when only the mode allowed it, and enforce mode would deny it or wait for approvals |
 | `mode`, `min_level` | the mode of the environment and the level that it needs. Left out for an unknown environment |
 | `obligations` | what must also be done: `HUMAN_APPROVAL`, or left out |
+| `checks` | the state of each required check, why, and the ID of the evidence that decided it |
 | `approvals`, `approval_minutes` | how many people must approve, and how long the release waits. Left out when nobody must |
 | `policy_version` | hash of the rules and your settings together |
 
@@ -124,6 +125,7 @@ controls can also hide a new policy until the old one expires, or until the gate
 | `ENVIRONMENT_UNKNOWN` | the environment is not in `policy.json` |
 | `PROJECT_NOT_ALLOWED` | the project is not listed for this environment |
 | `LEVEL_TOO_LOW` | the pipeline proved less than the environment needs |
+| `CHECK_NOT_VERIFIED` | a required check is not good. The reason has its state ([evidence.md](evidence.md)). Once for each check |
 | `APPROVAL_MISSING` | people should approve this, but the mode does not wait for them |
 | `POLICY_EXPIRED` | the policy is too old and must be signed again |
 | `POLICY_ERROR` | the rules could not be evaluated. Look for `POLICY ERROR` in the server's log |

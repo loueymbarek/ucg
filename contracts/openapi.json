@@ -699,7 +699,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Signed grants. When there are any, also the signed policy of the organisation, which the gateway checks itself",
+      "description": "Signed grants. When there are any, also the signed policy of the organisation and the signed evidence for the required checks, which the gateway checks itself",
       "content": {
        "application/json": {
         "schema": {
@@ -716,6 +716,16 @@
           },
           "policy": {
            "$ref": "#/components/schemas/Envelope"
+          },
+          "evidence": {
+           "type": "object",
+           "description": "By ID of the grant: signed evidence in DSSE envelopes",
+           "additionalProperties": {
+            "type": "array",
+            "items": {
+             "type": "object"
+            }
+           }
           }
          },
          "additionalProperties": false
@@ -2982,6 +2992,42 @@
      "approval_minutes": {
       "type": "integer",
       "description": "How long the release waits for them, from its creation"
+     },
+     "checks": {
+      "type": "array",
+      "description": "State of each security check that the environment needs, when it was decided. UCG looks again before the grant, and so does the gateway",
+      "items": {
+       "type": "object",
+       "required": [
+        "check",
+        "state"
+       ],
+       "properties": {
+        "check": {
+         "type": "string"
+        },
+        "state": {
+         "type": "string",
+         "enum": [
+          "VERIFIED",
+          "FAILED",
+          "MISSING",
+          "INCOMPLETE",
+          "UNTRUSTED",
+          "NOT_APPLICABLE"
+         ]
+        },
+        "reason": {
+         "type": "string",
+         "description": "Why it is not VERIFIED. The codes do not change"
+        },
+        "evidence_id": {
+         "type": "string",
+         "description": "The evidence that decided it"
+        }
+       },
+       "additionalProperties": false
+      }
      }
     },
     "additionalProperties": false
@@ -3058,7 +3104,7 @@
      },
      "evidence": {
       "type": "array",
-      "description": "Only shown to people who open one release: signed evidence about its file, at most 100. It does not decide anything yet",
+      "description": "Only shown to people who open one release: signed evidence about its file, at most 100. What decided about the required checks is in the decision",
       "items": {
        "$ref": "#/components/schemas/Evidence"
       }

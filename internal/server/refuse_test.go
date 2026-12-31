@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -133,6 +134,14 @@ func (b *brokenStore) AddEvidence(_ context.Context, e *store.Evidence) (*store.
 
 func (b *brokenStore) EvidenceOf(context.Context, string, string) ([]store.Evidence, bool, error) {
 	return nil, false, b.call("EvidenceOf")
+}
+
+func (b *brokenStore) EvidenceFor(context.Context, string, string, string, []string) ([]store.Evidence, error) {
+	return nil, b.call("EvidenceFor")
+}
+
+func (b *brokenStore) EvidenceEnvelope(context.Context, string) (json.RawMessage, error) {
+	return nil, b.call("EvidenceEnvelope")
 }
 
 func (b *brokenStore) StillApproved(context.Context, *store.Release) error {

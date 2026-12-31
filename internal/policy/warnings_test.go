@@ -3,6 +3,8 @@ package policy
 import (
 	"strings"
 	"testing"
+
+	"guardian/internal/policyfile"
 )
 
 // AT-020: a policy below L3, or without evidence or human approval, shows a warning.
@@ -17,6 +19,14 @@ func TestWarnings(t *testing.T) {
 	}
 	for _, text := range w {
 		if !strings.Contains(text, "evidence") || !strings.Contains(text, "approval") {
+			t.Error(text)
+		}
+	}
+	e := r.Environments["c"]
+	e.Checks = map[string]policyfile.RequiredCheck{"sast": {SelfAttested: true, OtherRun: true, NotFor: []string{"p"}}}
+	r.Environments["c"] = e
+	for _, want := range []string{"does not need the checks", "the build job itself may sign the check sast", "may come from another run", "is not needed for p"} {
+		if text := r.Warnings()[2]; !strings.Contains(text, want) || strings.Contains(text, "no security evidence") {
 			t.Error(text)
 		}
 	}

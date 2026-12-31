@@ -166,7 +166,7 @@ func TestCancelledJobs(t *testing.T) {
 // How long an answer counts, and when UCG asks again.
 func TestAnswersGetOld(t *testing.T) {
 	x, o, i, log := crossRig(t)
-	rel := &store.Release{ID: "r", Identity: i, CrossCheck: &store.CrossCheck{}}
+	rel := &store.Release{ID: "r", Level: 3, Identity: i, CrossCheck: &store.CrossCheck{}}
 	now := time.Now()
 	yes, no, unclear := crossed{CrossCheck: store.CrossCheck{Confirmed: true, Connection: x.store.connections[0].ID, Time: now}}, crossed{}.not(true, "why"), crossed{}.not(false, "later")
 	runs := func() bool {
@@ -200,14 +200,14 @@ func TestAnswersGetOld(t *testing.T) {
 		}
 		x.gitlab.Unlock()
 		x.s.rechecks.list = map[string]*recheck{"r": {at: now.Add(-c.age), crossed: c.answer}}
-		at, stop := x.s.confirmed(t.Context(), o, rel, now)
+		at, _, stop := x.s.confirmed(t.Context(), o, rel, now)
 		if (at != nil) != c.at || (stop != "") != (c.stop != "") || !strings.Contains(stop, c.stop) || runs() != c.again {
 			t.Error(name, at, stop, runs())
 		}
 		if c.again {
 			<-arrived
 			// While one question runs, there is no second one, and no grant.
-			if at, stop := x.s.confirmed(t.Context(), o, rel, now); at != nil || stop != "" || !runs() {
+			if at, _, stop := x.s.confirmed(t.Context(), o, rel, now); at != nil || stop != "" || !runs() {
 				t.Error(name, "while it runs:", at, stop)
 			}
 			close(open)
@@ -219,7 +219,7 @@ func TestAnswersGetOld(t *testing.T) {
 			if len(arrived) != 0 {
 				t.Error(name, "asked twice")
 			}
-			if at, stop := x.s.confirmed(t.Context(), o, rel, x.s.now()); at == nil || stop != "" {
+			if at, _, stop := x.s.confirmed(t.Context(), o, rel, x.s.now()); at == nil || stop != "" {
 				t.Error(name, "after the new answer:", at, stop, log())
 			}
 		}
@@ -240,9 +240,9 @@ func (panicConnections) Connections(context.Context) ([]store.Connection, error)
 func TestMistakeWhileAsking(t *testing.T) {
 	x, o, i, log := crossRig(t)
 	o.Store = panicConnections{x.store}
-	rel := &store.Release{ID: "r", Identity: i, CrossCheck: &store.CrossCheck{}}
+	rel := &store.Release{ID: "r", Level: 3, Identity: i, CrossCheck: &store.CrossCheck{}}
 	for n := 0; ; n++ {
-		at, stop := x.s.confirmed(t.Context(), o, rel, x.s.now())
+		at, _, stop := x.s.confirmed(t.Context(), o, rel, x.s.now())
 		if at != nil || stop != "" {
 			t.Fatal(at, stop)
 		}
@@ -280,16 +280,16 @@ func TestAnswerOfAConnectionThatIsGone(t *testing.T) {
 			return strings.HasSuffix(r.URL.Path, "/self") && !sleep()
 		}
 		x.gitlab.Unlock()
-		rel, now := &store.Release{ID: "r", Identity: i, CrossCheck: &store.CrossCheck{}}, x.s.now()
+		rel, now := &store.Release{ID: "r", Level: 3, Identity: i, CrossCheck: &store.CrossCheck{}}, x.s.now()
 		x.s.rechecks.list = map[string]*recheck{"r": {at: now, crossed: c}}
-		if at, stop := x.s.confirmed(t.Context(), o, rel, now); at == nil || stop != "" {
+		if at, _, stop := x.s.confirmed(t.Context(), o, rel, now); at == nil || stop != "" {
 			t.Fatal(name, at, stop)
 		}
 		change(x)
 		if x.s.still(t.Context(), o, c) {
 			t.Error(name, "the answer still counts")
 		}
-		if at, stop := x.s.confirmed(t.Context(), o, rel, now); at != nil || stop != "" {
+		if at, _, stop := x.s.confirmed(t.Context(), o, rel, now); at != nil || stop != "" {
 			t.Error(name, "a grant with this answer:", at, stop)
 		}
 	}
@@ -327,5 +327,70 @@ func TestTooManyReleasesAskNothing(t *testing.T) {
 	x.store.broken = "Unfinished"
 	if c, err := x.s.crossRequest(t.Context(), o, who, q, ""); err == nil || c != nil {
 		t.Error("without the database:", c)
+	}
+}
+
+// Somebody keeps all places busy, so UCG cannot ask about a cancelled run at first. The release waits
+// until UCG could ask, also when L2 is enough.
+func TestBusyPlacesDoNotHideACancelledRun(t *testing.T) {
+	x, o, i, _ := crossRig(t)
+	for range crossAtOnce {
+		o.asking["gitlab"].first <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	c := x.s.cross(ctx, o, i, "", time.Time{})
+	if c.Confirmed || !c.missed || c.Connection != "" {
+		t.Fatal(c)
+	}
+	x.gitlab.Lock()
+	x.gitlab.Runs["1"][0]["status"] = "canceled"
+	x.gitlab.Unlock()
+	now := x.s.now()
+	rel := &store.Release{ID: "r", Level: 2, Created: now, Identity: i, CrossCheck: &c.CrossCheck}
+	x.s.rechecks.put("r", c, now)
+	for n, at := 0, now; ; n++ {
+		_, ready, stop := x.s.confirmed(t.Context(), o, rel, at)
+		if ready {
+			t.Fatal("a grant without an answer")
+		}
+		if stop != "" {
+			return
+		}
+		if at = now.Add(2 * time.Second); n > 1000 {
+			t.Fatal("it does not end")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Where nobody can answer, a release with L2 does not wait for a question.
+func TestNobodyToAsk(t *testing.T) {
+	x, o, i, _ := crossRig(t)
+	if x.s.nobodyToAsk(t.Context(), o, i.CISystem) {
+		t.Error("there is a connection")
+	}
+	if !x.s.nobodyToAsk(t.Context(), o, "jenkins") {
+		t.Error("a system that UCG cannot ask")
+	}
+	x.store.broken = "Connections"
+	if x.s.nobodyToAsk(t.Context(), o, i.CISystem) {
+		t.Error("UCG does not know the connections")
+	}
+	x.store.broken = ""
+	good := x.store.connections[0]
+	x.store.connections[0].CISystem = "another"
+	if !x.s.nobodyToAsk(t.Context(), o, i.CISystem) {
+		t.Error("a connection to another system")
+	}
+	x.store.connections[0] = good
+	x.store.connections[0].Removed = time.Now()
+	if !x.s.nobodyToAsk(t.Context(), o, i.CISystem) {
+		t.Error("a connection that was removed")
+	}
+	x.store.connections[0] = good
+	o.Rules.CISystems = nil
+	if !x.s.nobodyToAsk(t.Context(), o, i.CISystem) {
+		t.Error("the policy does not have the system")
 	}
 }

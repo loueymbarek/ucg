@@ -101,7 +101,7 @@ When GitLab does not answer, a release that needs L3 is denied. One that needs o
 | `UNAUTHENTICATED` (401) | the token expired, was changed, is for another audience, or the CI system is not in the policy. The message says which, when that is known |
 | `PIPELINE_NOT_ALLOWED` (403) | the token is real, but this project, branch or pipeline file is not in the policy. The message shows what the token says: compare it with `from` |
 | `IDENTITY_MISMATCH` (403) | the request names another commit or run than the token |
-| `CI_SYSTEM_DISAGREES` (403) | level L3: UCG asked the CI system, and it says another branch or commit than the token |
+| `CI_SYSTEM_DISAGREES` (403) | level L3: UCG asked the CI system, and it says another branch or commit than the token. At every level: the run was cancelled |
 | `WRONG_PROJECT` (403) | the pipeline may not release this project |
 | `UNAVAILABLE` (503) | the server cannot read the keys of the CI system. The reason is in the server's log |
 

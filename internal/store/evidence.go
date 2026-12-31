@@ -19,6 +19,7 @@ import (
 
 const (
 	maxEvidence = 100      // about one file, in one list
+	maxDeciding = 200      // about one check of one file
 	maxHourly   = 100      // new evidence from one pipeline or key in one hour
 	maxBytes    = 20 << 20 // of all envelopes in that hour
 )
@@ -47,6 +48,9 @@ func (e *Evidence) change() *evidenceChange {
 	sum := sha256.Sum256(e.Envelope)
 	return &evidenceChange{*e, e.Content, hex.EncodeToString(sum[:]), len(e.Evidence.Envelope)}
 }
+
+// withoutEnvelope reads the facts only: the envelopes can be large.
+var withoutEnvelope = strings.Replace(evidenceColumns, "envelope", "'{}'::json", 1)
 
 const evidenceColumns = `select seq, id, project, (select array_agg(digest order by place) from evidence_files f where f.tenant_id = e.tenant_id and f.evidence_id = e.id),
 	self_attested, content, facts, envelope from evidence e `
@@ -126,8 +130,7 @@ func (o *Organisation) EvidenceOf(ctx context.Context, project, digest string) (
 		return nil, false, nil
 	}
 	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
-		// Without the envelopes, which can be large.
-		rows, err := tx.Query(ctx, strings.Replace(evidenceColumns, "envelope", "'{}'::json", 1)+"where id in (select evidence_id from evidence_files where project = $1 and digest = $2) order by self_attested, seq desc limit $3", project, digest, maxEvidence+1)
+		rows, err := tx.Query(ctx, withoutEnvelope+"where id in (select evidence_id from evidence_files where project = $1 and digest = $2) order by self_attested, seq desc limit $3", project, digest, maxEvidence+1)
 		if err != nil {
 			return err
 		}
@@ -145,6 +148,45 @@ func (o *Organisation) EvidenceOf(ctx context.Context, project, digest string) (
 		return list[:maxEvidence], true, nil
 	}
 	return list, false, nil
+}
+
+// EvidenceFor lists what can decide about a check of a file: the newest results, by their signed
+// time, that one of these keys signed, and at least one other, which shows that somebody tried.
+func (o *Organisation) EvidenceFor(ctx context.Context, project, digest, check string, keys []string) (list []Evidence, err error) {
+	if !storable(project) {
+		return nil, nil
+	}
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		for _, q := range []struct {
+			signed string
+			most   int
+		}{{"", maxDeciding}, {"not", 1}} {
+			rows, err := tx.Query(ctx, withoutEnvelope+`where id in (select evidence_id from evidence_files where project = $1 and digest = $2) and facts->>'check' = $3
+				and `+q.signed+` exists (select 1 from json_array_elements(facts->'signers') s where s->>'key_sha256' = any($4)) order by (facts->>'finished')::timestamptz desc, seq desc limit $5`,
+				project, digest, check, keys, q.most)
+			if err != nil {
+				return err
+			}
+			all, err := pgx.CollectRows(rows, scanEvidence)
+			if err != nil {
+				return err
+			}
+			for _, r := range all {
+				r.Envelope = nil
+				list = append(list, r.Evidence)
+			}
+		}
+		return nil
+	})
+	return list, err
+}
+
+// EvidenceEnvelope returns the signed text of evidence, for a gateway.
+func (o *Organisation) EvidenceEnvelope(ctx context.Context, id string) (b json.RawMessage, err error) {
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		return tx.QueryRow(ctx, "select envelope from evidence where id = $1", id).Scan(&b)
+	})
+	return b, err
 }
 
 // evidence counts what a pipeline sent in the hour of at.

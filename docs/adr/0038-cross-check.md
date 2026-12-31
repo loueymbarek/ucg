@@ -40,11 +40,11 @@ CI system, each gets its part of the 10 seconds.
 
 **Limits:**
 - A clear no is kept in memory until the gateway asks again. If the server restarts in these seconds, UCG asks again. A cancelled job is then still seen; a branch that lost its protection for a moment is not.
-- A run that is cancelled already at the first question stays at L2, as without L3.
+- A run that was cancelled is refused at every level since task 3.2, at the first question and again before the grant ([ADR-0041](0041-required-checks.md)).
 - When neither the token nor the request names a commit, there is nothing to compare at first. UCG notes the commit that the CI system says, and it must stay the same.
-- A gateway that asks less often than every 30 seconds (`-every`) gets no grant that needs a second question. The default is 2 seconds.
+- A gateway that asks less often than every 30 seconds (`-every`) gets no grant that needs a second question, and since task 3.2 that is each one from a CI system with a token. The default is 2 seconds.
 - A run with more than 2000 jobs gets no such grant, either.
-- One pipeline that asks without a pause can keep the 10 places for new requests busy. Others of the same organisation then get L2. A pipeline with 20 unfinished releases is refused before
+- One pipeline that asks without a pause can keep the 10 places for new requests busy. Others of the same organisation then get L2, after UCG asked before the grant. A pipeline with 20 unfinished releases is refused before
   UCG asks. Questions before a grant have their own places, and so have other organisations. All releases with L3 of one organisation share them.
 - UCG looks at the connection a moment before it saves. If an owner disconnects it in exactly this moment, one more release can get L3 or its grant.
 - A run or project that the CI system does not know is no contradiction: the release stays at L2. So "a run that does not fit is refused" is true only where the policy needs L3.

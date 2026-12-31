@@ -19,6 +19,7 @@ import (
 
 	"guardian/internal/artifact"
 	"guardian/internal/evidence"
+	"guardian/internal/server"
 	"guardian/internal/store"
 )
 
@@ -268,4 +269,148 @@ func TestEvidenceWithoutDatabase(t *testing.T) {
 	if a, code := p.sends(t, p.Key, "payments", good); code != 201 {
 		t.Error(a, code)
 	}
+}
+
+// requiring adds required checks to an environment of the policy.
+func (p *proving) requiring(t *testing.T, env, checks, keys string) {
+	t.Helper()
+	old := p.base
+	mark := `"` + env + `":{`
+	if strings.Count(old, mark) != 1 {
+		t.Fatal(old)
+	}
+	p.base = strings.Replace(old, mark, mark+`"checks":`+checks+`,`, 1)
+	p.believes(t, keys)
+	p.base = old
+}
+
+func (p *proving) wants(t *testing.T, env, status, reason string) server.Release {
+	t.Helper()
+	r, code, err := p.Ask(env, p.art, map[string]string{"replicas": "2"})
+	if err != nil || code != 201 || r.Status != status || !strings.Contains(strings.Join(r.Decision.Reasons, "; "), reason) {
+		t.Errorf("want %s %q: %d %s %+v %v", status, reason, code, r.Status, r.Decision, err)
+	}
+	return r
+}
+
+func (p *proving) once(t *testing.T, want int) {
+	t.Helper()
+	if err := p.Gateway.Once(ctx, p.Client); err != nil {
+		t.Fatal(err)
+	}
+	deployments(t, p.Lab, want)
+}
+
+const secretsCheck = `{"secrets":{"tool":"gitleaks","max_age_hours":2,"not_for":["website"]}}`
+
+// AT-004: without good evidence there is no release, and the gateway checks it again.
+func TestRequiredCheck(t *testing.T) {
+	p := newProving(t)
+	p.requiring(t, "trial", secretsCheck, evidenceKeys(p.scanner, p.build))
+	send := func(change func(*evidence.Result), by crypto.Signer) {
+		t.Helper()
+		if a, code := p.sends(t, p.Key, "payments", p.signed(t, p.result(change), p.art, by)); code != 201 {
+			t.Fatal(a, code)
+		}
+	}
+	at := func(ago time.Duration, status string) func(*evidence.Result) {
+		return func(r *evidence.Result) { r.Finished, r.Status = p.clock().Add(-ago), status }
+	}
+	p.wants(t, "trial", "denied", `"secrets" is MISSING (NO_EVIDENCE)`)
+	send(nil, p.build)
+	p.wants(t, "trial", "denied", `UNTRUSTED (SELF_ATTESTED)`)
+	send(at(3*time.Hour, "passed"), p.scanner)
+	p.wants(t, "trial", "denied", `INCOMPLETE (TOO_OLD)`)
+	send(at(119*time.Minute, "skipped"), p.scanner)
+	p.wants(t, "trial", "denied", `INCOMPLETE (CHECK_SKIPPED)`)
+	p.once(t, 0)
+	send(at(118*time.Minute, "passed"), p.scanner)
+	r := p.wants(t, "trial", "pending", "")
+	if c := r.Decision.Checks; len(c) != 1 || c[0].State != "VERIFIED" || c[0].Evidence == "" {
+		t.Error(c)
+	}
+	p.once(t, 1)
+	// It gets too old, or a bad result comes, before the grant.
+	old := p.wants(t, "trial", "pending", "")
+	p.later(3 * time.Minute)
+	p.once(t, 1)
+	if r, err := p.Status(old.ID); err != nil || r.Status != "expired" || !strings.Contains(r.Reason, "TOO_OLD") {
+		t.Error(r.Status, r.Reason, err)
+	}
+	send(at(20*time.Minute, "passed"), p.scanner)
+	bad := p.wants(t, "trial", "pending", "")
+	send(at(10*time.Minute, "failed"), p.scanner)
+	p.once(t, 1)
+	if r, err := p.Status(bad.ID); err != nil || r.Status != "expired" || !strings.Contains(r.Reason, "FAILED (CHECK_FAILED)") {
+		t.Error(r.Status, r.Reason, err)
+	}
+	p.wants(t, "trial", "denied", "FAILED (CHECK_FAILED)")
+	// Another file does not have this evidence.
+	other, err := p.Build("version 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, err := p.Ask("trial", other, map[string]string{"replicas": "2"}); err != nil || r.Status != "denied" {
+		t.Error(r.Status, err)
+	}
+	p.once(t, 1)
+}
+
+// A server that lies cannot make the gateway deploy without good evidence.
+func TestGatewayChecksEvidence(t *testing.T) {
+	p := newProving(t)
+	p.requiring(t, "trial", secretsCheck, evidenceKeys(p.scanner, p.build))
+	good := p.signed(t, p.result(nil), p.art, p.scanner)
+	p.sends(t, p.Key, "payments", good)
+	p.wants(t, "trial", "pending", "")
+	list, policy, err := p.Client.Grants(ctx, p.Gateway.Ledger())
+	if err != nil || len(list) != 1 {
+		t.Fatal(list, err)
+	}
+	elsewhere, err := p.Build("version 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stranger, _ := ed25519.GenerateKey(nil)
+	for name, proof := range map[string][]json.RawMessage{
+		"nothing":        nil,
+		"self attested":  {p.signed(t, p.result(nil), p.art, p.build)},
+		"a stranger":     {p.signed(t, p.result(nil), p.art, stranger)},
+		"another file":   {p.signed(t, p.result(nil), elsewhere, p.scanner)},
+		"another commit": {p.signed(t, p.result(func(r *evidence.Result) { r.Commit = "x" }), p.art, p.scanner)},
+		"failed":         {p.signed(t, p.result(func(r *evidence.Result) { r.Status = "failed" }), p.art, p.scanner)},
+		"another run":    {p.signed(t, p.result(func(r *evidence.Result) { r.Run = "x" }), p.art, p.scanner)},
+		"another tool":   {p.signed(t, p.result(func(r *evidence.Result) { r.Tool.Name = "x" }), p.art, p.scanner)},
+		"skipped":        {p.signed(t, p.result(func(r *evidence.Result) { r.Status = "skipped" }), p.art, p.scanner)},
+		"old":            {p.signed(t, p.result(func(r *evidence.Result) { r.Finished = r.Finished.Add(-3 * time.Hour) }), p.art, p.scanner)},
+		"broken":         {json.RawMessage(`{"payload":1}`)},
+	} {
+		if o := p.Gateway.Process(ctx, list[0], policy, proof...); o.Refused == nil || !strings.Contains(o.Refused.Error(), "check secrets is") {
+			t.Errorf("%s: %+v", name, o)
+		}
+	}
+	if again, err := p.Build("version 1"); err != nil || again != p.art {
+		t.Fatal(again, err)
+	}
+	deployments(t, p.Lab, 0)
+	if o := p.Gateway.Process(ctx, list[0], policy, json.RawMessage(`null`), good); o.Refused != nil || o.State != "SUCCEEDED" {
+		t.Errorf("%+v", o)
+	}
+}
+
+// In warn mode UCG only says what is wrong. A check that is not needed for the project is no problem.
+func TestChecksInOtherModes(t *testing.T) {
+	p := newProving(t)
+	p.base = strings.Replace(p.base, `"mode":"enforce"`, `"mode":"warn"`, -1)
+	p.requiring(t, "trial", secretsCheck, evidenceKeys(p.scanner, p.build))
+	if r := p.wants(t, "trial", "pending", "MISSING"); !r.Decision.WouldDeny {
+		t.Error(r.Decision)
+	}
+	p.once(t, 1)
+	p = newProving(t)
+	p.requiring(t, "trial", strings.Replace(secretsCheck, "website", "payments", 1), strings.Replace(evidenceKeys(p.scanner, p.build), `"projects":["payments"]`, `"projects":["payments","website"]`, -1))
+	if r := p.wants(t, "trial", "pending", ""); r.Decision.WouldDeny || r.Decision.Checks[0].State != "NOT_APPLICABLE" {
+		t.Error(r.Decision)
+	}
+	p.once(t, 1)
 }

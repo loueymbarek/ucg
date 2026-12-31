@@ -561,9 +561,16 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			rel.Level = 3
 		}
 	}
+	var checks []policy.Check
+	if !o.Rules.Expired(rel.Created) {
+		if checks, err = judge(r.Context(), o, q, rel.Created); err != nil {
+			s.unavailable(w, r, o, err)
+			return
+		}
+	}
 	if o.Rules.Expired(rel.Created) {
 		rel.Decision = o.Rules.Denied(q.Environment)
-	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level, StarterKnown: who.identity.KnowsStarter()}); err != nil {
+	} else if rel.Decision, err = o.Engine.Decide(r.Context(), policy.Input{Project: q.Project, Environment: q.Environment, Level: rel.Level, StarterKnown: who.identity.KnowsStarter(), Checks: checks}); err != nil {
 		s.log(r.Context(), o, "POLICY ERROR: the request is denied", err, "id", rel.ID)
 		rel.Decision.Allow, rel.Decision.WouldDeny, rel.Decision.Obligations = false, false, nil
 	}
@@ -601,7 +608,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, o, err)
 		return
 	}
-	if rel.Level > 2 {
+	if cross != nil && rel.Decision.Allow {
 		s.rechecks.put(rel.ID, *cross, cross.Time)
 	}
 	s.cfg.Log.Info("release request", "organisation", o.name, "id", rel.ID, "project", q.Project, "environment", q.Environment, "artifact", q.Artifact, "status", rel.Status,
@@ -759,6 +766,7 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, size, changed := []grant.Envelope{}, 0, 0
+	proofs := map[string][]json.RawMessage{} // by ID of the grant
 	for _, rel := range append(open, waiting...) {
 		if size > maxAnswer || changed >= maxNew {
 			break // the gateway gets the others next time, or when it has reported some of these
@@ -791,21 +799,42 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		g := rel.Grant
-		if rel.Status == store.StatusPending && !o.Rules.Expired(now) {
-			var confirmed *time.Time
-			if rel.Level > 2 {
-				if confirmed, stopped = s.confirmed(r.Context(), o, rel, now); stopped != "" {
+		if o.Rules.Expired(now) {
+			continue
+		}
+		var confirmed *time.Time
+		if rel.Status == store.StatusPending {
+			if rel.Level > 2 || rel.CrossCheck != nil {
+				var ready bool
+				if confirmed, ready, stopped = s.confirmed(r.Context(), o, rel, now); stopped != "" {
 					if err := expire(r.Context(), o, rel, stopped+"; nothing was deployed"); err != nil {
 						s.unavailable(w, r, o, err)
 						return
 					}
 					continue
 				}
-				if confirmed == nil {
+				if !ready {
 					changed-- // many that wait for the CI system must not stop the others
 					continue
 				}
 			}
+		}
+		checks, err := judge(r.Context(), o, rel.Request, now)
+		if err != nil {
+			s.unavailable(w, r, o, err)
+			return
+		}
+		if why := lost(o, rel, checks); why != "" {
+			if rel.Status == store.StatusPending {
+				if err := expire(r.Context(), o, rel, why+"; nothing was deployed"); err != nil {
+					s.unavailable(w, r, o, err)
+					return
+				}
+				s.cfg.Log.Warn("release stopped", "reason", why, "organisation", o.name, "id", rel.ID)
+			}
+			continue // the first answer may be lost; the gateway would refuse this grant now
+		}
+		if rel.Status == store.StatusPending {
 			g, err = s.issue(r.Context(), o, rel, id, epoch, now, confirmed)
 			if errors.Is(err, store.ErrNotApproved) {
 				g, err = nil, expire(r.Context(), o, rel, err.Error()+"; nothing was deployed")
@@ -829,11 +858,26 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		if g != nil && g.Epoch == epoch && now.Before(g.Expires) {
 			out = append(out, g.Envelope)
 			size += len(g.Envelope.Payload) + 1000 // and its signature
+			for _, c := range checks {
+				if c.Evidence == "" {
+					continue
+				}
+				p, err := o.Store.EvidenceEnvelope(r.Context(), c.Evidence)
+				if err != nil {
+					s.unavailable(w, r, o, err)
+					return
+				}
+				proofs[g.ID] = append(proofs[g.ID], p)
+				size += len(p)
+			}
 		}
 	}
 	answer := map[string]any{"grants": out}
 	if len(out) > 0 {
 		answer["policy"] = json.RawMessage(o.Rules.File) // the gateway checks it itself
+		if len(proofs) > 0 {
+			answer["evidence"] = proofs // this, too
+		}
 	}
 	reply(w, 200, answer)
 }

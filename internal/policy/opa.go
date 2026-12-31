@@ -23,6 +23,7 @@ const evaluation = time.Second
 // same facts always get the same decision.
 var allowed = map[string]bool{
 	"eq": true, "equal": true, "gte": true, "lt": true, "internal.member_2": true, "sprintf": true,
+	"gt": true, "count": true, "array.concat": true,
 }
 
 func compile(text string, data map[string]any, functions map[string]bool) (*rego.PreparedEvalQuery, error) {
@@ -70,7 +71,7 @@ func (r *Rules) Decide(ctx context.Context, in Input) (Decision, error) {
 	d, err := r.ask(ctx, in)
 	e := r.Environments[in.Environment]
 	if d.Mode, d.MinLevel = e.Mode, e.MinLevel; err != nil {
-		return Decision{Version: r.Version(), Mode: e.Mode, MinLevel: e.MinLevel, ReasonCodes: []string{"POLICY_ERROR"}, Reasons: []string{"the policy could not be evaluated; ask the administrator of UCG"}}, fmt.Errorf("policy: %w", err)
+		return Decision{Checks: in.Checks, Version: r.Version(), Mode: e.Mode, MinLevel: e.MinLevel, ReasonCodes: []string{"POLICY_ERROR"}, Reasons: []string{"the policy could not be evaluated; ask the administrator of UCG"}}, fmt.Errorf("policy: %w", err)
 	}
 	return d, nil
 }
@@ -81,7 +82,11 @@ func (r *Rules) ask(ctx context.Context, in Input) (Decision, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.limit)
 	defer cancel()
-	set, err := r.query.Eval(ctx, rego.EvalInput(map[string]any{"project": in.Project, "environment": in.Environment, "level": in.Level, "starter_known": in.StarterKnown}))
+	checks := []any{}
+	for _, c := range in.Checks {
+		checks = append(checks, map[string]any{"name": c.Name, "state": c.State, "text": c.String()})
+	}
+	set, err := r.query.Eval(ctx, rego.EvalInput(map[string]any{"project": in.Project, "environment": in.Environment, "level": in.Level, "starter_known": in.StarterKnown, "checks": checks}))
 	if err != nil {
 		return Decision{}, err
 	}
@@ -109,7 +114,7 @@ func (r *Rules) ask(ctx context.Context, in Input) (Decision, error) {
 		return Decision{}, errors.New("the decision contradicts itself")
 	}
 	// Allowing without an obligation that the server does not know would be less safe.
-	d := Decision{Allow: *a.Allow, WouldDeny: *a.WouldDeny, Version: r.Version(), Approvals: *a.Approvals}
+	d := Decision{Checks: in.Checks, Allow: *a.Allow, WouldDeny: *a.WouldDeny, Version: r.Version(), Approvals: *a.Approvals}
 	if d.Approvals > 0 {
 		d.ApprovalMinutes = r.Environments[in.Environment].ApprovalMinutes
 	}
