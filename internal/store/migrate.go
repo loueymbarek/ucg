@@ -94,8 +94,8 @@ func Migrate(ctx context.Context, owner, serverUser, first string) error {
 		revoke all on all tables in schema ucg from USER;
 		revoke all on schema ucg from USER;
 		grant usage on schema ucg to USER;
-		grant select on schema_migrations, organisations, audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages to USER;
-		grant insert on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages to USER;
+		grant select on schema_migrations, organisations, audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages, evidence, evidence_files to USER;
+		grant insert on audit_events, releases, gateways, sessions, members, connections, connection_checks, copies, webhook_secrets, messages, evidence, evidence_files to USER;
 		grant update (status, reason, grant_id, grant_epoch, grant_expires, grant_envelope, approvals) on releases to USER;
 		grant update (epoch, seq, head) on gateways to USER;
 		grant update (used), delete on sessions to USER;

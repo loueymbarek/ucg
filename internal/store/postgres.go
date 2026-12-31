@@ -56,6 +56,7 @@ type event struct {
 	Member     *memberChange     `json:"member,omitempty"`
 	Connection *connectionChange `json:"connection,omitempty"`
 	Webhook    *webhookChange    `json:"webhook,omitempty"`
+	Evidence   *evidenceChange   `json:"evidence,omitempty"`
 	Reason     string            `json:"reason,omitempty"`         // of an expired release
 	Approval   *Approval         `json:"approval,omitempty"`       // or a rejection
 	Enough     bool              `json:"enough,omitempty"`         // with this approval, the release can go
@@ -728,7 +729,7 @@ func same(a, b any) bool {
 func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.Entry, event)) error {
 	named := false
 	o.admin = newAdmin()
-	want, positions := map[string]*Release{}, map[string]Position{}
+	want, positions, proofs := map[string]*Release{}, map[string]Position{}, map[uint64]*evidenceChange{}
 	rows, err := tx.Query(ctx, entries+"order by seq")
 	if err != nil {
 		return err
@@ -743,6 +744,9 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.E
 		// A chain that was copied from another organisation names that one.
 		if !e.Follows(o.seq, o.head) || err != nil || !apply(e.Seq, ev, want, positions) || !o.admin.note(ev, e.Time) || ev.Type == "organisation_added" && ev.Tenant != o.id {
 			return fmt.Errorf("%w: audit event %d", ErrCorrupt, o.seq+1)
+		}
+		if ev.Type == "evidence" {
+			proofs[e.Seq] = ev.Evidence
 		}
 		o.seq, o.head = e.Seq, e.Hash
 		if see != nil {
@@ -768,6 +772,9 @@ func (o *Organisation) verify(ctx context.Context, tx pgx.Tx, see func(journal.E
 		return err
 	}
 	if _, err := o.webhooks(ctx, tx); err != nil {
+		return err
+	}
+	if err := checkEvidence(ctx, tx, proofs); err != nil {
 		return err
 	}
 	list, err := releases(ctx, tx, "")
@@ -856,7 +863,7 @@ func apply(seq uint64, ev event, releases map[string]*Release, positions map[str
 	case "gateway":
 		positions[ev.Gateway] = Position{ev.Epoch, ev.Seq, ev.Head}
 	case "ledger_rollback", "organisation_added", "key_created", "key_revoked", "policy", "refused", "refusals_limited", "signed_in", "signed_out", "member_set", "member_removed",
-		"connection_added", "connection_token", "connection_removed", "connection_deleted", "webhook_secret_set", "webhook_secret_removed":
+		"connection_added", "connection_token", "connection_removed", "connection_deleted", "webhook_secret_set", "webhook_secret_removed", "evidence":
 	default:
 		return false
 	}

@@ -462,6 +462,144 @@
     }
    }
   },
+  "/api/v1/evidence": {
+   "post": {
+    "summary": "Send signed evidence about a file",
+    "security": [
+     {
+      "pipelineKey": []
+     },
+     {
+      "identityToken": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "project",
+         "evidence"
+        ],
+        "properties": {
+         "project": {
+          "type": "string"
+         },
+         "evidence": {
+          "type": "object",
+          "description": "An in-toto statement in a DSSE envelope, at most 1.5 MiB, signed with an evidence key of the policy",
+          "required": [
+           "payloadType",
+           "payload",
+           "signatures"
+          ],
+          "properties": {
+           "payloadType": {
+            "type": "string"
+           },
+           "payload": {
+            "type": "string"
+           },
+           "signatures": {
+            "type": "array",
+            "items": {
+             "type": "object"
+            }
+           }
+          }
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Checked and saved",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Evidence"
+        }
+       }
+      }
+     },
+     "200": {
+      "description": "The same evidence was saved before",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Evidence"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The request or the evidence is not valid",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "No valid key, or not signed in",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Not allowed, or no evidence key of the policy signed it for this project and check",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The request is too large",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "This pipeline sent too much evidence in this hour",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "UCG cannot answer now. Nothing was authorized, unless the code is OUTCOME_UNKNOWN",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/gateways/{gateway}/ledger": {
    "get": {
     "summary": "The ledger position that this gateway showed last",
@@ -2707,6 +2845,9 @@
        "code": {
         "type": "string",
         "enum": [
+         "EVIDENCE_NOT_TRUSTED",
+         "INVALID_EVIDENCE",
+         "TOO_MUCH_EVIDENCE",
          "CI_SYSTEM_DISAGREES",
          "CONNECTION_CONFLICT",
          "GATEWAY_IDENTITY",
@@ -2914,6 +3055,17 @@
      },
      "cross_check": {
       "$ref": "#/components/schemas/CrossCheck"
+     },
+     "evidence": {
+      "type": "array",
+      "description": "Only shown to people who open one release: signed evidence about its file, at most 100. It does not decide anything yet",
+      "items": {
+       "$ref": "#/components/schemas/Evidence"
+      }
+     },
+     "more_evidence": {
+      "type": "boolean",
+      "description": "There is more than the list has"
      }
     },
     "additionalProperties": false
@@ -3823,6 +3975,137 @@
       "description": "What a person who approves should know about the branch",
       "items": {
        "type": "string"
+      }
+     }
+    },
+    "additionalProperties": false
+   },
+   "Evidence": {
+    "type": "object",
+    "required": [
+     "id",
+     "project",
+     "pipeline_key_id",
+     "received",
+     "type",
+     "digests",
+     "signers",
+     "self_attested"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "project": {
+      "type": "string"
+     },
+     "pipeline_key_id": {
+      "type": "string",
+      "description": "Who sent it. That proves nothing: only the signatures count"
+     },
+     "received": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "type": {
+      "type": "string",
+      "description": "predicateType of the in-toto statement. UCG reads only urn:ucg:check-result:v1 now"
+     },
+     "digests": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The files that it is about"
+     },
+     "signers": {
+      "type": "array",
+      "description": "Keys of the policy whose signature was good",
+      "items": {
+       "type": "object",
+       "required": [
+        "name",
+        "key_sha256"
+       ],
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "key_sha256": {
+         "type": "string"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "self_attested": {
+      "type": "boolean",
+      "description": "Only the build job signed it. An attacker in the job can invent it"
+     },
+     "check": {
+      "type": "string"
+     },
+     "tool": {
+      "type": "object",
+      "required": [
+       "name",
+       "version"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "version": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     },
+     "commit": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "passed",
+       "failed",
+       "skipped",
+       "incomplete"
+      ]
+     },
+     "finished": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "report": {
+      "type": "object",
+      "properties": {
+       "uri": {
+        "type": "string"
+       },
+       "sha256": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     },
+     "problems": {
+      "type": "array",
+      "description": "Only in a release: why the evidence does not fully count for it. Empty is good",
+      "items": {
+       "type": "string",
+       "enum": [
+        "TYPE_NOT_READ",
+        "KEY_NOT_VALID",
+        "SELF_ATTESTED",
+        "COMMIT_UNKNOWN",
+        "OTHER_COMMIT",
+        "RUN_UNKNOWN",
+        "OTHER_RUN"
+       ]
       }
      }
     },

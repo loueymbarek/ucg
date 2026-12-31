@@ -20,6 +20,7 @@ What proves each requirement: [step 1](step-1-proof.md) and [step 2](step-2-proo
 | FR-036 CI cannot change policies | Done: no API changes a policy, and the signing key is not on the server |
 | FR-009 audit record | Done for everything that exists: keys, policy, requests, grants, results, refusals and sign-ins |
 | FR-109 timeline of a release | Done with `ucg-server audit timeline`; with approvals; detections join when they exist |
+| FR-138, 061, 066, 068 signed evidence | Done and tested: UCG checks and keeps signed results of checks, and marks what only the build job signed ([evidence.md](evidence.md)). No release needs evidence yet (task 3.2). The web pages do not show it yet |
 | FR-150 export of the audit record | Not started; `ucg-server audit verify` checks it |
 | FR-001, 002 several organisations | Done and tested, in the database and through the API |
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
@@ -47,6 +48,9 @@ What proves each requirement: [step 1](step-1-proof.md) and [step 2](step-2-proo
 - The gateway cannot check that people approved a release, and UCG knows who started the run, not who wrote the code
   ([approvals.md](approvals.md)).
 - Somebody who may push to the protected branch can release with L3. UCG only warns about that. For L2, it does not check the branch itself, or who may change a Jenkins job.
+- **Evidence does not decide anything yet.** UCG shows it, and also releases without it. It records the tool and its version, but does not compare them with anything (task 3.2). UCG believes the policy about which keys the build job cannot use.
+- Evidence is never deleted, and there is no total limit yet. A stolen pipeline key together with an evidence key can add 20 MiB each hour until one of them is
+  removed. The server reads all evidence when it starts, so watch the size of the database.
 - **No artifact signatures yet.** A compromised server could approve another file with
   the registered name if an attacker can also write to the artifact folder.
 - The gateway checks the signed policy itself (FR-102), but believes the server that an identity token was checked, and that GitLab confirmed the run (L3). A

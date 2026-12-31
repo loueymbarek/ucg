@@ -176,7 +176,7 @@ func TestEveryTableIsProtected(t *testing.T) {
 	must(t, err)
 	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	must(t, err)
-	want := []string{"audit_events true true true", "connection_checks true true true", "connections true true true", "copies true true true", "gateways true true true",
+	want := []string{"audit_events true true true", "connection_checks true true true", "connections true true true", "copies true true true", "evidence true true true", "evidence_files true true true", "gateways true true true",
 		"members true true true", "messages true true true",
 		"organisations true false false", // the owner lists it; the server user sees one row
 		"releases true true true",
@@ -222,6 +222,8 @@ func TestTooPowerfulUser(t *testing.T) {
 		"can delete":           "grant delete on ucg.releases to USER",
 		"can delete anything":  "grant pg_write_all_data to USER",
 		"can edit members":     "grant update (role) on ucg.members to USER",
+		"can edit evidence":    "grant update (facts) on ucg.evidence to USER",
+		"can delete evidence":  "grant delete on ucg.evidence to USER",
 		"can edit sessions":    "grant update (subject) on ucg.sessions to USER",
 		"can change events":    "grant update (hash) on ucg.audit_events to USER",
 		"can add organisation": "grant insert on ucg.organisations to USER",

@@ -53,6 +53,8 @@ the server sends them the signed file together with the grants.
 | older than one that was already used | the same. See "going back" below |
 | expired | new releases are denied with `POLICY_EXPIRED`, and there are no new grants. Gateways can still report results |
 
+`evidence_keys` lists the keys of scanners that UCG believes: see [evidence.md](evidence.md).
+
 ## Policy history, and going back
 
 The audit record keeps every signed policy that the server used:

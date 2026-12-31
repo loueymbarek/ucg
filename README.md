@@ -68,6 +68,7 @@ The steps for each are in [docs/pipelines.md](docs/pipelines.md).
 One server can serve several organisations: see [docs/organisations.md](docs/organisations.md).
 People sign in with the identity provider of their organisation: see [docs/sign-in.md](docs/sign-in.md)
 and [docs/roles.md](docs/roles.md). They can approve releases: see [docs/approvals.md](docs/approvals.md).
+Scanners can send signed results: see [docs/evidence.md](docs/evidence.md).
 UCG can copy projects and runs from GitLab, and GitLab can tell UCG about new runs: see [docs/connections.md](docs/connections.md).
 
 **The gate only works if the pipeline has no other way in.** Remove production

@@ -46,7 +46,7 @@ func TestAttackStep2ExpiredAfterApprovalStaysEnded(t *testing.T) {
 	}
 	// A database from before migration 14: the column is made for the events that are there.
 	must(t, o.Close())
-	must(t, storetest.Exec(db.Admin, "alter table ucg.audit_events drop column ended; delete from ucg.schema_migrations where version = 14"))
+	must(t, storetest.Exec(db.Admin, "alter table ucg.audit_events drop column ended; drop table ucg.evidence_files; drop table ucg.evidence; delete from ucg.schema_migrations where version >= 14"))
 	asServerUser(t, db, "update ucg.releases set status = 'expired', reason = 'late' where id = 'w1'")
 	must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"))
 	ended, err := storetest.Text(db.Admin, "select string_agg(ended, ',' order by seq) from ucg.audit_events where ended is not null")

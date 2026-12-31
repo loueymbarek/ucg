@@ -66,6 +66,7 @@ type Policy struct {
 	Environments map[string]Environment `json:"environments"`
 	CISystems    map[string]CISystem    `json:"ci_systems,omitempty"`
 	Pipelines    map[string]Pipeline    `json:"pipelines,omitempty"`
+	EvidenceKeys map[string]EvidenceKey `json:"evidence_keys,omitempty"`
 
 	// How long UCG keeps what it knows about a connection after somebody removed it. The token goes at once.
 	KeepConnectionsDays *int `json:"keep_removed_connections_days,omitempty"`
@@ -279,6 +280,9 @@ func Load(doc []byte) (*Policy, error) {
 		}
 	}
 	if err := r.checkPipelines(); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
+	if err := r.checkEvidenceKeys(); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
 	}
 	if d := r.KeepConnectionsDays; d != nil && (*d < 1 || *d > 3650) {

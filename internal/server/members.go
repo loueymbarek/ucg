@@ -68,7 +68,16 @@ func (s *Server) readRelease(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.notNow(w, r, c.o, err)
 	case s.settle(w, r, c.o, rel):
-		reply(w, 200, s.view(rel))
+		list, more, err := s.proofs(r, c.o, rel)
+		if err != nil {
+			s.notNow(w, r, c.o, err)
+			return
+		}
+		reply(w, 200, struct {
+			Release
+			Evidence []evidenceView `json:"evidence"`
+			More     bool           `json:"more_evidence,omitempty"`
+		}{s.view(rel), list, more})
 	}
 }
 

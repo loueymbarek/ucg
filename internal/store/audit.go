@@ -94,8 +94,9 @@ func (r Refusal) actor() string {
 }
 
 type window struct {
-	hour int64
-	n    int
+	hour  int64
+	n     int
+	bytes int
 }
 
 // admin is what the server must remember from the audit events, so that it
@@ -106,6 +107,7 @@ type admin struct {
 	newest  Policy           // the last signed one; before task 1.6 they were not signed
 	seen    map[Refusal]bool // grants that a gateway refused
 	windows map[string]window
+	sent    map[string]window // evidence, by pipeline
 
 	members     map[personID]Member
 	connections map[string]connectionChange
@@ -114,7 +116,7 @@ type admin struct {
 }
 
 func newAdmin() admin {
-	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, members: map[personID]Member{}, connections: map[string]connectionChange{}, webhooks: map[string]webhookChange{}, signedIn: map[string]personID{}}
+	return admin{keys: map[string]Key{}, seen: map[Refusal]bool{}, windows: map[string]window{}, sent: map[string]window{}, members: map[personID]Member{}, connections: map[string]connectionChange{}, webhooks: map[string]webhookChange{}, signedIn: map[string]personID{}}
 }
 
 func (a *admin) window(r Refusal, at time.Time) window {
@@ -152,6 +154,8 @@ func (a *admin) possible(ev event) bool {
 		return ev.Policy != "" && (ev.Signed == nil || !ev.Signed.SignedAt.Before(a.newest.SignedAt))
 	case "refused", "refusals_limited":
 		return ev.Refusal != nil
+	case "evidence":
+		return ev.Evidence != nil && ev.Evidence.ID != "" && len(ev.Evidence.Digests) > 0 && (ev.Evidence.Check == "" || ev.Evidence.Tool != nil && ev.Evidence.Finished != nil)
 	case "member_set":
 		return ev.Member != nil && ev.Member.Issuer != "" && ev.Member.Subject != "" && ev.Member.Role != ""
 	case "member_removed":
@@ -187,6 +191,10 @@ func (a *admin) note(ev event, at time.Time) bool {
 			a.policy.Version, a.policy.File = ev.Policy, nil // that can be large, and it is in the database
 			a.newest = a.policy
 		}
+	case "evidence":
+		w := a.evidence(ev.Evidence.KeyID, at)
+		w.n, w.bytes = w.n+1, w.bytes+ev.Evidence.Size
+		a.sent[ev.Evidence.KeyID] = w
 	case "signed_in":
 		if a.signedIn != nil {
 			a.signedIn[ev.Person.Session] = personID{ev.Person.Issuer, ev.Person.Subject}
@@ -507,6 +515,8 @@ func (o *Organisation) lines(e journal.Entry, ev event, releases map[string]orig
 			reasons = append(reasons, "allowed only by "+mode+" mode: enforce mode would not")
 		}
 		return []AuditEvent{line(pipeline(r.KeyID), "requested", "release "+r.ID, detail...), line("policy "+r.Decision.Version, decision, "release "+r.ID, reasons...)}
+	case "evidence":
+		return []AuditEvent{ev.Evidence.line(e, pipeline(ev.Evidence.KeyID))}
 	case "granted":
 		detail := []string{"for gateway " + releases[ev.ID].gateway, releases[ev.ID].proved(), "valid until " + ev.Expires.UTC().Format(time.RFC3339)}
 		if ev.Confirmed != nil {

@@ -127,6 +127,14 @@ func (b *brokenStore) NotGranted(ctx context.Context) ([]*store.Release, error) 
 	return list, b.call("NotGranted")
 }
 
+func (b *brokenStore) AddEvidence(_ context.Context, e *store.Evidence) (*store.Evidence, bool, error) {
+	return e, true, b.save("AddEvidence")
+}
+
+func (b *brokenStore) EvidenceOf(context.Context, string, string) ([]store.Evidence, bool, error) {
+	return nil, false, b.call("EvidenceOf")
+}
+
 func (b *brokenStore) StillApproved(context.Context, *store.Release) error {
 	return b.call("StillApproved")
 }
@@ -412,6 +420,7 @@ func TestEveryDatabaseFailureRefuses(t *testing.T) {
 		{"Members", asPerson, "GET", "/api/v1/members", nil, ""},
 		{"Connections", asPerson, "GET", "/api/v1/integrations", nil, ""},
 		{"Session", asPerson, "GET", "/api/v1/capabilities", nil, ""},
+		{"EvidenceOf", asPerson, "GET", release + "/ID", nil, ""},
 	} {
 		t.Run(c.broken+" "+c.method+" "+c.path, func(t *testing.T) {
 			x := newRig(t)

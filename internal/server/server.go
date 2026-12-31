@@ -194,6 +194,7 @@ func New(cfg Config) (*Server, error) {
 	s.handle("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]string{"status": "ok"}) })
 	s.handle("POST /api/v1/release-requests", s.create)
 	s.handle("GET /api/v1/release-requests/{id}", s.read)
+	s.handle("POST "+evidencePath, s.addEvidence)
 	s.handle("GET /api/v1/gateways/{gateway}/ledger", s.position)
 	s.handle("GET /api/v1/gateways/{gateway}/grants", s.collect)
 	s.handle("POST /api/v1/gateways/{gateway}/results", s.result)
@@ -265,6 +266,9 @@ func (s *Server) ServeHTTP(plain http.ResponseWriter, r *http.Request) {
 	most := int64(maxBody)
 	if strings.HasPrefix(r.URL.Path, messagesPath) {
 		most = maxMessage
+	}
+	if r.URL.Path == evidencePath {
+		most = maxProof
 	}
 	r.Body = http.MaxBytesReader(plain, r.Body, most)
 	w.Header().Set("Cache-Control", "no-store")

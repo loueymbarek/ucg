@@ -199,6 +199,11 @@ type Store interface {
 	// a limit for one hour of its own.
 	AddRollback(ctx context.Context, gateway string, p Position, number string) error
 
+	// AddEvidence saves evidence once, and returns the one that is kept.
+	AddEvidence(ctx context.Context, e *Evidence) (kept *Evidence, fresh bool, err error)
+	// EvidenceOf lists the evidence about a file for a project, without the envelopes.
+	EvidenceOf(ctx context.Context, project, digest string) (list []Evidence, more bool, err error)
+
 	// RecordKey, SetPolicy and AddRefusal only write to the audit record.
 	RecordKey(ctx context.Context, k Key) error
 	HasKey(id string) bool
