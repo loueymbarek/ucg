@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -149,7 +150,12 @@ func TestMigrateTakesExtraRightsAway(t *testing.T) {
 	if _, err := start(db); !errors.Is(err, ErrPowerful) {
 		t.Fatal(err)
 	}
-	must(t, Migrate(ctx, db.Owner, storetest.ServerUser, "org-a"))
+	err := Migrate(ctx, db.Owner, storetest.ServerUser, "org-a")
+	for n := 0; errors.Is(err, ErrLocked) && n < 100; n++ { // PostgreSQL frees the lock a moment after the connection ended
+		time.Sleep(50 * time.Millisecond)
+		err = Migrate(ctx, db.Owner, storetest.ServerUser, "org-a")
+	}
+	must(t, err)
 	open(t, db)
 }
 

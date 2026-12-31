@@ -269,7 +269,7 @@ func TestUpgradeToCompleteAudit(t *testing.T) {
 		p := open(t, db)
 		fill(t, p)
 		must(t, p.Close())
-		must(t, storetest.Exec(db.Admin, "drop table ucg.members; drop table ucg.connections; drop table ucg.connection_checks; drop table ucg.copies; drop table ucg.webhook_secrets; drop table ucg.messages; alter table ucg.releases drop column project, drop column cross_check, drop column identity, drop column approvals; drop index ucg.releases_waiting; "+map[bool]string{true: "drop table ucg.sessions; "}[version != "4"]+"delete from ucg.schema_migrations where version > "+version))
+		must(t, storetest.Exec(db.Admin, "drop table ucg.members; drop table ucg.connections; drop table ucg.connection_checks; drop table ucg.copies; drop table ucg.webhook_secrets; drop table ucg.messages; alter table ucg.releases drop column project, drop column cross_check, drop column identity, drop column approvals; drop index ucg.releases_waiting; "+map[bool]string{true: "drop table ucg.sessions; "}[version != "4"]+"alter table ucg.audit_events drop column ended; delete from ucg.schema_migrations where version > "+version))
 		if _, err := start(db); !errors.Is(err, ErrMigration) {
 			t.Fatal(err)
 		}

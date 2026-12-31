@@ -316,10 +316,13 @@ func TestEveryStepCanFail(t *testing.T) {
 	must(t, o.SetMember(ctx, computer, member("boss", roles.TenantOwner)))
 	must(t, o.SetPosition(ctx, "gw-a", Position{"ep", 4, "h"}))
 	must(t, o.AddRelease(ctx, sample("late")))
+	must(t, o.Answer(ctx, waits(t, o, "w1", 1), yes(idp, "ana"), true))
+	approved := read(t, o, "w1")
 	must(t, o.AddSession(ctx, sampleSession(900), now.Add(-time.Hour), now.Add(-time.Hour)))
 	calls := map[string]func(id string) error{
-		"AddRelease": func(id string) error { return o.AddRelease(ctx, sample(id)) },
-		"AddGrant":   func(id string) error { return o.AddGrant(ctx, sample("r3"), sampleGrant("g"+id)) },
+		"AddRelease":                 func(id string) error { return o.AddRelease(ctx, sample(id)) },
+		"AddGrant":                   func(id string) error { return o.AddGrant(ctx, sample("r3"), sampleGrant("g"+id)) },
+		"AddGrant after an approval": func(id string) error { return o.AddGrant(ctx, approved, sampleGrant("w"+id)) },
 		"AddResult": func(string) error {
 			return o.AddResult(ctx, "gw-a", Result{RequestID: "r2", GrantID: "g2", State: "FAILED"})
 		},

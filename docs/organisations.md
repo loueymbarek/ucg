@@ -1,7 +1,7 @@
 # Several organisations on one server
 
-The server learns the organisation only from a verified pipeline key or gateway certificate. A request
-cannot name one. Two organisations can use the same project, environment and gateway names.
+The server learns the organisation only from something it checked: a pipeline key, an identity token, a gateway certificate, the session of a
+person, or the secret address and signature of a message. A request cannot name one. Two organisations can use the same project, environment and gateway names.
 
 Each has its own folder, `organisations/<name>/` next to `server.json`, with
 `policy.signed.json`, `policy-signing.pub`, `grant-signing.key` and `connection-tokens.key`, and `sign-in.json` if its people [sign in](sign-in.md). It also has its own gateway, and its own records and audit chain in the database.

@@ -43,7 +43,8 @@ a policy with new settings only after that.
 Stop the server, run `ucg-server migrate` of the new version, and start it. Each migration runs
 completely or not at all. The server refuses to start if one is missing or was edited, or if the
 database was made by a newer version. **Make a backup before each
-upgrade.** There are no automatic steps back: to go back, stop the server, restore that backup and start
+upgrade.** Migration 14 writes the audit record new: it needs time and about as
+much free disk as that table has now. There are no automatic steps back: to go back, stop the server, restore that backup and start
 the old version. Going back to a version before task 1.3 also needs the steps in
 [organisations.md](organisations.md).
 

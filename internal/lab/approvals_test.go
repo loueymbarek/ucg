@@ -510,3 +510,45 @@ func TestEndOfWaitingIsRecorded(t *testing.T) {
 	d.who["admin"] = d.enter(t, "lab-org", "admin")
 	d.is(t, "admin", one.ID, "reject", 409, "NOT_WAITING", "expired")
 }
+
+// A release that waits ends when the policy changes, also when nobody answers. Otherwise it would live again
+// when the old policy comes back.
+func TestWaitingEndsWithItsPolicy(t *testing.T) {
+	d := newDesk(t, enforce)
+	r := d.asks(t, "sensitive", "7")
+	d.is(t, "admin", r.ID, "approve", 200, "waiting", "waiting_approval")
+	old := d.Policies["lab-org"]
+	for _, p := range []string{old + "\n", old} {
+		d.StopServer()
+		d.Policies["lab-org"] = p
+		if err := d.StartServer(); err != nil {
+			t.Fatal(err)
+		}
+		d.deploys(t, 0) // the gateway only asks
+	}
+	d.is(t, "engineer", r.ID, "approve", 409, "NOT_WAITING", "expired")
+	if now := d.state(t, r.ID); !strings.Contains(now.Reason, "policy changed") {
+		t.Error(now.Reason)
+	}
+}
+
+// A release waits, and then the policy file is damaged. The server still starts, for the other organisations.
+func TestDamagedPolicyWhileAReleaseWaits(t *testing.T) {
+	d := newDesk(t, enforce)
+	r := d.asks(t, "production", "7")
+	good := d.Signed["lab-org"]
+	d.StopServer()
+	d.Signed["lab-org"] = []byte("{")
+	if err := d.StartServer(); err != nil {
+		t.Fatal(err)
+	}
+	if code, text := d.says("admin", r.ID, "approve"); code != 503 {
+		t.Error(code, text)
+	}
+	d.StopServer()
+	d.Signed["lab-org"] = good
+	if err := d.StartServer(); err != nil {
+		t.Fatal(err)
+	}
+	d.is(t, "admin", r.ID, "approve", 200, "pending", "pending") // the same policy, so it still waits
+}

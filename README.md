@@ -28,7 +28,8 @@ any pipeline ──request──▶ ucg-server ──signed one-time grant──
 ```
 
 1. The pipeline names one artifact by its sha256 digest. Tags are refused.
-2. The server checks the pipeline key and the policy.
+2. The server checks who asks and the policy: a registered key (level L1), an identity token of the CI system (L2), or a token that
+   GitLab itself confirmed (L3). The policy can also ask for one or two people.
 3. The gateway collects a signed grant that is valid for 10 minutes, for itself only.
 4. The gateway checks the grant, writes it to its ledger, copies the artifact and
    checks its digest. Only then does it read the production password.
@@ -92,4 +93,4 @@ to work, but it cannot notice a copy that is only one deployment old.
 
 ## What is missing
 
-See [docs/status.md](docs/status.md). What proves each part: [docs/step-1-proof.md](docs/step-1-proof.md). Licence: Apache 2.0.
+See [docs/status.md](docs/status.md). What proves each part: [step 1](docs/step-1-proof.md) and [step 2](docs/step-2-proof.md). Licence: Apache 2.0.

@@ -122,6 +122,11 @@ func (b *brokenStore) Waiting(context.Context, string) (list []*store.Release, e
 	return list, b.call("Waiting")
 }
 
+func (b *brokenStore) NotGranted(ctx context.Context) ([]*store.Release, error) {
+	list, _ := b.Waiting(ctx, "")
+	return list, b.call("NotGranted")
+}
+
 func (b *brokenStore) StillApproved(context.Context, *store.Release) error {
 	return b.call("StillApproved")
 }
@@ -605,6 +610,58 @@ func TestDamagedKeyFileIsLogged(t *testing.T) {
 	}
 	if code, out := x.do(asPipeline, "POST", "/api/v1/release-requests", goodRequest); code != 503 {
 		t.Error(code, out)
+	}
+}
+
+type damagedStore struct {
+	*brokenStore
+	at  string
+	err error
+}
+
+func (d damagedStore) SetPolicy(context.Context, store.Policy) error {
+	if d.at == "SetPolicy" {
+		return d.err
+	}
+	return nil
+}
+
+func (d damagedStore) NotGranted(context.Context) ([]*store.Release, error) {
+	if d.at == "NotGranted" {
+		return nil, d.err
+	}
+	return nil, nil
+}
+
+// Records that are found damaged while the server starts stop only their organisation. Without the database,
+// the server does not start.
+func TestDamagedWhileTheServerStarts(t *testing.T) {
+	for _, at := range []string{"SetPolicy", "NotGranted"} {
+		x := newRig(t)
+		good := x.s.organisations["org"].Organisation
+		bad := good
+		var err error
+		if _, bad.SigningKey, err = ed25519.GenerateKey(nil); err != nil {
+			t.Fatal(err)
+		}
+		var log strings.Builder
+		cfg := Config{Organisations: map[string]Organisation{"org": good, "bad": bad}, Keys: x.keys, Log: slog.New(slog.NewTextHandler(&log, nil))}
+		start := func(err error) (*Server, error) {
+			o := cfg.Organisations["bad"]
+			o.Store = damagedStore{x.store, at, err}
+			cfg.Organisations["bad"] = o
+			return New(cfg)
+		}
+		s, err := start(fmt.Errorf("%w: event 3", store.ErrCorrupt))
+		if err != nil {
+			t.Fatal(at, err)
+		}
+		if s.organisations["bad"].Store != nil || s.organisations["org"].Store == nil || !strings.Contains(log.String(), Refused) {
+			t.Error(at, log.String())
+		}
+		if _, err := start(errDisk); !errors.Is(err, errDisk) {
+			t.Error(at, "started without the database:", err)
+		}
 	}
 }
 

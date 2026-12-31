@@ -1,6 +1,6 @@
 # Status
 
-What proves each requirement: [step-1-proof.md](step-1-proof.md).
+What proves each requirement: [step 1](step-1-proof.md) and [step 2](step-2-proof.md).
 
 | Requirement | State |
 |---|---|
@@ -27,10 +27,10 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 | FR-008 organisation from the verified identity | Done and tested for pipeline keys, gateway certificates and people |
 | FR-003, SEC-015 people sign in through OIDC | Done and tested with Keycloak 26.8.4 ([sign-in.md](sign-in.md)). Rights come from roles |
 | FR-004, 005 roles | Done and tested for what exists: members, audit record and reading releases ([roles.md](roles.md)). Approvals: see FR-145 |
-| FR-145 approvals | Done and tested: one or two people, nobody approves their own release, with roles and environments ([approvals.md](approvals.md)). With a page ([web.md](web.md)). No message to people yet |
+| FR-145 approvals | Partly: one or two people, with roles and environments. Nobody approves their own release when the CI system says who started it (GitLab, GitHub). For a key or Jenkins, two people must approve, and one of them can be the requester ([approvals.md](approvals.md)). With a page ([web.md](web.md)). No message to people yet |
 | Section 9.8 web app, NFR-017 accessibility | Partly: releases, approvals, connections, audit record and your account ([web.md](web.md)), tested in Chromium with each role, the keyboard and automatic checks for WCAG 2.2 AA. Not tried with a screen reader or another browser. The other pages come with their parts |
-| FR-007, SEC-003 messages from CI systems | Done and tested with GitLab CE 19.7.0: only signed ones, each counts once, and they are only hints ([connections.md](connections.md)). GitHub: built and tested with a small GitHub of our own, **not yet with the real one**. Inside UCG they wait in PostgreSQL, not in NATS (ADR-0036) |
-| FR-020 connections, FR-027, FR-028 | Done for GitLab: tokens are encrypted, checked, replaced and deleted, and never shown ([connections.md](connections.md)). GitHub: the same with an App, not yet tested with the real one |
+| FR-007, SEC-003 messages from CI systems | Done and tested with GitLab CE 19.7.0: only signed ones, each counts once in 7 days, and they are only hints ([connections.md](connections.md)). GitHub: built and tested with a small GitHub of our own, **not yet with the real one**. Inside UCG they wait in PostgreSQL, not in NATS (ADR-0036) |
+| FR-020 connections, FR-027, FR-028 | Done for GitLab, FR-027 partly (a token that can read more than needed is accepted): tokens are encrypted, checked, replaced and deleted, and never shown ([connections.md](connections.md)). GitHub: the same with an App, not yet tested with the real one |
 | FR-021 GitHub: repositories, workflows, runs, jobs, runners, branch rules | Built (ADR-0037). **Tested only with a small GitHub of our own**; the test with the real one is ready (`scripts/github-e2e.sh`) and needs an App |
 | FR-022, 026 GitLab: projects, runs, jobs, runners, branch rules | Done and tested with GitLab CE 19.7.0. The copies are only for reading; level L3 asks GitLab itself |
 | FR-025 what each CI system can do | Done: `GET /api/v1/capabilities`; GitLab says "yes", the others "planned". GitHub stays "planned" until its test with the real one ran |
@@ -49,7 +49,7 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 - Somebody who may push to the protected branch can release with L3. UCG only warns about that. For L2, it does not check the branch itself, or who may change a Jenkins job.
 - **No artifact signatures yet.** A compromised server could approve another file with
   the registered name if an attacker can also write to the artifact folder.
-- The gateway checks the signed policy itself (FR-102), but believes the server that an identity token was checked. A
+- The gateway checks the signed policy itself (FR-102), but believes the server that an identity token was checked, and that GitLab confirmed the run (L3). A
   server that an attacker controls can hide a new policy from a gateway until the old one expires.
 - The hash chain finds damage and simple edits. It does not stop an administrator who
   rewrites everything. The server checks all records when it starts. While it runs, it checks
@@ -73,6 +73,8 @@ What proves each requirement: [step-1-proof.md](step-1-proof.md).
 - Anybody who can reach the server can begin sign-ins, and each answer makes UCG call the provider. There is no
   limit yet. A person who can sign in can make the audit record grow.
 - Somebody who controls the running server can read the tokens of connections ([connections.md](connections.md)).
+- Somebody with the secret for messages can make UCG ask GitLab so often that L3 fails for some time ([connections.md](connections.md)).
+- A connection accepts each token that can only read. It does not ask for the smallest one, and a token that GitLab could not check yet is saved, but not used before the check.
 - The copies from a CI system are not protected by the audit record, and one connection can fill 5000 projects and 1000 runs for each
   project of the policy.
 - Somebody who knows the address for messages can send many false ones. They cost no question to the database, but some work, a line in the log each, and with 80 in a second

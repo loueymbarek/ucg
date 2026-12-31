@@ -1,6 +1,7 @@
 # Approvals
 
-A release can wait until one or two people approve it. Nobody approves a release that they started.
+A release can wait until one or two people approve it. When the CI system says who started the run, that person cannot
+approve it. When it does not say so, UCG asks for two people, and one of them can be the requester.
 
 ## 1. Ask for approvals in the policy
 
@@ -21,7 +22,8 @@ Then tell UCG which claim of the identity token says **who started the run**, in
 Use the number, not the name: a name can change, and then belong to somebody else.
 
 **When UCG does not know who started the run** (a registered key, Jenkins, or no `starter`), the release always needs **two** different
-people, also with `"approvals": 1`. So at least one of them is not the requester.
+people, also with `"approvals": 1`. So at least one of them is not the requester. With `"approvals": 2` it is the same: two people, and
+only one of them is surely not the requester. Where you need two independent people, use a CI system that says who started the run.
 
 ## 2. Give people the right
 
@@ -66,7 +68,7 @@ With the API, read the release first, with the session cookie of the browser:
 | 409 `NOT_WAITING` | it was approved, rejected, or waited too long |
 
 - One rejection ends the release. The person who started it can also reject it. The pipeline sees the comment, not the name.
-- An approval is for exactly this request: this file, environment and policy. When the policy changes, ask again. That is also so
+- An approval is for exactly this request: this file, environment and policy. When the policy changes, ask again: the server ends those that have no grant yet when it starts with the new policy. That is also so
   for a release that needed no approval before, when the new policy asks for one.
 - After the last approval, the gateway has 10 minutes to collect the release.
 - If a person loses the right before the deployment starts, their approval does not count any more. A gateway that already has the permission can still deploy.

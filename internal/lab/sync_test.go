@@ -294,9 +294,11 @@ func TestTokenThatCanWrite(t *testing.T) {
 	if v := s.again(t, c.ID); v.Status != "working" {
 		t.Error(v)
 	}
-	// Later, somebody gives the token more rights.
+	// Later, somebody gives the token more rights. No copy that began before runs any more.
+	s.stop()
 	scopes("api")
 	n := s.gitlab.Asked("membership")
+	s.start()
 	if v := s.again(t, c.ID); v.Status != "token_refused" || !strings.Contains(v.Detail, "only read") || s.gitlab.Asked("membership") != n {
 		t.Error(v)
 	}

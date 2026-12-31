@@ -24,7 +24,8 @@ who can only change the tables cannot approve.
 
 **People of different identity providers do not count together.** After a change of the provider, one person can be there twice.
 
-**An approval belongs to one policy version.** After a change, the release ends and must be asked for again.
+**An approval belongs to one policy version.** After a change, the release ends and must be asked for again. The server ends it when it
+starts with the new policy (added in 2.10: before, it could live again when the old policy came back).
 
 **The time limit is part of the decision.** So it is in the audit record, and a later policy does not make it longer.
 

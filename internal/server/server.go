@@ -95,7 +95,7 @@ type organisation struct {
 	// request at a time decides. The channel holds one value while one does.
 	turn chan struct{}
 
-	asking map[string]chan struct{} // by CI system: the questions of cross.go that run now
+	asking map[string]*places // by CI system: see cross.go
 }
 
 // Server is an http.Handler.
@@ -157,6 +157,9 @@ func New(cfg Config) (*Server, error) {
 			err := o.Store.SetPolicy(context.Background(), store.Policy{Version: o.Rules.Version(), Content: o.Rules.Content, Signer: o.Rules.Signer, SignedAt: o.Rules.SignedAt, Expires: o.Rules.Expires, File: o.Rules.File})
 			if errors.Is(err, store.ErrPolicyOld) {
 				o.Rules, o.Problem = nil, err
+			} else if errors.Is(err, store.ErrCorrupt) { // found after the check at the start; the others still run
+				s.log(context.Background(), &organisation{name: name}, Refused, err)
+				o.Store = nil
 			} else if err != nil {
 				return nil, fmt.Errorf("server: cannot record the policy of organisation %s: %w", name, err)
 			}
@@ -171,11 +174,17 @@ func New(cfg Config) (*Server, error) {
 				o.Engine = o.Rules
 			}
 		}
-		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1), asking: map[string]chan struct{}{}}
+		s.organisations[name] = &organisation{Organisation: o, name: name, turn: make(chan struct{}, 1), asking: map[string]*places{}}
 		if o.Rules != nil {
 			for system := range o.Rules.CISystems {
-				s.organisations[name].asking[system] = make(chan struct{}, crossAtOnce)
+				s.organisations[name].asking[system] = newPlaces()
 			}
+		}
+		if err := s.endOutdated(s.organisations[name]); errors.Is(err, store.ErrCorrupt) {
+			s.log(context.Background(), s.organisations[name], Refused, err)
+			s.organisations[name].Store = nil
+		} else if err != nil {
+			return nil, fmt.Errorf("server: cannot end the releases of the old policy of organisation %s: %w", name, err)
 		}
 		for id, t := range systems {
 			t.o = s.organisations[name]
@@ -189,6 +198,26 @@ func New(cfg Config) (*Server, error) {
 	s.handle("GET /api/v1/gateways/{gateway}/grants", s.collect)
 	s.handle("POST /api/v1/gateways/{gateway}/results", s.result)
 	return s, s.signIn(cfg)
+}
+
+// endOutdated ends every release without a grant that was asked under another policy, before anybody can ask. Otherwise it would live
+// again when that policy comes back, also when its gateway is not in the policy meanwhile.
+func (s *Server) endOutdated(o *organisation) error {
+	if o.Store == nil || o.Rules == nil {
+		return nil
+	}
+	list, err := o.Store.NotGranted(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, rel := range list {
+		if o.outdated(rel) {
+			if err := expire(context.Background(), o, rel, policyChanged); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) handle(pattern string, f http.HandlerFunc) {
@@ -482,6 +511,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	hash := hex.EncodeToString(sum[:])
 	// Before the lock: other requests do not wait for the CI system.
 	cross, err := s.crossRequest(r.Context(), o, who, q, idem)
+	if errors.Is(err, errTooMany) {
+		refuse(429, "TOO_MANY_RELEASES", err.Error()+"; try again later", "", fmt.Sprintf("%s; environment %s, artifact %s", err, q.Environment, q.Artifact))
+		return
+	}
 	if err != nil {
 		s.unavailable(w, r, o, err)
 		return
@@ -495,6 +528,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer o.unlock()
+	if cross != nil && cross.Confirmed && !s.still(r.Context(), o, *cross) {
+		*cross = cross.not(false, "the connection was removed, or got another token, while UCG asked")
+	}
 	if idem != "" {
 		old, err := o.Store.Repeated(r.Context(), who.id, idem)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -754,7 +790,7 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request) {
 		if rel.Status == store.StatusPending && !o.Rules.Expired(now) {
 			var confirmed *time.Time
 			if rel.Level > 2 {
-				if confirmed, stopped = s.confirmed(o, rel, now); stopped != "" {
+				if confirmed, stopped = s.confirmed(r.Context(), o, rel, now); stopped != "" {
 					if err := expire(r.Context(), o, rel, stopped+"; nothing was deployed"); err != nil {
 						s.unavailable(w, r, o, err)
 						return

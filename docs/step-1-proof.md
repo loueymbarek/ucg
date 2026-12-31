@@ -1,5 +1,7 @@
 # Step 1: what the book asks, and what proves it
 
+This is the state at the end of step 1. What came later is in [step-2-proof.md](step-2-proof.md).
+
 The 25 requirements of step 1. `go run scripts/protections.go` takes the protections in the
 code away, one by one, and shows which test notices it ([how it works](#removing-each-protection)).
 Test names are in the folder of the code, or in `internal/lab`, where the real server and gateway run together.

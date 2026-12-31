@@ -173,6 +173,8 @@ type Store interface {
 	Open(ctx context.Context, gateway string, now time.Time) ([]*Release, error)
 	// Waiting lists, oldest first and at most 100, the releases of a gateway that wait for people.
 	Waiting(ctx context.Context, gateway string) ([]*Release, error)
+	// NotGranted lists every release that waits for people or for its gateway.
+	NotGranted(ctx context.Context) ([]*Release, error)
 	// Unfinished lists, newest first and at most 100, the releases of a pipeline key that wait
 	// for people or for a grant, or whose grant has not expired at now.
 	Unfinished(ctx context.Context, keyID string, now time.Time) ([]*Release, error)

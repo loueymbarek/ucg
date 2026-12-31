@@ -23,7 +23,7 @@ Both kinds of rules can name people who may force-push, and the answers do not s
 **A run for a fork is marked.** A stranger can call the branch of a fork `main`. `fork` is true when the code comes from another repository, or when GitHub does not say from where.
 
 **Messages.** GitHub signs only the body (HMAC-SHA256), and no time, ID or kind. UCG looks only at the body, and uses its SHA-256 as the ID. So the same message counts
-once, whatever its headers say. After 7 days UCG forgets IDs. An old message that comes then costs some questions to GitHub, and changes nothing, because UCG
+once, whatever its headers say. After 7 days, or 5000 newer messages, UCG forgets IDs. An old message that comes then costs some questions to GitHub, and changes nothing, because UCG
 believes only what GitHub answers.
 
 **"Too many requests".** GitHub says it with 403 or 429. UCG waits as long as GitHub wants, if that is up to a minute, and asks at most three times. Otherwise the copy stops until the next one, and messages rest for a minute.

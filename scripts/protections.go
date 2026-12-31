@@ -143,6 +143,7 @@ func run(changes []change, accepted map[string]string, todo []int) int {
 		tests, flags := probes, overlay
 		if c.before == "" {
 			dir := fmt.Sprintf("change-%d", n)
+			defer os.RemoveAll(filepath.Join(work, dir)) // each one has about 400 MB
 			flags = write(dir, changes, []int{n})
 			tests = build(dir, flags)
 			sort.SliceStable(tests, func(i, j int) bool { return tests[i].name == c.first && tests[j].name != c.first })

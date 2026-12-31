@@ -6,7 +6,7 @@ One person builds this with a Claude Pro plan, so every token matters.
 ## Find things without reading everything
 
 - State of the work: `docs/handoff.md`. Read it first in every session.
-- Tasks of the current step: `docs/plan/step-1.md`
+- Tasks of the current step: `docs/plan/step-2.md`
 - One requirement: `grep FR-104 docs/spec/requirements.md`. One test: `grep AT-018 docs/spec/tests.md`.
   Security rules: `grep SEC-022 docs/spec/rules.md`. Never read these files in full.
 - What works and what does not: `docs/status.md`

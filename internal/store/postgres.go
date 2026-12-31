@@ -554,6 +554,17 @@ func (o *Organisation) Waiting(ctx context.Context, gateway string) (list []*Rel
 	return list, nil
 }
 
+func (o *Organisation) NotGranted(ctx context.Context) (list []*Release, err error) {
+	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		list, err = releases(ctx, tx, "where status in ('waiting_approval', 'pending') order by requested_seq")
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 func (o *Organisation) Unfinished(ctx context.Context, keyID string, now time.Time) (list []*Release, err error) {
 	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		list, err = releases(ctx, tx, `where pipeline_key_id = $1 and (status in ('pending', 'waiting_approval') or status = 'deploying' and grant_expires > $2)
@@ -652,7 +663,7 @@ func (o *Organisation) AddGrant(ctx context.Context, r *Release, g Grant) error 
 		if err := json.Unmarshal(e.Data, &ev); err != nil || !e.Intact() || ev.Type != "requested" || ev.Release == nil || !same(ev.Release, asked) {
 			return fmt.Errorf("%w: release %s is not what was requested", ErrCorrupt, r.ID)
 		}
-		return approved(ctx, tx, r)
+		return approved(ctx, tx, r, requested)
 	})
 }
 

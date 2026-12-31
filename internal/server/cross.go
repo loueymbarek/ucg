@@ -25,14 +25,25 @@ const (
 	crossPause  = 10 * time.Second // before UCG asks again about a release that waits
 	crossSkew   = 5 * time.Minute  // how different the clock of the CI system may be
 	crossJobs   = 2000             // of one run
-	crossAtOnce = 10               // for one CI system of one organisation
+	crossAtOnce = 10               // for one CI system of one organisation: new requests, and as many before a grant
 )
+
+var errTooMany = errors.New("this pipeline has too many releases that are not finished")
+
+// places are the questions to one CI system that run now. New requests cannot take the places of the releases
+// that need a second answer before their grant.
+type places struct{ first, again chan struct{} }
+
+func newPlaces() *places {
+	return &places{first: make(chan struct{}, crossAtOnce), again: make(chan struct{}, crossAtOnce)}
+}
 
 // crossed is the answer of the CI systems about one run.
 type crossed struct {
 	store.CrossCheck
-	against string // what differs from the token
-	final   bool   // it was a clear answer, and asking again soon will not help
+	since   time.Time // when the connection got the token that asked
+	against string    // what differs from the token
+	final   bool      // it was a clear answer, and asking again soon will not help
 }
 
 func (c crossed) not(final bool, detail string) crossed {
@@ -61,14 +72,18 @@ func (s *Server) cross(ctx context.Context, o *organisation, i *store.Identity, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, crossLimit)
 	defer cancel()
+	place := o.asking[i.CISystem].first
+	if !asked.IsZero() {
+		place = o.asking[i.CISystem].again
+	}
 	select {
-	case o.asking[i.CISystem] <- struct{}{}:
-		defer func() { <-o.asking[i.CISystem] }()
+	case place <- struct{}{}:
+		defer func() { <-place }()
 	case <-ctx.Done():
 		return c.not(false, "too many other questions to this CI system wait for an answer")
 	}
 	for n, x := range list {
-		c.Connection = x.ID
+		c.Connection, c.since = x.ID, x.TokenSince
 		ci, ok := s.connect(o, x)
 		if !ok {
 			c = c.not(false, "the connection needs a new token")
@@ -83,6 +98,19 @@ func (s *Server) cross(ctx context.Context, o *organisation, i *store.Identity, 
 		}
 	}
 	return c
+}
+
+// still reports whether the connection that gave this answer is there, with the same token. An owner can disconnect it
+// while UCG asks, or before the grant.
+func (s *Server) still(ctx context.Context, o *organisation, c crossed) bool {
+	list, err := o.Store.Connections(ctx)
+	if err != nil {
+		s.log(ctx, o, "cannot read the connections", err)
+		return false
+	}
+	return slices.ContainsFunc(list, func(x store.Connection) bool {
+		return x.ID == c.Connection && x.Removed.IsZero() && x.TokenSince.Equal(c.since)
+	})
 }
 
 // crossOne asks through one connection.
@@ -205,14 +233,14 @@ func (r *recheck) recent(now time.Time, limit time.Duration) bool {
 
 // confirmed returns when the CI system confirmed the run of a release with level L3. nil means not yet, and UCG asks
 // in the background: the gateway and other releases do not wait for that. stop says why the release must end.
-func (s *Server) confirmed(o *organisation, rel *Release, now time.Time) (at *time.Time, stop string) {
+func (s *Server) confirmed(ctx context.Context, o *organisation, rel *Release, now time.Time) (at *time.Time, stop string) {
 	s.rechecks.mu.Lock()
 	defer s.rechecks.mu.Unlock()
 	if r := s.rechecks.list[rel.ID]; r != nil {
 		switch {
 		case r.running:
 			return nil, ""
-		case r.Confirmed && r.recent(now, crossFresh):
+		case r.Confirmed && r.recent(now, crossFresh) && s.still(ctx, o, r.crossed):
 			return &r.at, ""
 		case !r.Confirmed && r.final: // also when somebody starts the run again
 			return nil, "the CI system does not confirm this release any more: " + r.Detail
@@ -238,7 +266,7 @@ func (s *Server) confirmed(o *organisation, rel *Release, now time.Time) (at *ti
 	return nil, ""
 }
 
-// crossRequest asks about a new request, unless it will be denied or was answered before.
+// crossRequest asks about a new request, unless it was answered before, or the pipeline or its policy cannot get a release now.
 func (s *Server) crossRequest(ctx context.Context, o *organisation, who asker, q ReleaseRequest, idem string) (*crossed, error) {
 	if who.identity == nil || o.Rules.Expired(s.now()) || !slices.Contains(o.Rules.Environments[q.Environment].Projects, q.Project) {
 		return nil, nil
@@ -247,6 +275,13 @@ func (s *Server) crossRequest(ctx context.Context, o *organisation, who asker, q
 		if _, err := o.Store.Repeated(ctx, who.id, idem); !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
+	}
+	list, err := o.Store.Unfinished(ctx, who.id, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if n := len(slices.DeleteFunc(list, func(r *Release) bool { return late(r, s.now()) })); n >= maxUnfinished {
+		return nil, fmt.Errorf("%w: %d", errTooMany, n)
 	}
 	c := s.cross(ctx, o, who.identity, q.Commit, time.Time{})
 	return &c, nil

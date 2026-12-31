@@ -400,3 +400,22 @@ func TestManyWaitForGitLab(t *testing.T) {
 		t.Error("no grant:", got.Status, got.Reason, err)
 	}
 }
+
+// An owner disconnects GitLab while UCG asks it. The answer comes, but does not count.
+func TestDisconnectedWhileUCGAsks(t *testing.T) {
+	s := newCrossing(t, typed).connect(t)
+	arrived, release := s.waiting("/pipelines/1001")
+	done := make(chan answered, 1)
+	go func() {
+		r, _ := s.asks(t, "production")
+		done <- r
+	}()
+	arrives(t, arrived)
+	if code, text := s.owner.send("DELETE", connectionsAPI+"/"+s.id, ""); code != 200 {
+		t.Fatal(code, text)
+	}
+	release()
+	if r := <-done; r.Level != 2 || r.Status != "denied" || !strings.Contains(r.CrossCheck.Detail, "removed") {
+		t.Error(r.Level, r.Status, r.CrossCheck)
+	}
+}

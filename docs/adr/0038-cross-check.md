@@ -31,9 +31,11 @@ the warnings in `cross_check`, and they are in the audit record.
 **Only what was tested.** `CISystem.Reaches` in `internal/policyfile` says which types can reach L3: now only `gitlab`. GitHub follows when its test with the real one passed. The gateway uses the same
 rule with the signed policy, so a server cannot invent L3 for another system. It cannot see whether the server really asked.
 
+**A connection that is gone does not count.** UCG looks at the connection again when it saves the release and before each grant: an answer counts only while the connection is there, with the same token.
+
 **The project must be an ID in the policy.** Another project can get an old name.
 
-**One slow CI system.** UCG asks at most 10 questions at once for each CI system of an organisation, and never while it holds the lock for decisions. With several connections to one
+**One slow CI system.** UCG asks at most 10 questions at once about new requests, and 10 before a grant, for each CI system of an organisation, and never while it holds the lock for decisions. With several connections to one
 CI system, each gets its part of the 10 seconds.
 
 **Limits:**
@@ -42,7 +44,10 @@ CI system, each gets its part of the 10 seconds.
 - When neither the token nor the request names a commit, there is nothing to compare at first. UCG notes the commit that the CI system says, and it must stay the same.
 - A gateway that asks less often than every 30 seconds (`-every`) gets no grant that needs a second question. The default is 2 seconds.
 - A run with more than 2000 jobs gets no such grant, either.
-- One pipeline that asks without a pause can keep the 10 places of its CI system busy. Others of the same organisation then get L2. Other organisations have their own places.
+- One pipeline that asks without a pause can keep the 10 places for new requests busy. Others of the same organisation then get L2. A pipeline with 20 unfinished releases is refused before
+  UCG asks. Questions before a grant have their own places, and so have other organisations. All releases with L3 of one organisation share them.
+- UCG looks at the connection a moment before it saves. If an owner disconnects it in exactly this moment, one more release can get L3 or its grant.
+- A run or project that the CI system does not know is no contradiction: the release stays at L2. So "a run that does not fit is refused" is true only where the policy needs L3.
 
 **Not solved:**
 - Somebody who may push to the protected branch can still release what they like, with L3. Reviews in the CI system, approvals and evidence (step 3) are for that.

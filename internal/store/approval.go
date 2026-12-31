@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"guardian/internal/journal"
 	"guardian/internal/roles"
 )
 
@@ -164,8 +163,11 @@ func (a Approval) rejection() string {
 	return "a person rejected this release: " + a.Comment
 }
 
-// approved makes sure that the audit record has each approval of r, and no end of r after them.
-func approved(ctx context.Context, tx pgx.Tx, r *Release) error {
+// laterEnd finds the end of release $2 after event $1.
+const laterEnd = "where ended = $2 and seq > $1 order by seq limit 1"
+
+// approved makes sure that the audit record has each approval of r, and no end of r since it was requested.
+func approved(ctx context.Context, tx pgx.Tx, r *Release, requested int64) error {
 	for _, a := range r.Approvals {
 		var ev event
 		e, err := entry(tx.QueryRow(ctx, entries+"where seq = $1", int64(a.Event)))
@@ -179,21 +181,12 @@ func approved(ctx context.Context, tx pgx.Tx, r *Release) error {
 			return fmt.Errorf("%w: release %s has an approval that nobody gave", ErrCorrupt, r.ID)
 		}
 	}
-	if len(r.Approvals) == 0 {
-		return nil // it needed none
+	_, err := entry(tx.QueryRow(ctx, entries+laterEnd, requested, r.ID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // only this clear answer is good
 	}
-	rows, err := tx.Query(ctx, entries+"where seq > $1 and position($2 in data::text) > 0 order by seq", int64(r.Approvals[0].Event), r.ID)
 	if err != nil {
 		return err
 	}
-	later, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (journal.Entry, error) { return entry(row) })
-	if err != nil {
-		return err
-	}
-	for _, e := range later {
-		if ev, err := decode(e); err != nil || ev.ID == r.ID && (ev.Type == "rejected" || ev.Type == "expired") {
-			return fmt.Errorf("%w: release %s ended already", ErrCorrupt, r.ID)
-		}
-	}
-	return nil
+	return fmt.Errorf("%w: release %s ended already", ErrCorrupt, r.ID)
 }

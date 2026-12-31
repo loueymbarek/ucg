@@ -181,7 +181,7 @@ func TestCopiesOfTwoOrganisations(t *testing.T) {
 func TestDeleteManyCopies(t *testing.T) {
 	db, o := withOwner(t)
 	must(t, o.AddConnection(ctx, by("o1"), sampleConnection("c1")))
-	ids := make([]int, 2*deletedAtOnce+5)
+	ids := make([]int, 3*deletedAtOnce+5) // more than messages, which are deleted together with them
 	for i := range ids {
 		ids[i] = i + 1
 	}
@@ -201,7 +201,7 @@ func TestDeleteManyCopies(t *testing.T) {
 		select 'org-a', 'c1', n, now(), now(), 'pipeline', '1', '1', 'done', 0, now(), '' from generate_series(1, %d) n;
 		create function ucg.few() returns trigger language plpgsql as $$ begin if (select count(*) from gone) > %d then raise 'too many at once'; end if; return null; end $$;
 		create trigger few after delete on ucg.copies referencing old table as gone for each statement execute function ucg.few();
-		create trigger few after delete on ucg.messages referencing old table as gone for each statement execute function ucg.few()`, len(ids), deletedAtOnce)))
+		create trigger few after delete on ucg.messages referencing old table as gone for each statement execute function ucg.few()`, deletedAtOnce+5, deletedAtOnce)))
 	must(t, o.RemoveConnection(ctx, by("o1"), "c1", now))
 	if n, err := o.DeleteConnections(ctx, now.Add(time.Hour)); err != nil || n != 1 || left("2") != 0 {
 		t.Error(n, err, left("2"))

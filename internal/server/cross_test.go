@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 func crossRig(t *testing.T) (x *rig, o *organisation, i *store.Identity, log func() string) {
 	t.Helper()
 	x, o, _, text := syncRig(t)
-	o.asking = map[string]chan struct{}{"gitlab": make(chan struct{}, crossAtOnce)}
+	o.asking = map[string]*places{"gitlab": newPlaces()}
 	x.gitlab.Run("1", 7, "running", time.Now())
 	return x, o, &store.Identity{Pipeline: "main", CISystem: "gitlab", Project: "1", Branch: "refs/heads/main", Run: "7"}, func() string { return text.String() }
 }
@@ -49,7 +50,7 @@ func TestWhatIsNotAsked(t *testing.T) {
 	// All places are taken.
 	x, o, i, _ := crossRig(t)
 	for range crossAtOnce {
-		o.asking["gitlab"] <- struct{}{}
+		o.asking["gitlab"].first <- struct{}{}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
@@ -167,7 +168,7 @@ func TestAnswersGetOld(t *testing.T) {
 	x, o, i, log := crossRig(t)
 	rel := &store.Release{ID: "r", Identity: i, CrossCheck: &store.CrossCheck{}}
 	now := time.Now()
-	yes, no, unclear := crossed{CrossCheck: store.CrossCheck{Confirmed: true}}, crossed{}.not(true, "why"), crossed{}.not(false, "later")
+	yes, no, unclear := crossed{CrossCheck: store.CrossCheck{Confirmed: true, Connection: x.store.connections[0].ID, Time: now}}, crossed{}.not(true, "why"), crossed{}.not(false, "later")
 	runs := func() bool {
 		x.s.rechecks.mu.Lock()
 		defer x.s.rechecks.mu.Unlock()
@@ -199,14 +200,14 @@ func TestAnswersGetOld(t *testing.T) {
 		}
 		x.gitlab.Unlock()
 		x.s.rechecks.list = map[string]*recheck{"r": {at: now.Add(-c.age), crossed: c.answer}}
-		at, stop := x.s.confirmed(o, rel, now)
+		at, stop := x.s.confirmed(t.Context(), o, rel, now)
 		if (at != nil) != c.at || (stop != "") != (c.stop != "") || !strings.Contains(stop, c.stop) || runs() != c.again {
 			t.Error(name, at, stop, runs())
 		}
 		if c.again {
 			<-arrived
 			// While one question runs, there is no second one, and no grant.
-			if at, stop := x.s.confirmed(o, rel, now); at != nil || stop != "" || !runs() {
+			if at, stop := x.s.confirmed(t.Context(), o, rel, now); at != nil || stop != "" || !runs() {
 				t.Error(name, "while it runs:", at, stop)
 			}
 			close(open)
@@ -218,7 +219,7 @@ func TestAnswersGetOld(t *testing.T) {
 			if len(arrived) != 0 {
 				t.Error(name, "asked twice")
 			}
-			if at, stop := x.s.confirmed(o, rel, x.s.now()); at == nil || stop != "" {
+			if at, stop := x.s.confirmed(t.Context(), o, rel, x.s.now()); at == nil || stop != "" {
 				t.Error(name, "after the new answer:", at, stop, log())
 			}
 		}
@@ -241,7 +242,7 @@ func TestMistakeWhileAsking(t *testing.T) {
 	o.Store = panicConnections{x.store}
 	rel := &store.Release{ID: "r", Identity: i, CrossCheck: &store.CrossCheck{}}
 	for n := 0; ; n++ {
-		at, stop := x.s.confirmed(o, rel, x.s.now())
+		at, stop := x.s.confirmed(t.Context(), o, rel, x.s.now())
 		if at != nil || stop != "" {
 			t.Fatal(at, stop)
 		}
@@ -257,5 +258,74 @@ func TestMistakeWhileAsking(t *testing.T) {
 	}
 	if strings.Contains(log(), "canary") || !strings.Contains(log(), "a mistake in UCG") {
 		t.Error(log())
+	}
+}
+
+// An answer counts only while the connection is there, with the token that asked.
+func TestAnswerOfAConnectionThatIsGone(t *testing.T) {
+	for name, change := range map[string]func(x *rig){
+		"disconnected":                           func(x *rig) { x.store.connections[0].Removed = time.Now() },
+		"another token":                          func(x *rig) { x.store.connections[0].TokenSince = time.Now().Add(time.Minute) },
+		"another token, and the clock went back": func(x *rig) { x.store.connections[0].TokenSince = time.Now().Add(-time.Hour) },
+		"another one":                            func(x *rig) { x.store.connections[0].ID = "c9" },
+		"without database":                       func(x *rig) { x.store.broken = "Connections" },
+	} {
+		x, o, i, _ := crossRig(t)
+		c := x.s.cross(t.Context(), o, i, "", time.Time{})
+		if !c.Confirmed || !x.s.still(t.Context(), o, c) {
+			t.Fatal(name, c)
+		}
+		x.gitlab.Lock()
+		x.gitlab.Before = func(_ http.ResponseWriter, r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/self") && !sleep()
+		}
+		x.gitlab.Unlock()
+		rel, now := &store.Release{ID: "r", Identity: i, CrossCheck: &store.CrossCheck{}}, x.s.now()
+		x.s.rechecks.list = map[string]*recheck{"r": {at: now, crossed: c}}
+		if at, stop := x.s.confirmed(t.Context(), o, rel, now); at == nil || stop != "" {
+			t.Fatal(name, at, stop)
+		}
+		change(x)
+		if x.s.still(t.Context(), o, c) {
+			t.Error(name, "the answer still counts")
+		}
+		if at, stop := x.s.confirmed(t.Context(), o, rel, now); at != nil || stop != "" {
+			t.Error(name, "a grant with this answer:", at, stop)
+		}
+	}
+}
+
+func sleep() bool { time.Sleep(20 * time.Millisecond); return true }
+
+// New requests cannot take the places of the questions before a grant.
+func TestPlacesForTheSecondQuestion(t *testing.T) {
+	x, o, i, _ := crossRig(t)
+	for range crossAtOnce {
+		o.asking["gitlab"].first <- struct{}{}
+	}
+	if got := x.s.cross(t.Context(), o, i, "", time.Now()); !got.Confirmed {
+		t.Error(got)
+	}
+}
+
+// A pipeline that has too many releases already costs the CI system nothing.
+func TestTooManyReleasesAskNothing(t *testing.T) {
+	x, o, i, _ := crossRig(t)
+	for n := range maxUnfinished {
+		id := string(rune('a' + n))
+		x.store.releases[id] = &store.Release{ID: id, KeyID: "ci:main", Status: store.StatusPending, Created: x.s.now(), Level: 2}
+	}
+	n := x.gitlab.Asked("/")
+	who, q := asker{id: "ci:main", projects: []string{"pay"}, level: 2, identity: i}, ReleaseRequest{Project: "pay", Environment: "production"}
+	if c, err := x.s.crossRequest(t.Context(), o, who, q, ""); !errors.Is(err, errTooMany) || c != nil || x.gitlab.Asked("/") != n {
+		t.Error(c, err)
+	}
+	delete(x.store.releases, "a")
+	if c, err := x.s.crossRequest(t.Context(), o, who, q, ""); err != nil || c == nil || !c.Confirmed {
+		t.Error(c, err)
+	}
+	x.store.broken = "Unfinished"
+	if c, err := x.s.crossRequest(t.Context(), o, who, q, ""); err == nil || c != nil {
+		t.Error("without the database:", c)
 	}
 }

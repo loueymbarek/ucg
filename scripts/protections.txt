@@ -110,6 +110,7 @@ accept internal/store/postgres.go change: seq != o.seq | the hash that is compar
 accept internal/store/postgres.go same: errX == nil | both values have the same type, so the other one fails too
 accept internal/store/postgres.go same: errY == nil | both values have the same type, so the other one fails too
 accept internal/store/approval.go approved: ev.Approval == nil | the record is intact, and every "approved" event that is written has one
+accept internal/store/approval.go approved: ev.Type != "approved" | the only other event with an answer of a person is "rejected", and the search for an end since the request finds that one
 accept internal/store/postgres.go verify: w == nil | nothing is not the same as a release
 accept internal/store/session.go Session: ev.Person == nil | nothing is not the same as a person
 
@@ -169,8 +170,18 @@ accept internal/server/messages.go readMessages: ctx.Err() != nil | without it, 
 accept internal/server/messages.go hook: i < 0 | the store deletes the secret of a connection together with it
 accept internal/connector/github.go NewApp: block == nil | without a block, the rest is the whole text or the start is missing, and the next checks refuse that
 
+# ---- the end of a release
+change internal/store/migrations/0014_ended.sql | rejected|expired | expired | TestAttackStep2RejectedLivesAgain
+change internal/store/postgres.go | in ('waiting_approval', 'pending') | in ('waiting_approval') | TestAttackStep2PolicyChangedBack
+
 # ---- level L3
 change internal/store/migrations/0013_cross_check.sql | check (cross_check is null and assurance_level < 3 or identity is not null and (assurance_level < 3 or coalesce(cross_check ->> 'confirmed', '') = 'true')) | check (true) | TestLevel3NeedsAnAnswer
-change internal/server/cross.go | case o.asking[i.CISystem] <- struct{}{}: | case <-make(chan struct{}): | TestCrossCheck
+change internal/server/cross.go | place = o.asking[i.CISystem].again | place = o.asking[i.CISystem].first | TestPlacesForTheSecondQuestion
+change internal/server/cross.go |  && s.still(ctx, o, r.crossed): | : | TestAnswerOfAConnectionThatIsGone
+change internal/server/cross.go |  && x.TokenSince.Equal(c.since) |  | TestAnswerOfAConnectionThatIsGone
+change internal/server/cross.go | x.ID == c.Connection && x.Removed.IsZero() | x.ID == c.Connection | TestAnswerOfAConnectionThatIsGone
+change internal/server/server.go | cross.Confirmed && !s.still(r.Context(), o, *cross) | false | TestDisconnectedWhileUCGAsks
+change internal/server/server.go | o.Store.NotGranted(context.Background()) | o.Store.Waiting(context.Background(), "") | TestAttackStep2PolicyChangedBack
+change internal/server/cross.go | case place <- struct{}{}: | case <-make(chan struct{}): | TestCrossCheck
 change internal/server/server.go | changed-- // many that wait |  // many that wait | TestManyWaitForGitLab
 change internal/server/cross.go | ctx, cancel := context.WithTimeout(ctx, crossLimit) | ctx, cancel := context.WithTimeout(ctx, 10*crossLimit) | TestSlowGitLab

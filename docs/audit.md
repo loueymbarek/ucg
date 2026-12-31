@@ -4,7 +4,7 @@ Every organisation has its own list of events in the database. Each event includ
 before it, so a changed, missing or moved event is found.
 
 **Recorded:** new and revoked pipeline keys, the policy version when it changes, requests with the
-decision, grants, results, refused requests of a valid key, grants that the gateway refused, reports of
+decision, [approvals and rejections](approvals.md), grants, results, refused requests of a valid key, grants that the gateway refused, reports of
 a gateway that the server refused, gateway ledgers, [sign-ins](sign-in.md) of people, changes of [members](roles.md) and [connections](connections.md), and what people were refused
 because of their role.
 
@@ -38,7 +38,7 @@ administrator cannot change.
 - An error answer has a `correlation_id`. Search for it in the server's log to find the cause. A recorded refusal
   has the same number: "error number ...".
 - A request that is refused stays refused when the refusal cannot be saved. The server's log says so.
-- "Not deployed" at the end of a timeline: no gateway collected the release in 10 minutes, or its key was revoked. The first
+- "Not deployed" at the end of a timeline: no gateway collected the release in 10 minutes, its key was revoked, not enough people approved it, the policy changed, or the CI system did not confirm it any more. The first
   one is written when somebody asks for the result, or when the gateway comes back.
 
 ## Upgrade from task 1.3

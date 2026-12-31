@@ -110,11 +110,14 @@ one with more than 1 MB (`TOO_LARGE`), or with a body that needs more than 5 sec
 
 The list has the last 7 days, and at most about 5000 messages. When UCG was not reachable, GitLab waits before it sends again, up to a day after many failures.
 
+Somebody who has the secret of a connection cannot change what UCG says about a run. But with many messages they can make GitLab answer "too many
+requests", and then L3 fails for some time, because UCG asks with the same token. Make a new secret then.
+
 A new secret ends the old one at once: enter it in GitLab, too. Disconnecting deletes the secret.
 
 ## Disconnect
 
-UCG stops its requests at once. The copied data stays readable until the rest of the connection is deleted (see below).
+UCG stops copying at once. A question for level L3 that runs already can need up to 10 seconds more; its answer does not count. The copied data stays readable until the rest of the connection is deleted (see below).
 
 UCG deletes the encrypted token at once. **Delete the token in GitLab or GitHub too.** Only that stops every copy.
 The rest (name, address, times) is deleted after 90 days, or after `"keep_removed_connections_days"` (1 to 3650) in `policy.json`. The server looks

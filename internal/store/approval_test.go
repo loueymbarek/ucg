@@ -1,9 +1,13 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"guardian/internal/policy"
 	"guardian/internal/roles"
@@ -245,5 +249,34 @@ func TestWaitingList(t *testing.T) {
 	}
 	if list, err = o.Waiting(ctx, "gw-b"); err != nil || len(list) != 0 {
 		t.Error(len(list), err)
+	}
+}
+
+// Before a grant, UCG looks for an end of the release after its first approval. A pipeline that asks very often
+// meanwhile must not make that slow: it would stop the grants of all organisations.
+func TestEndIsFoundWithAnIndex(t *testing.T) {
+	db := database(t)
+	o := open(t, db)
+	r := waits(t, o, "w1", 1)
+	must(t, o.Answer(ctx, r, yes(idp, "ana"), true))
+	must(t, storetest.Exec(db.Admin, `insert into ucg.audit_events (tenant_id, seq, time, prev, data, hash)
+		select tenant_id, seq + n, time, prev, ('{"type":"requested","x":"' || repeat('w1 ', 300) || '"}')::json, hash from ucg.audit_events, generate_series(1, 20000) n
+		where seq = (select max(seq) from ucg.audit_events)`))
+	must(t, storetest.Exec(db.Admin, "analyze ucg.audit_events"))
+	err := o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+		rows, _ := tx.Query(ctx, "explain (analyze, buffers) "+entries+laterEnd, int64(1), "w1")
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if text := strings.Join(plan, "\n"); !strings.Contains(text, "audit_events_ended") || strings.Contains(text, "Seq Scan") {
+			t.Error(text)
+		}
+		return err
+	})
+	must(t, err)
+}
+
+func TestKnowsStarter(t *testing.T) {
+	var nobody *Identity
+	if nobody.KnowsStarter() || (&Identity{StarterClaim: "user_id"}).KnowsStarter() || (&Identity{Starter: "7"}).KnowsStarter() || !(&Identity{StarterClaim: "user_id", Starter: "7"}).KnowsStarter() {
+		t.Error("the starter is known only with the claim and its value")
 	}
 }

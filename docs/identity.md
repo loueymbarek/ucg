@@ -2,7 +2,7 @@
 
 A registered key says only: "somebody has this key". An identity token is signed by the CI system and says which project,
 branch, pipeline file and run is asking. It lives for minutes, and there is no secret to store. A stolen key
-is then useless where the policy needs L2.
+is then useless where the policy needs L2 and the mode is `enforce` (or `canary` with this project).
 
 ## 1. Tell UCG whom to believe
 
