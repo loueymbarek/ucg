@@ -1,10 +1,14 @@
 package policyfile
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,5 +62,69 @@ func TestRequiredChecks(t *testing.T) {
 		if _, err := load(checks); err == nil {
 			t.Error(name)
 		}
+	}
+}
+
+// A check can be a Cosign signature (FR-084). It has no tool and no age.
+func TestCosignChecks(t *testing.T) {
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	company := any(&ec.PublicKey)
+	b, _, _ := ed25519.GenerateKey(nil)
+	load := func(checks, elsewhere map[string]any, may ...string) (*Policy, error) {
+		env := func(checks map[string]any) map[string]any {
+			return map[string]any{"gateway": "g", "projects": []string{"pay"}, "min_level": 1, "mode": "enforce", "checks": checks}
+		}
+		doc, _ := json.Marshal(map[string]any{
+			"environments": map[string]any{"p": env(checks), "q": env(elsewhere)},
+			"evidence_keys": map[string]any{
+				"company": map[string]any{"public_key": pemKey(t, company), "signer": "independent", "projects": []string{"pay"}, "checks": may},
+				"scanner": map[string]any{"public_key": pemKey(t, b), "signer": "independent", "projects": []string{"pay"}, "checks": []string{"secrets"}},
+			}})
+		return Load(doc)
+	}
+	cosign := func(change map[string]any) map[string]any {
+		c := map[string]any{"kind": "cosign_file"}
+		maps.Copy(c, change)
+		return c
+	}
+	scan := map[string]any{"tool": "gitleaks"}
+	p, err := load(map[string]any{"signature": cosign(map[string]any{"self_attested": true})}, map[string]any{"secrets": scan}, "signature")
+	if err != nil || p.Environments["p"].Checks["signature"].MaxAge != 0 {
+		t.Fatal(p, err)
+	}
+	if k := p.EvidenceKeys["company"]; !p.Signs(k, "pay", CosignFile) || p.Signs(k, "pay", CosignImage) || p.Signs(k, "web", CosignFile) || p.Signs(p.EvidenceKeys["scanner"], "pay", CosignFile) {
+		t.Error("who may sign files")
+	}
+	for name, c := range map[string]struct {
+		checks, elsewhere map[string]any
+		may               []string
+	}{
+		"a tool":                {map[string]any{"signature": cosign(scan)}, nil, []string{"signature"}},
+		"a version":             {map[string]any{"signature": cosign(map[string]any{"versions": []string{"3"}})}, nil, []string{"signature"}},
+		"an age":                {map[string]any{"signature": cosign(map[string]any{"max_age_hours": 3})}, nil, []string{"signature"}},
+		"another run":           {map[string]any{"signature": cosign(map[string]any{"other_run": true})}, nil, []string{"signature"}},
+		"files and images":      {map[string]any{"signature": cosign(nil), "image": cosign(map[string]any{"kind": "cosign_image"})}, nil, []string{"signature", "image"}},
+		"only cosign":           {map[string]any{"signature": cosign(map[string]any{"kind": "cosign"})}, nil, []string{"signature"}},
+		"one that nobody needs": {map[string]any{"signature": cosign(nil)}, nil, []string{"signature", "sast"}},
+		"an unknown kind":       {map[string]any{"signature": map[string]any{"kind": "pgp"}}, nil, []string{"signature"}},
+		"a kind and a tool":     {map[string]any{"secrets": map[string]any{"kind": "pgp", "tool": "gitleaks"}}, nil, []string{"signature"}},
+		"nobody signs it":       {map[string]any{"signature": cosign(nil)}, nil, []string{"other"}},
+		"two meanings":          {map[string]any{"signature": cosign(nil)}, map[string]any{"signature": scan}, []string{"signature"}},
+		"one key for both":      {map[string]any{"signature": cosign(nil)}, map[string]any{"secrets": scan}, []string{"secrets", "signature"}},
+	} {
+		if _, err := load(c.checks, c.elsewhere, c.may...); err == nil {
+			t.Error(name)
+		}
+	}
+	// Ed25519 signs the whole file, and UCG has only its digest. For an image there is a short statement.
+	company, _, _ = ed25519.GenerateKey(nil)
+	if _, err := load(map[string]any{"signature": cosign(nil)}, nil, "signature"); err == nil || !strings.Contains(err.Error(), "ECDSA") {
+		t.Error("nobody can pass this check:", err)
+	}
+	if _, err := load(map[string]any{"signature": cosign(map[string]any{"kind": "cosign_image"})}, nil, "signature"); err != nil {
+		t.Error(err)
 	}
 }

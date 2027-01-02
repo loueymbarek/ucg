@@ -49,6 +49,9 @@ func Judge(p *policyfile.Policy, a About, check string, list []Evidence, now tim
 	if slices.Contains(c.NotFor, a.Project) {
 		return NotApplicable, NotForThis, -1
 	}
+	if c.Cosign() {
+		return signatureOf(p, a, check, c, list)
+	}
 	state, reason, decided = Missing, NoEvidence, -1
 	newest, clear, fits := -1, -1, -1 // of every run; of those only passed or failed; of this commit and run
 	later := func(i, than int) bool {

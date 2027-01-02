@@ -87,7 +87,32 @@ observe and warn the release goes on, and UCG says what is wrong. More in [ADR-0
 
 **Limit:** if the scanner found something and nobody sends that result, UCG does not know it. Let the scanner send its results itself, not the build job.
 
-A check result of more than 16 KiB that was saved before task 3.2 must be made and sent again.
+A check result or a signature of more than 16 KiB that was saved before task 3.3 must be made and sent again.
+
+### A Cosign signature of the file
+
+Cosign says who made the file, with your own key. First make the key, where the build job cannot use it: `cosign generate-key-pair`. Add `cosign.pub` to `evidence_keys` with a check name of its own, and require it:
+
+```json
+"checks": {
+  "signature": { "kind": "cosign_file" }
+}
+```
+
+For a container image, write `cosign_image`. A key for files must be ECDSA P-256, as Cosign makes it.
+Only `not_for` and `self_attested` can be added here. Use one key for files, another for images, and another for the results of scanners. Then sign with Cosign 3 without the public Sigstore, and send the bundle:
+
+```sh
+echo '{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json"}' > signing.json
+cosign sign-blob --yes --key cosign.key --signing-config signing.json --bundle app.sigstore.json app.tar   # a file
+cosign sign --yes --key cosign.key --signing-config signing.json --bundle app.sigstore.json <image>@sha256:...   # or an image
+ucg evidence send -project payments app.sigstore.json
+```
+
+With Cosign 2.6, a file works with `--tlog-upload=false --new-bundle-format --bundle app.sigstore.json`. For an image, use Cosign 3.
+
+The states are `VERIFIED`, `NOT_APPLICABLE`, `MISSING` (nobody signed this file) and `UNTRUSTED` (only the build job signed it, or the key is not valid any more). A signature does not get old.
+To stop believing a key, remove it from the policy. More in [ADR-0042](adr/0042-cosign-signatures.md).
 
 ## 5. What people see
 
@@ -96,7 +121,7 @@ Open a release (`GET /api/v1/release-requests/<id>`): `evidence` lists what is k
 | Problem | Meaning |
 |---|---|
 | `SELF_ATTESTED` | only the build job signed it |
-| `KEY_NOT_VALID` | the policy does not have this key any more, for this project or check. Also for every key when the policy has expired |
+| `KEY_NOT_VALID` | the policy does not have this key any more, for this project or check. For a Cosign signature also: no environment needs one of this key. Also for every key when the policy has expired |
 | `OTHER_COMMIT`, `OTHER_RUN` | it is about the same file, but from another commit or run |
 | `COMMIT_UNKNOWN`, `RUN_UNKNOWN` | the evidence or the release does not say it |
 | `TYPE_NOT_READ` | the signature is good, but UCG cannot read this kind of evidence yet |
@@ -110,7 +135,7 @@ Open a release (`GET /api/v1/release-requests/<id>`): `evidence` lists what is k
 | `EVIDENCE_NOT_TRUSTED` (403) | no key of the policy signed it for this project and check, or it was changed |
 | `INVALID_EVIDENCE` (400) | the format is wrong, or it says something impossible. The message says what |
 | `POLICY_EXPIRED` (403) | sign the policy again |
-| `TOO_LARGE` (413) | more than 1.5 MiB. A statement of more than 1 MiB, or a check result of more than 16 KiB, is `INVALID_EVIDENCE` |
+| `TOO_LARGE` (413) | more than 1.5 MiB. A statement of more than 1 MiB, or a check result or signature of more than 16 KiB, is `INVALID_EVIDENCE` |
 | `TOO_MUCH_EVIDENCE` (429) | this pipeline or key already sent 100 pieces, or 20 MiB, in this hour |
 
 If a key was stolen, remove it from the policy, sign, and start the server again. More in [ADR-0040](adr/0040-signed-evidence.md).

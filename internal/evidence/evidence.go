@@ -32,13 +32,18 @@ const (
 	statementV1 = "https://in-toto.io/Statement/v1"
 	statementV0 = "https://in-toto.io/Statement/v0.1" // cosign still writes it
 
-	// CheckResult is the type of the results of security checks. It is the only one that is read now.
+	// CheckResult is the type of the results of security checks.
 	CheckResult = "urn:ucg:check-result:v1"
+
+	// SignedImage is the type that Cosign 3 writes when it signs an image, and SignedFile the name of UCG for
+	// the signature of a file, which has no statement.
+	SignedImage = "https://sigstore.dev/cosign/sign/v1"
+	SignedFile  = "urn:ucg:cosign-file-signature:v1"
 
 	// MaxPayload is how long a signed statement can be, and MaxFile the envelope around it.
 	MaxPayload = 1 << 20
 	MaxFile    = 3 << 19
-	maxResult  = 16 << 10 // for a check result: gateways get them with the grants
+	maxResult  = 16 << 10 // for what can decide about a release: gateways get it with the grants
 
 	maxSignatures = 4 // each is tried with every key of the project
 	maxSubjects   = 20
@@ -96,8 +101,8 @@ type Signer struct {
 	Key  string `json:"key_sha256"`
 }
 
-// Evidence is what is known after the check. Everything but Type and Digests is empty for
-// a type that UCG does not read.
+// Evidence is what is known after the check. Everything after SelfAttested is for
+// results of checks only.
 type Evidence struct {
 	Type         string     `json:"type"`
 	Digests      []string   `json:"digests"`
@@ -184,15 +189,23 @@ func verify(key crypto.PublicKey, text, sig []byte) bool {
 	return false
 }
 
-// Read checks evidence for a project. Nothing in the statement is read before a signature of a
-// key that the policy believes was found.
+// Read checks evidence for a project: an in-toto statement in a DSSE envelope, or a Sigstore bundle
+// with one of these or with the signature of a file. Nothing in a statement is read before a signature
+// of a key that the policy believes was found.
 func Read(raw []byte, p *policyfile.Policy, project string, now time.Time) (Evidence, error) {
 	if len(raw) > MaxFile {
 		return Evidence{}, invalid("it is too large")
 	}
-	var env envelope
-	if err := one(raw, &env, false); err != nil {
+	var b bundle
+	if err := one(raw, &b, false); err != nil {
 		return Evidence{}, invalid("%v", err)
+	}
+	env, err := b.open()
+	if err != nil {
+		return Evidence{}, err
+	}
+	if b.File != nil {
+		return b.File.read(p, project)
 	}
 	payload, err := decode(env.Payload)
 	switch {
@@ -224,12 +237,26 @@ func Read(raw []byte, p *policyfile.Policy, project string, now time.Time) (Evid
 	if err != nil {
 		return Evidence{}, err
 	}
+	if e.Type == SignedImage {
+		maps.DeleteFunc(found, func(name, _ string) bool { return !p.Signs(p.EvidenceKeys[name], project, policyfile.CosignImage) })
+		if len(found) == 0 {
+			return Evidence{}, ErrUntrusted
+		}
+	}
 	if e.Check != "" {
-		maps.DeleteFunc(found, func(name, _ string) bool { return !slices.Contains(p.EvidenceKeys[name].Checks, e.Check) })
+		maps.DeleteFunc(found, func(name, _ string) bool { return !p.SignsResults(p.EvidenceKeys[name], project, e.Check) })
 		if len(found) == 0 {
 			return Evidence{}, fmt.Errorf("%w: %q", ErrUntrusted, e.Check)
 		}
 	}
+	kept := envelope{PayloadType: payloadType, Payload: base64.StdEncoding.EncodeToString(payload)}
+	kept.Signatures = e.signedBy(p, found, text)
+	e.Envelope, err = json.Marshal(kept)
+	return e, err
+}
+
+// signedBy notes whose signatures count, and returns these.
+func (e *Evidence) signedBy(p *policyfile.Policy, found map[string]string, text []byte) (kept []signature) {
 	independent := func(name, _ string) bool { return p.EvidenceKeys[name].Signer == policyfile.SignerIndependent }
 	for name := range found {
 		if independent(name, "") {
@@ -238,7 +265,6 @@ func Read(raw []byte, p *policyfile.Policy, project string, now time.Time) (Evid
 			break
 		}
 	}
-	kept := envelope{PayloadType: payloadType, Payload: base64.StdEncoding.EncodeToString(payload)}
 	h := sha256.New()
 	h.Write(text)
 	e.SelfAttested = true
@@ -246,14 +272,11 @@ func Read(raw []byte, p *policyfile.Policy, project string, now time.Time) (Evid
 		k := p.EvidenceKeys[name]
 		e.Signers = append(e.Signers, Signer{name, k.ID})
 		e.SelfAttested = e.SelfAttested && k.Signer != policyfile.SignerIndependent
-		kept.Signatures = append(kept.Signatures, signature{KeyID: k.ID, Sig: found[name]})
+		kept = append(kept, signature{KeyID: k.ID, Sig: found[name]})
 		fmt.Fprintf(h, "\n%s %s", name, k.ID)
 	}
 	e.Content = hex.EncodeToString(h.Sum(nil))
-	if e.Envelope, err = json.Marshal(kept); err != nil {
-		return Evidence{}, err
-	}
-	return e, nil
+	return kept
 }
 
 var (
@@ -272,6 +295,8 @@ func content(payload []byte, now time.Time) (e Evidence, err error) {
 		return e, invalid("it is not an in-toto statement of version 1 or 0.1")
 	case !policyfile.Plain(s.PredicateType, 300):
 		return e, invalid("it has no predicateType")
+	case s.PredicateType == SignedFile:
+		return e, invalid("a statement is not the signature of a file")
 	case len(s.Subject) > maxSubjects:
 		return e, invalid("it is about more than %d files", maxSubjects)
 	}
@@ -290,11 +315,15 @@ func content(payload []byte, now time.Time) (e Evidence, err error) {
 	if len(e.Digests) == 0 {
 		return e, invalid("it names no file by its sha256 digest")
 	}
-	if e.Type = s.PredicateType; e.Type != CheckResult {
+	e.Type = s.PredicateType
+	if e.Type != CheckResult && e.Type != SignedImage {
 		return e, nil
 	}
 	if len(payload) > maxResult {
-		return e, invalid("a check result can have %d bytes at most", maxResult)
+		return e, invalid("a check result or a signature can have %d bytes at most", maxResult)
+	}
+	if e.Type == SignedImage {
+		return e, nil
 	}
 	var r Result
 	if err := one(s.Predicate, &r, true); err != nil {
@@ -337,7 +366,7 @@ func (e Evidence) Problems(p *policyfile.Policy, project, commit, run string) (l
 	trusted, independent := false, false
 	for _, s := range e.Signers {
 		k := p.EvidenceKeys[s.Name]
-		if k.ID != s.Key || !slices.Contains(k.Projects, project) || e.Check != "" && !k.MaySign(project, e.Check) {
+		if k.ID != s.Key || !slices.Contains(k.Projects, project) || e.Check != "" && !p.SignsResults(k, project, e.Check) || e.signature() != "" && !p.Signs(k, project, e.signature()) {
 			continue
 		}
 		trusted, independent = true, independent || k.Signer == policyfile.SignerIndependent
@@ -346,6 +375,9 @@ func (e Evidence) Problems(p *policyfile.Policy, project, commit, run string) (l
 		list = append(list, KeyGone)
 	} else if !independent || e.SelfAttested { // what arrived without an independent signature stays so
 		list = append(list, SelfAttested)
+	}
+	if e.signature() != "" { // it names no commit and no run
+		return list
 	}
 	if e.Check == "" {
 		return append(list, NotRead)

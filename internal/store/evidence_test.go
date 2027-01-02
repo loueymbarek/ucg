@@ -250,6 +250,15 @@ func TestEvidenceForACheck(t *testing.T) {
 	if got, err := o.EvidenceFor(ctx, "payments", fileA, "secrets", []string{"job"}); err != nil || len(got) != maxDeciding+1 || got[0].ID != fmt.Sprint("job", maxDeciding+4) || got[maxDeciding].ID != "new" {
 		t.Error(idsOf(got), err)
 	}
+	add("signature", "good", now, func(e *Evidence) { e.Type, e.Check, e.Tool, e.Finished = evidence.SignedFile, "", nil, nil })
+	add("other signature", "job", now, func(e *Evidence) { e.Type, e.Check, e.Tool, e.Finished = evidence.SignedFile, "", nil, nil })
+	add("signature elsewhere", "good", now, func(e *Evidence) {
+		e.Type, e.Check, e.Tool, e.Finished, e.Digests = evidence.SignedFile, "", nil, nil, []string{fileB}
+	})
+	add("signed image", "good", now, func(e *Evidence) { e.Type, e.Check, e.Tool, e.Finished = evidence.SignedImage, "", nil, nil })
+	if got, err := o.EvidenceFor(ctx, "payments", fileA, evidence.SignedFile, []string{"good"}); err != nil || strings.Join(idsOf(got), ", ") != "signature, other signature" {
+		t.Error(idsOf(got), err)
+	}
 	if got, err := o.EvidenceFor(ctx, "payments", fileA, "secrets", []string{}); err != nil || len(got) != 1 {
 		t.Error(idsOf(got), err)
 	}

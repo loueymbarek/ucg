@@ -489,13 +489,38 @@
          },
          "evidence": {
           "type": "object",
-          "description": "An in-toto statement in a DSSE envelope, at most 1.5 MiB, signed with an evidence key of the policy",
-          "required": [
-           "payloadType",
-           "payload",
-           "signatures"
+          "description": "An in-toto statement in a DSSE envelope, or a Sigstore bundle as Cosign writes it with --bundle. At most 1.5 MiB, signed with an evidence key of the policy",
+          "oneOf": [
+           {
+            "required": [
+             "payloadType",
+             "payload",
+             "signatures"
+            ]
+           },
+           {
+            "required": [
+             "mediaType",
+             "dsseEnvelope"
+            ]
+           },
+           {
+            "required": [
+             "mediaType",
+             "messageSignature"
+            ]
+           }
           ],
           "properties": {
+           "mediaType": {
+            "type": "string"
+           },
+           "dsseEnvelope": {
+            "type": "object"
+           },
+           "messageSignature": {
+            "type": "object"
+           },
            "payloadType": {
             "type": "string"
            },
@@ -4055,7 +4080,7 @@
      },
      "type": {
       "type": "string",
-      "description": "predicateType of the in-toto statement. UCG reads only urn:ucg:check-result:v1 now"
+      "description": "predicateType of the in-toto statement. UCG reads urn:ucg:check-result:v1, https://sigstore.dev/cosign/sign/v1 for a Cosign signature of an image, and has urn:ucg:cosign-file-signature:v1 for one of a file"
      },
      "digests": {
       "type": "array",

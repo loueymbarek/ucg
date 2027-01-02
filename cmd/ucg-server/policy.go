@@ -170,6 +170,10 @@ func policySign(args []string) error {
 			if len(c.NotFor) > 0 {
 				except = ", but not for " + strings.Join(c.NotFor, ", ")
 			}
+			if c.Cosign() {
+				fmt.Println(printable(fmt.Sprintf("    needs %s: a Cosign signature of the %s%s", check, strings.TrimPrefix(c.Kind, "cosign_"), except)))
+				continue
+			}
 			fmt.Println(printable(fmt.Sprintf("    needs the check %s by %s%s, at most %d hours old%s", check, c.Tool, version, c.MaxAge, except)))
 		}
 	}

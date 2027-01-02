@@ -150,18 +150,22 @@ func (o *Organisation) EvidenceOf(ctx context.Context, project, digest string) (
 	return list, false, nil
 }
 
-// EvidenceFor lists what can decide about a check of a file: the newest results, by their signed
+// EvidenceFor lists what can decide about a check of a file, or with a type of signatures in place of the check these: the newest results, by their signed
 // time, that one of these keys signed, and at least one other, which shows that somebody tried.
 func (o *Organisation) EvidenceFor(ctx context.Context, project, digest, check string, keys []string) (list []Evidence, err error) {
 	if !storable(project) {
 		return nil, nil
+	}
+	field := "check"
+	if strings.Contains(check, ":") { // the name of a check has none
+		field = "type"
 	}
 	err = o.tx(ctx, nil, func(ctx context.Context, tx pgx.Tx, _ uint64) error {
 		for _, q := range []struct {
 			signed string
 			most   int
 		}{{"", maxDeciding}, {"not", 1}} {
-			rows, err := tx.Query(ctx, withoutEnvelope+`where id in (select evidence_id from evidence_files where project = $1 and digest = $2) and facts->>'check' = $3
+			rows, err := tx.Query(ctx, withoutEnvelope+`where id in (select evidence_id from evidence_files where project = $1 and digest = $2) and facts->>'`+field+`' = $3
 				and `+q.signed+` exists (select 1 from json_array_elements(facts->'signers') s where s->>'key_sha256' = any($4)) order by (facts->>'finished')::timestamptz desc, seq desc limit $5`,
 				project, digest, check, keys, q.most)
 			if err != nil {
@@ -227,7 +231,9 @@ func checkEvidence(ctx context.Context, tx pgx.Tx, want map[uint64]*evidenceChan
 // line is the evidence in the audit record.
 func (e *evidenceChange) line(entry journal.Entry, actor string) AuditEvent {
 	detail := []string{"project " + e.Project}
-	if e.Check == "" {
+	if e.Type == evidence.SignedFile || e.Type == evidence.SignedImage {
+		detail = append(detail, "Cosign signature")
+	} else if e.Check == "" {
 		detail = append(detail, "type "+e.Type+", which UCG does not read")
 	} else {
 		detail = append(detail, e.Check+" "+e.Status, "tool "+e.Tool.Name+" "+e.Tool.Version, "finished "+e.Finished.Format(time.RFC3339))

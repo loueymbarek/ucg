@@ -9,6 +9,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -413,4 +414,96 @@ func TestChecksInOtherModes(t *testing.T) {
 		t.Error(r.Decision)
 	}
 	p.once(t, 1)
+}
+
+// bundle signs the file of a release as cosign sign-blob does.
+func bundle(t *testing.T, art string, by crypto.Signer) json.RawMessage {
+	t.Helper()
+	ref, err := artifact.Parse(art)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := hex.DecodeString(strings.TrimPrefix(ref.Digest, "sha256:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := by.Sign(rand.Reader, digest, crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json", "messageSignature": map[string]any{
+		"messageDigest": map[string]any{"algorithm": "SHA2_256", "digest": digest}, "signature": sig}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// FR-084: only a file that the company's own Cosign key signed is released, and the gateway checks it again.
+func TestCosignSignature(t *testing.T) {
+	p := newProving(t)
+	company, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := strings.Replace(strings.Replace(evidenceKeys(p.scanner, p.build), `["secrets"]`, `["signature"]`, 1), `"scanner":`,
+		fmt.Sprintf(`"company":{"public_key":%s,"signer":"independent","projects":["payments"],"checks":["signature"]},"scanner":`, quoted(publicPEM(company))), 1)
+	p.requiring(t, "trial", `{"signature":{"kind":"cosign_file","not_for":["website"]}}`, keys)
+	p.wants(t, "trial", "denied", `"signature" is MISSING (NO_EVIDENCE)`)
+	if a, code := p.sends(t, p.Key, "payments", bundle(t, p.art, stranger)); code != 403 || a.Error.Code != "EVIDENCE_NOT_TRUSTED" {
+		t.Error(a, code)
+	}
+	elsewhere, err := p.Build("version 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := p.Build("version 1"); err != nil || again != p.art {
+		t.Fatal(again, err)
+	}
+	for _, b := range []json.RawMessage{bundle(t, p.art, p.build), bundle(t, elsewhere, company)} {
+		if a, code := p.sends(t, p.Key, "payments", b); code != 201 {
+			t.Fatal(a, code)
+		}
+	}
+	p.wants(t, "trial", "denied", `"signature" is UNTRUSTED (SELF_ATTESTED)`)
+	p.once(t, 0)
+	good := bundle(t, p.art, company)
+	first, code := p.sends(t, p.Key, "payments", good)
+	if code != 201 || first.SelfAttested || first.Signers[0].Name != "company" {
+		t.Fatal(first, code)
+	}
+	if second, code := p.sends(t, p.Key, "payments", bundle(t, p.art, company)); code != 200 || second.ID != first.ID {
+		t.Error("another signature by the same key:", second, code)
+	}
+	r := p.wants(t, "trial", "pending", "")
+	if c := r.Decision.Checks; len(c) != 1 || c[0].State != "VERIFIED" || c[0].Evidence != first.ID {
+		t.Error(c)
+	}
+	list, policy, err := p.Client.Grants(ctx, p.Gateway.Ledger())
+	if err != nil || len(list) != 1 {
+		t.Fatal(list, err)
+	}
+	for name, proof := range map[string][]json.RawMessage{
+		"nothing":        nil,
+		"the build job":  {bundle(t, p.art, p.build)},
+		"a stranger":     {bundle(t, p.art, stranger)},
+		"another file":   {bundle(t, elsewhere, company)},
+		"a check result": {p.signed(t, p.result(nil), p.art, p.scanner)},
+		"a broken one":   {json.RawMessage(strings.Replace(string(bundle(t, p.art, stranger)), `"signature":"`, `"signature":"AAAA`, 1))},
+	} {
+		if o := p.Gateway.Process(ctx, list[0], policy, proof...); o.Refused == nil || !strings.Contains(o.Refused.Error(), "check signature is") {
+			t.Errorf("%s: %+v", name, o)
+		}
+	}
+	deployments(t, p.Lab, 0)
+	p.once(t, 1)
+}
+
+func quoted(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

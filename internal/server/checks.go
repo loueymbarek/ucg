@@ -31,7 +31,14 @@ func judge(ctx context.Context, o *organisation, q ReleaseRequest, now time.Time
 				keys = append(keys, k.ID)
 			}
 		}
-		found, err := o.Store.EvidenceFor(ctx, q.Project, ref.Digest, name, keys)
+		check := name
+		switch e.Checks[name].Kind { // a signature names no check
+		case policyfile.CosignFile:
+			check = evidence.SignedFile
+		case policyfile.CosignImage:
+			check = evidence.SignedImage
+		}
+		found, err := o.Store.EvidenceFor(ctx, q.Project, ref.Digest, check, keys)
 		if err != nil {
 			return nil, err
 		}

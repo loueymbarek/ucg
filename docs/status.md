@@ -22,6 +22,7 @@ What proves each requirement: [step 1](step-1-proof.md) and [step 2](step-2-proo
 | FR-109 timeline of a release | Done with `ucg-server audit timeline`; with approvals; detections join when they exist |
 | FR-138, 061, 066, 068 signed evidence | Done and tested: UCG checks and keeps signed results of checks, and marks what only the build job signed ([evidence.md](evidence.md)). The web pages do not show it yet |
 | FR-060, 062, 063, 064 required checks | Done and tested: each environment can need signed results, with six states; server and gateway both check them ([evidence.md](evidence.md)). For a project and an environment, not for a branch or a workflow |
+| FR-084 Cosign signatures | Done and tested with files of the real Cosign 2.6.6 and 3.1.7: an environment can need a signature of the company's own key, without the public Sigstore ([evidence.md](evidence.md)). Not: a private certificate authority |
 | FR-150 export of the audit record | Not started; `ucg-server audit verify` checks it |
 | FR-001, 002 several organisations | Done and tested, in the database and through the API |
 | FR-010 dedicated boundaries | Possible: one server and one database for each organisation |
