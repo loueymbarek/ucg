@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"guardian/internal/ids"
 	"guardian/internal/policyfile"
+	"guardian/internal/report"
 	"guardian/internal/unique"
 )
 
@@ -39,6 +41,10 @@ const (
 	// the signature of a file, which has no statement.
 	SignedImage = "https://sigstore.dev/cosign/sign/v1"
 	SignedFile  = "urn:ucg:cosign-file-signature:v1"
+
+	// The types of lists of parts (SBOM) that other tools sign, too. A version can follow.
+	cycloneDX = "https://cyclonedx.org/bom"
+	spdx      = "https://spdx.dev/Document"
 
 	// MaxPayload is how long a signed statement can be, and MaxFile the envelope around it.
 	MaxPayload = 1 << 20
@@ -70,6 +76,7 @@ const (
 	OtherCommit  = "OTHER_COMMIT"
 	NoRun        = "RUN_UNKNOWN"
 	OtherRun     = "OTHER_RUN"
+	PartsMissing = "PARTS_INCOMPLETE" // a list of parts that says it is not complete, or is empty
 )
 
 // Tool is what made a result.
@@ -84,6 +91,12 @@ type Report struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
+// Findings is how many problems a scanner found, and from which level on they make the check fail.
+type Findings struct {
+	report.Findings
+	FailFrom string `json:"fail_from"`
+}
+
 // Result is what a tool says about a check: the predicate of CheckResult.
 type Result struct {
 	Check    string    `json:"check"`
@@ -93,6 +106,9 @@ type Result struct {
 	Status   string    `json:"status"`
 	Finished time.Time `json:"finished"`
 	Report   *Report   `json:"report,omitempty"`
+
+	Findings *Findings     `json:"findings,omitempty"`
+	Parts    *report.Parts `json:"parts,omitempty"`
 }
 
 // Signer is a key of the policy whose signature was good.
@@ -102,7 +118,7 @@ type Signer struct {
 }
 
 // Evidence is what is known after the check. Everything after SelfAttested is for
-// results of checks only.
+// results of checks; a list of parts has some of it.
 type Evidence struct {
 	Type         string     `json:"type"`
 	Digests      []string   `json:"digests"`
@@ -115,6 +131,9 @@ type Evidence struct {
 	Status       string     `json:"status,omitempty"`
 	Finished     *time.Time `json:"finished,omitempty"`
 	Report       *Report    `json:"report,omitempty"`
+
+	Findings *Findings     `json:"findings,omitempty"`
+	Parts    *report.Parts `json:"parts,omitempty"` // also of a signed list of parts itself
 
 	Content  string `json:"-"` // hash of the signed text and of who signed it
 	Envelope []byte `json:"-"` // with the good signatures only
@@ -243,6 +262,12 @@ func Read(raw []byte, p *policyfile.Policy, project string, now time.Time) (Evid
 			return Evidence{}, ErrUntrusted
 		}
 	}
+	if e.Check == "" && e.Type != SignedImage { // a key for Cosign signatures says nothing else
+		maps.DeleteFunc(found, func(name, _ string) bool { return p.SignsAnything(p.EvidenceKeys[name], project) })
+		if len(found) == 0 {
+			return Evidence{}, ErrUntrusted
+		}
+	}
 	if e.Check != "" {
 		maps.DeleteFunc(found, func(name, _ string) bool { return !p.SignsResults(p.EvidenceKeys[name], project, e.Check) })
 		if len(found) == 0 {
@@ -316,6 +341,9 @@ func content(payload []byte, now time.Time) (e Evidence, err error) {
 		return e, invalid("it names no file by its sha256 digest")
 	}
 	e.Type = s.PredicateType
+	if kind := listType(e.Type); kind != "" {
+		return e, e.list(kind, s.Predicate, now)
+	}
 	if e.Type != CheckResult && e.Type != SignedImage {
 		return e, nil
 	}
@@ -337,10 +365,62 @@ func content(payload []byte, now time.Time) (e Evidence, err error) {
 	}
 	finished := r.Finished.UTC().Truncate(time.Microsecond)
 	e.Check, e.Tool, e.Commit, e.Run, e.Status, e.Finished, e.Report = r.Check, &r.Tool, r.Commit, r.Run, r.Status, &finished, r.Report
+	e.Findings, e.Parts = r.Findings, r.Parts
 	return e, nil
 }
 
+// listType says which kind of list of parts a type is: its format, or nothing.
+func listType(t string) string {
+	for start, format := range map[string]string{cycloneDX: "CycloneDX ", spdx: "SPDX "} {
+		if t == start || strings.HasPrefix(t, start+"/v") {
+			return format
+		}
+	}
+	return ""
+}
+
+func (e *Evidence) list(format string, predicate []byte, now time.Time) error {
+	s, err := report.ReadSBOM(predicate)
+	switch {
+	case err != nil:
+		return invalid("the list of parts: %v", err)
+	case !strings.HasPrefix(s.Format, format):
+		return invalid("the list of parts is %s, and its type says %s", s.Format, strings.TrimSpace(format))
+	case s.Created.After(now.Add(maxSkew)):
+		return invalid("the list of parts was made in the future; look at the clocks")
+	}
+	e.Parts = &s.Parts
+	if s.Tool.Name != "" {
+		e.Tool = &Tool{s.Tool.Name, s.Tool.Version}
+	}
+	if !s.Created.IsZero() {
+		made := s.Created.UTC().Truncate(time.Microsecond)
+		e.Finished = &made
+	}
+	return nil
+}
+
 func (r Result) valid() error {
+	if f := r.Findings; f != nil {
+		switch {
+		case !slices.Contains(report.Levels, f.FailFrom):
+			return invalid("fail_from must be %s", strings.Join(report.Levels, ", "))
+		case min(f.Error, f.Warning, f.Note, f.Suppressed) < 0 || max(f.Error, f.Warning, f.Note, f.Suppressed) > math.MaxInt32:
+			return invalid("the number of findings is not possible")
+		case r.Status == "passed" && f.From(f.FailFrom) > 0:
+			return invalid("it says passed, and it has findings that make it fail")
+		}
+	}
+	if p := r.Parts; p != nil {
+		switch {
+		case !policyfile.Plain(p.Format, 100) || p.Incomplete != "" && !policyfile.Plain(p.Incomplete, 200):
+			return invalid("the text about the list of parts is not valid")
+		case min(p.Count, p.NoVersion, p.NoID) < 0 || max(p.NoVersion, p.NoID) > p.Count || p.Count > math.MaxInt32:
+			return invalid("the number of parts is not possible")
+		case r.Status == "passed" && (p.Count == 0 || p.Incomplete != ""):
+			return invalid("it says passed, and the list of parts is not complete")
+		}
+	}
 	switch {
 	case !ids.ValidName(r.Check):
 		return invalid("the name of the check must have lower-case letters, digits and hyphens")
@@ -366,7 +446,8 @@ func (e Evidence) Problems(p *policyfile.Policy, project, commit, run string) (l
 	trusted, independent := false, false
 	for _, s := range e.Signers {
 		k := p.EvidenceKeys[s.Name]
-		if k.ID != s.Key || !slices.Contains(k.Projects, project) || e.Check != "" && !p.SignsResults(k, project, e.Check) || e.signature() != "" && !p.Signs(k, project, e.signature()) {
+		if k.ID != s.Key || !slices.Contains(k.Projects, project) || e.Check != "" && !p.SignsResults(k, project, e.Check) || e.signature() != "" && !p.Signs(k, project, e.signature()) ||
+			e.Check == "" && e.signature() == "" && p.SignsAnything(k, project) {
 			continue
 		}
 		trusted, independent = true, independent || k.Signer == policyfile.SignerIndependent
@@ -377,6 +458,12 @@ func (e Evidence) Problems(p *policyfile.Policy, project, commit, run string) (l
 		list = append(list, SelfAttested)
 	}
 	if e.signature() != "" { // it names no commit and no run
+		return list
+	}
+	if e.Check == "" && e.Parts != nil { // it names no commit and no run
+		if e.Parts.Incomplete != "" {
+			list = append(list, PartsMissing)
+		}
 		return list
 	}
 	if e.Check == "" {
@@ -404,7 +491,20 @@ func Statement(r Result, digests []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := statement{Type: statementV1, PredicateType: CheckResult, Predicate: predicate}
+	return about(CheckResult, predicate, digests, r.Finished)
+}
+
+// ListStatement writes a list of parts of files, ready to sign.
+func ListStatement(s report.SBOM, digests []string, now time.Time) ([]byte, error) {
+	predicate, err := s.CycloneDX()
+	if err != nil {
+		return nil, err
+	}
+	return about(cycloneDX, predicate, digests, now)
+}
+
+func about(kind string, predicate []byte, digests []string, now time.Time) ([]byte, error) {
+	s := statement{Type: statementV1, PredicateType: kind, Predicate: predicate}
 	for _, d := range digests {
 		s.Subject = append(s.Subject, subject{Digest: map[string]string{"sha256": strings.TrimPrefix(d, "sha256:")}})
 	}
@@ -412,7 +512,10 @@ func Statement(r Result, digests []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = content(b, r.Finished) // never write what Read refuses
+	if len(b) > MaxPayload {
+		return nil, invalid("the statement is larger than %d MiB", MaxPayload>>20)
+	}
+	_, err = content(b, now) // never write what Read refuses
 	return b, err
 }
 

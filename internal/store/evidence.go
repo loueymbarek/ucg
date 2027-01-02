@@ -233,6 +233,8 @@ func (e *evidenceChange) line(entry journal.Entry, actor string) AuditEvent {
 	detail := []string{"project " + e.Project}
 	if e.Type == evidence.SignedFile || e.Type == evidence.SignedImage {
 		detail = append(detail, "Cosign signature")
+	} else if e.Check == "" && e.Parts != nil {
+		detail = append(detail, "list of parts")
 	} else if e.Check == "" {
 		detail = append(detail, "type "+e.Type+", which UCG does not read")
 	} else {
@@ -243,6 +245,15 @@ func (e *evidenceChange) line(entry journal.Entry, actor string) AuditEvent {
 		if e.Run != "" {
 			detail = append(detail, "run "+e.Run)
 		}
+	}
+	if p := e.Parts; p != nil {
+		detail = append(detail, fmt.Sprintf("%s with %d parts", p.Format, p.Count))
+		if p.Incomplete != "" {
+			detail = append(detail, "not complete: "+p.Incomplete)
+		}
+	}
+	if f := e.Findings; f != nil {
+		detail = append(detail, fmt.Sprintf("%d errors, %d warnings, %d notes and %d suppressed, fails from %s", f.Error, f.Warning, f.Note, f.Suppressed, f.FailFrom))
 	}
 	by := []string{}
 	for _, s := range e.Signers {

@@ -132,3 +132,91 @@ func TestMain(m *testing.M) {
 	pause = 10 * time.Millisecond
 	os.Exit(m.Run())
 }
+
+// UCG reads what the real scanners write, and signs the few facts that matter.
+func TestSignReports(t *testing.T) {
+	key, p := signing(t)
+	data := "../../internal/report/testdata/"
+	broken := filepath.Join(t.TempDir(), "broken.sarif")
+	os.WriteFile(broken, []byte(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x","version":"1"}},"invocations":[{"executionSuccessful":false,"endTimeUtc":"2026-01-02T03:04:05Z"}],"results":[{"level":"note"}]}]}`), 0o600)
+	empty := filepath.Join(t.TempDir(), "empty.json")
+	os.WriteFile(empty, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"tools":[{"name":"x","version":"1"}]}}`), 0o600)
+	sign := func(more ...string) (e evidence.Evidence, list string, said string, code int) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "evidence.json")
+		list = out + ".parts"
+		for i := range more {
+			more[i] = strings.Replace(more[i], "LIST", list, 1)
+		}
+		var text strings.Builder
+		code = run(append([]string{"evidence", "sign", "-key", key, "-check", "secrets", "-artifact", aFile, "-commit", "c", "-run", "7", "-out", out}, more...), &text, &text)
+		b, err := os.ReadFile(out)
+		if (err == nil) != (code == 0) {
+			t.Fatal(code, err, text.String())
+		}
+		if code == 0 {
+			if e, err = evidence.Read(b, p, "pay", time.Now().Add(20*365*24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return e, list, text.String(), code
+	}
+	for name, c := range map[string]struct {
+		args         []string
+		status, tool string
+		says         string
+	}{
+		"clean":           {[]string{"-sarif", data + "gitleaks-clean.sarif"}, "passed", "gitleaks v8.0.0", "found: 0 errors"},
+		"a right version": {[]string{"-sarif", data + "gitleaks-clean.sarif", "-tool-version", "8.30.1"}, "passed", "gitleaks 8.30.1", "found"},
+		"findings":        {[]string{"-sarif", data + "gosec.sarif", "-fail-from", "error"}, "failed", "gosec dev", "3 errors"},
+		"a broken scan":   {[]string{"-sarif", broken, "-fail-from", "warning"}, "incomplete", "x 1", "does not say that it finished well"},
+		"broken and bad":  {[]string{"-sarif", broken}, "failed", "x 1", "does not say that it finished well"},
+		"parts":           {[]string{"-sbom", data + "npm.spdx.json", "-tool", "npm"}, "passed", "npm 10.9.9", "SPDX 2.3 with 2 parts"},
+		"no parts":        {[]string{"-sbom", empty}, "incomplete", "x 1", "it has no parts"},
+	} {
+		e, _, said, code := sign(c.args...)
+		if code != 0 || e.Status != c.status || e.Tool.Name+" "+e.Tool.Version != c.tool || !strings.Contains(said, c.says) || e.Report == nil || (e.Findings == nil) == (e.Parts == nil) {
+			t.Errorf("%s: %d %+v %s", name, code, e, said)
+		}
+	}
+	// An old good scan must not look new, and a failure must not look old: the newest result decides.
+	times := func(results, more string) time.Time {
+		t.Helper()
+		f := filepath.Join(t.TempDir(), "times.sarif")
+		os.WriteFile(f, []byte(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x","version":"1"}},"invocations":[{"executionSuccessful":true,"endTimeUtc":"2026-01-01T00:00:00Z"},{"executionSuccessful":true,"endTimeUtc":"2026-01-03T00:00:00Z"}`+more+`],"results":[`+results+`]}]}`), 0o600)
+		e, _, _, _ := sign("-sarif", f)
+		return *e.Finished
+	}
+	if at := times("", ""); at.Day() != 1 || at.Year() != 2026 {
+		t.Error("passed:", at)
+	}
+	if at := times("{}", ""); at.Day() != 3 || at.Year() != 2026 {
+		t.Error("failed:", at)
+	}
+	if at := times("{}", `,{"executionSuccessful":true}`); time.Since(at) > time.Minute {
+		t.Error("failed at an unknown time:", at)
+	}
+	_, list, said, code := sign("-sbom", data+"syft.cdx.json", "-parts-out", "LIST")
+	b, err := os.ReadFile(list)
+	if code != 0 || err != nil {
+		t.Fatal(said, err)
+	}
+	e, err := evidence.Read(b, p, "pay", time.Now().Add(20*365*24*time.Hour))
+	if err != nil || e.Parts == nil || e.Parts.Count != 3 || e.Check != "" {
+		t.Error(e, err)
+	}
+	for name, args := range map[string][]string{
+		"both":                 {"-sarif", broken, "-sbom", empty},
+		"and a status":         {"-sarif", broken, "-status", "passed"},
+		"and a report":         {"-sbom", empty, "-report", empty},
+		"a list without parts": {"-sarif", broken, "-parts-out", "LIST"},
+		"an unknown level":     {"-sarif", broken, "-fail-from", "never"},
+		"the wrong file":       {"-sarif", empty},
+		"the other wrong file": {"-sbom", broken},
+		"no file":              {"-sbom", empty + "x"},
+	} {
+		if _, _, said, code := sign(args...); code != exitUsage || said == "" {
+			t.Error(name, code, said)
+		}
+	}
+}

@@ -1,0 +1,129 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:c07cd6a0-0e7d-4fd5-adc0-086b807e314e",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2027-01-02T13:17:05.025Z",
+    "lifecycles": [
+      {
+        "phase": "build"
+      }
+    ],
+    "tools": [
+      {
+        "vendor": "npm",
+        "name": "cli",
+        "version": "10.9.9"
+      }
+    ],
+    "component": {
+      "bom-ref": "app@1.0.0",
+      "type": "library",
+      "name": "app",
+      "version": "1.0.0",
+      "scope": "required",
+      "purl": "pkg:npm/app@1.0.0",
+      "properties": [
+        {
+          "name": "cdx:npm:package:path",
+          "value": ""
+        }
+      ],
+      "externalReferences": []
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "@types/node@20.1.0",
+      "type": "library",
+      "name": "@types/node",
+      "version": "20.1.0",
+      "scope": "required",
+      "description": "TypeScript definitions for Node.js",
+      "purl": "pkg:npm/%40types/node@20.1.0",
+      "properties": [
+        {
+          "name": "cdx:npm:package:path",
+          "value": "node_modules/@types/node"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "git+https://github.com/DefinitelyTyped/DefinitelyTyped.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node"
+        },
+        {
+          "type": "issue-tracker",
+          "url": "https://github.com/DefinitelyTyped/DefinitelyTyped/issues"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "left-pad@1.3.0",
+      "type": "library",
+      "name": "left-pad",
+      "version": "1.3.0",
+      "scope": "required",
+      "author": "azer",
+      "description": "String left pad",
+      "purl": "pkg:npm/left-pad@1.3.0",
+      "properties": [
+        {
+          "name": "cdx:npm:package:path",
+          "value": "node_modules/left-pad"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "git+ssh://git@github.com/stevemao/left-pad.git"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/stevemao/left-pad#readme"
+        },
+        {
+          "type": "issue-tracker",
+          "url": "https://github.com/stevemao/left-pad/issues"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "WTFPL"
+          }
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "app@1.0.0",
+      "dependsOn": [
+        "left-pad@1.3.0",
+        "@types/node@20.1.0"
+      ]
+    },
+    {
+      "ref": "@types/node@20.1.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "left-pad@1.3.0",
+      "dependsOn": []
+    }
+  ]
+}

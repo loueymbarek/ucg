@@ -1,0 +1,322 @@
+{
+ "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.6",
+ "serialNumber": "urn:uuid:cf01e6c6-48f5-4869-9deb-0e21103e3af4",
+ "version": 1,
+ "metadata": {
+  "timestamp": "2027-01-02T13:17:18Z",
+  "tools": [
+   {
+    "vendor": "CycloneDX",
+    "name": "cyclonedx-gomod",
+    "version": "v1.12.0",
+    "hashes": [
+     {
+      "alg": "MD5",
+      "content": "4f5ac841298b1aeb5a655a1bbd9a43c8"
+     },
+     {
+      "alg": "SHA-1",
+      "content": "fc792ac9d28847a2af297fb85ce83e070e29b7d3"
+     },
+     {
+      "alg": "SHA-256",
+      "content": "7bff7babacaa81d79febc0a5da099138d0bf43cb0bd6325ec8dda07dcf80e2cf"
+     },
+     {
+      "alg": "SHA-384",
+      "content": "d4b90ce13c2b4a0e0afad8e2e601bd568e428c9f3296e86ac80e82b712024ee80764af3ef4479c4a63dd10adaae78777"
+     },
+     {
+      "alg": "SHA-512",
+      "content": "48c1b60c821508a6117c2af52ef5b381074a21ddfa8b4ce4654f3805c41e91e8bcf0768aece40511d431a19132afb3b295fb410717876d2c011cd8b1ac8e8aa9"
+     }
+    ],
+    "externalReferences": [
+     {
+      "url": "https://github.com/CycloneDX/cyclonedx-gomod",
+      "type": "vcs"
+     },
+     {
+      "url": "https://cyclonedx.org",
+      "type": "website"
+     }
+    ]
+   }
+  ],
+  "component": {
+   "bom-ref": "pkg:golang/guardian?type=module",
+   "type": "application",
+   "name": "guardian",
+   "purl": "pkg:golang/guardian?goarch=amd64&goos=linux&type=module"
+  }
+ },
+ "components": [
+  {
+   "bom-ref": "pkg:golang/github.com/agnivade/levenshtein@v1.2.2?type=module",
+   "type": "library",
+   "name": "github.com/agnivade/levenshtein",
+   "version": "v1.2.2",
+   "scope": "required",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "7c8f11822ced617d4d9f9a411c7a90f443020a4961ae65ea3d121e7459b1e4ce"
+    }
+   ],
+   "purl": "pkg:golang/github.com/agnivade/levenshtein@v1.2.2?goarch=amd64&goos=linux&type=module",
+   "externalReferences": [
+    {
+     "url": "https://github.com/agnivade/levenshtein",
+     "type": "vcs"
+    }
+   ]
+  },
+  {
+   "bom-ref": "pkg:golang/github.com/cespare/xxhash/v2@v2.3.0?type=module",
+   "type": "library",
+   "name": "github.com/cespare/xxhash/v2",
+   "version": "v2.3.0",
+   "scope": "required",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "50bf35e7153d4aab059626f3ba08338d786883b6cbea85fd05b3599cbd9416fb"
+    }
+   ],
+   "purl": "pkg:golang/github.com/cespare/xxhash/v2@v2.3.0?goarch=amd64&goos=linux&type=module",
+   "externalReferences": [
+    {
+     "url": "https://github.com/cespare/xxhash",
+     "type": "vcs"
+    }
+   ]
+  },
+  {
+   "bom-ref": "pkg:golang/github.com/coreos/go-oidc/v3@v3.22.0?type=module",
+   "type": "library",
+   "name": "github.com/coreos/go-oidc/v3",
+   "version": "v3.22.0",
+   "scope": "required",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "cbc33beea2f1ca781aaf0805d86c8cf01364b3195cbe87e1e68ff8edc64d03eb"
+    }
+   ],
+   "purl": "pkg:golang/github.com/coreos/go-oidc/v3@v3.22.0?goarch=amd64&goos=linux&type=module",
+   "externalReferences": [
+    {
+     "url": "https://github.com/coreos/go-oidc",
+     "type": "vcs"
+    }
+   ]
+  },
+  {
+   "bom-ref": "pkg:golang/github.com/decred/dcrd/dcrec/secp256k1/v4@v4.4.1?type=module",
+   "type": "library",
+   "name": "github.com/decred/dcrd/dcrec/secp256k1/v4",
+   "version": "v4.4.1",
+   "scope": "required",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "e5154530e5a3332472f1c011772efd9c09a0630de12bfe0752ae3c2d0e96c2aa"
+    }
+   ],
+   "purl": "pkg:golang/github.com/decred/dcrd/dcrec/secp256k1/v4@v4.4.1?goarch=amd64&goos=linux&type=module",
+   "externalReferences": [
+    {
+     "url": "https://github.com/decred/dcrd/dcrec/secp256k1",
+     "type": "vcs"
+    }
+   ]
+  }
+ ],
+ "dependencies": [
+  {
+   "ref": "pkg:golang/guardian?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/coreos/go-oidc/v3@v3.22.0?type=module",
+    "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.8?type=module",
+    "pkg:golang/github.com/jackc/pgx/v5@v5.13.0?type=module",
+    "pkg:golang/github.com/open-policy-agent/opa@v1.23.3?type=module",
+    "pkg:golang/golang.org/x/oauth2@v0.38.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/agnivade/levenshtein@v1.2.2?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/cespare/xxhash/v2@v2.3.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/coreos/go-oidc/v3@v3.22.0?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.8?type=module",
+    "pkg:golang/golang.org/x/oauth2@v0.38.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/decred/dcrd/dcrec/secp256k1/v4@v4.4.1?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.8?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/gobwas/glob@v1.1.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/goccy/go-json@v0.11.2?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/google/uuid@v1.6.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/jackc/pgpassfile@v1.0.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/jackc/pgservicefile@v0.0.0-20240606120523-5a60cdf6a761?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/jackc/pgx/v5@v5.13.0?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/jackc/pgpassfile@v1.0.0?type=module",
+    "pkg:golang/github.com/jackc/pgservicefile@v0.0.0-20240606120523-5a60cdf6a761?type=module",
+    "pkg:golang/golang.org/x/sync@v0.25.0?type=module",
+    "pkg:golang/golang.org/x/text@v0.44.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/lestrrat-go/blackmagic@v1.0.4?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/lestrrat-go/dsig@v1.4.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/lestrrat-go/dsig-secp256k1@v1.0.0?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/decred/dcrd/dcrec/secp256k1/v4@v4.4.1?type=module",
+    "pkg:golang/github.com/lestrrat-go/dsig@v1.4.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/lestrrat-go/httpcc@v1.0.1?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/lestrrat-go/httprc/v3@v3.0.6?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/lestrrat-go/blackmagic@v1.0.4?type=module",
+    "pkg:golang/github.com/lestrrat-go/httpcc@v1.0.1?type=module",
+    "pkg:golang/github.com/lestrrat-go/option/v2@v2.0.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/lestrrat-go/jwx/v3@v3.4.0?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/decred/dcrd/dcrec/secp256k1/v4@v4.4.1?type=module",
+    "pkg:golang/github.com/goccy/go-json@v0.11.2?type=module",
+    "pkg:golang/github.com/lestrrat-go/blackmagic@v1.0.4?type=module",
+    "pkg:golang/github.com/lestrrat-go/dsig@v1.4.0?type=module",
+    "pkg:golang/github.com/lestrrat-go/dsig-secp256k1@v1.0.0?type=module",
+    "pkg:golang/github.com/lestrrat-go/httpcc@v1.0.1?type=module",
+    "pkg:golang/github.com/lestrrat-go/httprc/v3@v3.0.6?type=module",
+    "pkg:golang/github.com/lestrrat-go/option/v2@v2.0.0?type=module",
+    "pkg:golang/github.com/segmentio/asm@v1.2.1?type=module",
+    "pkg:golang/github.com/valyala/fastjson@v1.6.10?type=module",
+    "pkg:golang/go.yaml.in/yaml/v3@v3.0.6?type=module",
+    "pkg:golang/golang.org/x/sys@v0.50.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/lestrrat-go/option/v2@v2.0.0?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/lestrrat-go/blackmagic@v1.0.4?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/open-policy-agent/opa@v1.23.3?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/agnivade/levenshtein@v1.2.2?type=module",
+    "pkg:golang/github.com/cespare/xxhash/v2@v2.3.0?type=module",
+    "pkg:golang/github.com/decred/dcrd/dcrec/secp256k1/v4@v4.4.1?type=module",
+    "pkg:golang/github.com/gobwas/glob@v1.1.0?type=module",
+    "pkg:golang/github.com/goccy/go-json@v0.11.2?type=module",
+    "pkg:golang/github.com/google/uuid@v1.6.0?type=module",
+    "pkg:golang/github.com/lestrrat-go/blackmagic@v1.0.4?type=module",
+    "pkg:golang/github.com/lestrrat-go/dsig@v1.4.0?type=module",
+    "pkg:golang/github.com/lestrrat-go/dsig-secp256k1@v1.0.0?type=module",
+    "pkg:golang/github.com/lestrrat-go/httpcc@v1.0.1?type=module",
+    "pkg:golang/github.com/lestrrat-go/httprc/v3@v3.0.6?type=module",
+    "pkg:golang/github.com/lestrrat-go/jwx/v3@v3.4.0?type=module",
+    "pkg:golang/github.com/lestrrat-go/option/v2@v2.0.0?type=module",
+    "pkg:golang/github.com/segmentio/asm@v1.2.1?type=module",
+    "pkg:golang/github.com/sirupsen/logrus@v1.10.2?type=module",
+    "pkg:golang/github.com/valyala/fastjson@v1.6.10?type=module",
+    "pkg:golang/github.com/vektah/gqlparser/v2@v2.5.64?type=module",
+    "pkg:golang/github.com/xeipuuv/gojsonpointer@v0.0.0-20190905194746-02993c407bfb?type=module",
+    "pkg:golang/github.com/xeipuuv/gojsonreference@v0.0.0-20180127040603-bd5ef7bd5415?type=module",
+    "pkg:golang/github.com/yashtewari/glob-intersection@v0.2.0?type=module",
+    "pkg:golang/go.yaml.in/yaml/v3@v3.0.6?type=module",
+    "pkg:golang/golang.org/x/sync@v0.25.0?type=module",
+    "pkg:golang/golang.org/x/sys@v0.50.0?type=module",
+    "pkg:golang/golang.org/x/text@v0.44.0?type=module",
+    "pkg:golang/google.golang.org/protobuf@v1.36.12?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/segmentio/asm@v1.2.1?type=module",
+   "dependsOn": [
+    "pkg:golang/golang.org/x/sys@v0.50.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/sirupsen/logrus@v1.10.2?type=module",
+   "dependsOn": [
+    "pkg:golang/go.yaml.in/yaml/v3@v3.0.6?type=module",
+    "pkg:golang/golang.org/x/sys@v0.50.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/valyala/fastjson@v1.6.10?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/vektah/gqlparser/v2@v2.5.64?type=module",
+   "dependsOn": [
+    "pkg:golang/github.com/agnivade/levenshtein@v1.2.2?type=module",
+    "pkg:golang/go.yaml.in/yaml/v3@v3.0.6?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/github.com/xeipuuv/gojsonpointer@v0.0.0-20190905194746-02993c407bfb?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/xeipuuv/gojsonreference@v0.0.0-20180127040603-bd5ef7bd5415?type=module"
+  },
+  {
+   "ref": "pkg:golang/github.com/yashtewari/glob-intersection@v0.2.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/go.yaml.in/yaml/v3@v3.0.6?type=module"
+  },
+  {
+   "ref": "pkg:golang/golang.org/x/oauth2@v0.38.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/golang.org/x/sync@v0.25.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/golang.org/x/sys@v0.50.0?type=module"
+  },
+  {
+   "ref": "pkg:golang/golang.org/x/text@v0.44.0?type=module",
+   "dependsOn": [
+    "pkg:golang/golang.org/x/sync@v0.25.0?type=module"
+   ]
+  },
+  {
+   "ref": "pkg:golang/google.golang.org/protobuf@v1.36.12?type=module"
+  }
+ ]
+}

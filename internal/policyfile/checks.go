@@ -62,7 +62,12 @@ func (r *Policy) Signs(k EvidenceKey, project, kind string) bool {
 // SignsResults reports whether the policy believes this key for the result of a check. A key for Cosign
 // signatures cannot make one: see checkKinds.
 func (r *Policy) SignsResults(k EvidenceKey, project, check string) bool {
-	return k.MaySign(project, check) && !r.Signs(k, project, CosignFile) && !r.Signs(k, project, CosignImage)
+	return k.MaySign(project, check) && !r.SignsAnything(k, project)
+}
+
+// SignsAnything reports whether a key is for Cosign signatures of a project.
+func (r *Policy) SignsAnything(k EvidenceKey, project string) bool {
+	return r.Signs(k, project, CosignFile) || r.Signs(k, project, CosignImage)
 }
 
 // checkKinds refuses a name that means two things, and a key for two kinds of checks: who can make a tool sign any

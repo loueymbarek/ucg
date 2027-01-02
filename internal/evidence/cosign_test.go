@@ -297,8 +297,8 @@ func TestProblemsOfOtherKinds(t *testing.T) {
 	for _, c := range []struct{ kind, project, want string }{
 		{SignedFile, "pay", ""},
 		{SignedFile, "shop", KeyGone},
-		{SignedImage, "pay", KeyGone}, // the key is for files now
-		{"urn:x", "pay", NotRead},
+		{SignedImage, "pay", KeyGone},             // the key is for files now
+		{"urn:x", "pay", KeyGone + " " + NotRead}, // a key for signatures says nothing else
 		{"urn:x", "shop", KeyGone + " " + NotRead},
 	} {
 		if got := strings.Join(Evidence{Type: c.kind, Signers: by}.Problems(p, c.project, "", ""), " "); got != c.want {

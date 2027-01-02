@@ -1,0 +1,89 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "app@1.0.0",
+  "documentNamespace": "http://spdx.org/spdxdocs/app-1.0.0-083cffaa-c71a-4aa8-a5f3-7b53d4cb2e67",
+  "creationInfo": {
+    "created": "2027-01-02T13:17:05.178Z",
+    "creators": [
+      "Tool: npm/cli-10.9.9"
+    ]
+  },
+  "documentDescribes": [
+    "SPDXRef-Package-app-1.0.0"
+  ],
+  "packages": [
+    {
+      "name": "app",
+      "SPDXID": "SPDXRef-Package-app-1.0.0",
+      "versionInfo": "1.0.0",
+      "packageFileName": "",
+      "primaryPackagePurpose": "LIBRARY",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "homepage": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/app@1.0.0"
+        }
+      ]
+    },
+    {
+      "name": "@types/node",
+      "SPDXID": "SPDXRef-Package-types.node-20.1.0",
+      "versionInfo": "20.1.0",
+      "packageFileName": "node_modules/@types/node",
+      "description": "TypeScript definitions for Node.js",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "homepage": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node",
+      "licenseDeclared": "MIT",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40types/node@20.1.0"
+        }
+      ]
+    },
+    {
+      "name": "left-pad",
+      "SPDXID": "SPDXRef-Package-left-pad-1.3.0",
+      "versionInfo": "1.3.0",
+      "packageFileName": "node_modules/left-pad",
+      "description": "String left pad",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "homepage": "https://github.com/stevemao/left-pad#readme",
+      "licenseDeclared": "WTFPL",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/left-pad@1.3.0"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relatedSpdxElement": "SPDXRef-Package-app-1.0.0",
+      "relationshipType": "DESCRIBES"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-left-pad-1.3.0",
+      "relatedSpdxElement": "SPDXRef-Package-app-1.0.0",
+      "relationshipType": "DEPENDENCY_OF"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-types.node-20.1.0",
+      "relatedSpdxElement": "SPDXRef-Package-app-1.0.0",
+      "relationshipType": "DEPENDENCY_OF"
+    }
+  ]
+}

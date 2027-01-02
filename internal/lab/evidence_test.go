@@ -20,6 +20,7 @@ import (
 
 	"guardian/internal/artifact"
 	"guardian/internal/evidence"
+	"guardian/internal/report"
 	"guardian/internal/server"
 	"guardian/internal/store"
 )
@@ -506,4 +507,53 @@ func TestCosignSignature(t *testing.T) {
 func quoted(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+// FR-067, FR-080, AT-028: results from a SARIF file and a list of parts decide about a release, and the list itself is kept.
+func TestReportsOfScanners(t *testing.T) {
+	p := newProving(t)
+	keys := strings.Replace(evidenceKeys(p.scanner, p.build), `"sast"`, `"sbom"`, 1)
+	p.requiring(t, "trial", `{"secrets":{"tool":"gitleaks","not_for":["website"]},"sbom":{"tool":"npm","not_for":["website"]}}`, keys)
+	scan := p.result(func(r *evidence.Result) {
+		r.Findings = &evidence.Findings{Findings: report.Findings{Note: 2}, FailFrom: "warning"}
+	})
+	parts := p.result(func(r *evidence.Result) {
+		r.Check, r.Tool.Name, r.Parts = "sbom", "npm", &report.Parts{Format: "SPDX 2.3", Count: 2}
+	})
+	for _, r := range []evidence.Result{scan, parts} {
+		if a, code := p.sends(t, p.Key, "payments", p.signed(t, r, p.art, p.scanner)); code != 201 {
+			t.Fatal(a, code)
+		}
+	}
+	_, digest, _ := strings.Cut(p.art, "@")
+	list := report.SBOM{List: []report.Part{{Name: "left-pad", Version: "1.3.0", PURL: "pkg:npm/left-pad@1.3.0"}}}
+	s, err := evidence.ListStatement(list, []string{digest}, p.clock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := evidence.Seal(s, p.scanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, code := p.sends(t, p.Key, "payments", b); code != 201 || a.Parts == nil || a.Parts.Count != 1 || a.Parts.Format != "CycloneDX 1.6" {
+		t.Fatal(a, code)
+	}
+	wrong, _ := evidence.Seal([]byte(strings.Replace(string(s), `"specVersion":"1.6"`, `"specVersion":"9"`, 1)), p.scanner)
+	if a, code := p.sends(t, p.Key, "payments", wrong); code != 400 || a.Error.Code != "INVALID_EVIDENCE" {
+		t.Error(a, code)
+	}
+	r := p.wants(t, "trial", "pending", "")
+	seen := 0
+	for _, e := range p.shows(t, "admin", r.ID).Evidence {
+		if len(e.Problems) != 0 {
+			t.Error(e)
+		}
+		if e.Findings != nil && e.Findings.Note == 2 || e.Parts != nil {
+			seen++
+		}
+	}
+	if seen != 3 {
+		t.Error("the numbers are not shown:", seen)
+	}
+	p.once(t, 1)
 }

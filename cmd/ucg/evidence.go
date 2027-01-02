@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -15,6 +17,7 @@ import (
 
 	"guardian/internal/artifact"
 	"guardian/internal/evidence"
+	"guardian/internal/report"
 )
 
 // signEvidence writes the result of a check as signed evidence. It needs no server.
@@ -29,14 +32,25 @@ func signEvidence(args []string, out, errw io.Writer) int {
 	art := fs.String("artifact", "", "the file that was checked, with digest: file:<name>@sha256:... or <image>@sha256:...")
 	commit := fs.String("commit", firstEnv(commitVariables...), "source revision")
 	runID := fs.String("run", firstEnv(runVariables...), "pipeline run")
-	report := fs.String("report", "", "file with the complete result; only its digest is signed")
+	whole := fs.String("report", "", "file with the complete result; only its digest is signed")
+	scan := fs.String("sarif", "", "file with the results in SARIF: gives the tool, the status and -report")
+	failFrom := fs.String("fail-from", "note", "with -sarif, the lowest level that makes the check fail: note, warning or error")
+	sbom := fs.String("sbom", "", "file with the list of parts in CycloneDX or SPDX: gives the tool, the status and -report")
+	listTo := fs.String("parts-out", "", "with -sbom, new file for the signed list itself")
 	to := fs.String("out", "evidence.json", "new file for the signed evidence")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	err := func() error {
+	note := ""
+	err := func() (err error) {
 		if fs.NArg() > 0 {
 			return errors.New("there must be no extra arguments")
+		}
+		if (*scan != "" || *sbom != "") && (*status != "" || *whole != "" || *scan != "" && *sbom != "") {
+			return errors.New("-sarif and -sbom give the status and the report, so use one of them alone")
+		}
+		if *listTo != "" && (*sbom == "" || *listTo == *to) {
+			return errors.New("-parts-out needs -sbom, and another file than -out")
 		}
 		key, err := privateKey(*keyFile)
 		if err != nil {
@@ -47,13 +61,25 @@ func signEvidence(args []string, out, errw io.Writer) int {
 			return err
 		}
 		r := evidence.Result{Check: *check, Tool: evidence.Tool{Name: *tool, Version: *version}, Commit: *commit, Run: *runID, Status: *status, Finished: time.Now().Truncate(time.Second)}
-		if *report != "" {
-			d, err := artifact.HashFile(*report)
+		if *whole != "" {
+			d, err := artifact.HashFile(*whole)
 			if err != nil {
 				return err
 			}
 			r.Report = &evidence.Report{SHA256: strings.TrimPrefix(d, "sha256:")}
 		}
+		var list []byte
+		if *scan != "" {
+			if note, err = fromSARIF(&r, *scan, *failFrom); err != nil {
+				return err
+			}
+		}
+		if *sbom != "" {
+			if list, note, err = fromSBOM(&r, *sbom, ref.Digest, *listTo != ""); err != nil {
+				return err
+			}
+		}
+		*status = r.Status
 		s, err := evidence.Statement(r, []string{ref.Digest})
 		if err != nil {
 			return err
@@ -62,19 +88,112 @@ func signEvidence(args []string, out, errw io.Writer) int {
 		if err != nil {
 			return err
 		}
-		f, err := os.OpenFile(*to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // never the key or a report
-		if err != nil {
+		if list != nil {
+			if list, err = evidence.Seal(list, key); err == nil {
+				err = writeNew(*listTo, list)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if err := writeNew(*to, b); err != nil {
+			if list != nil {
+				os.Remove(*listTo) // it is from now, and nobody may use half of the answer
+			}
 			return err
 		}
-		_, err = f.Write(append(b, '\n'))
-		return errors.Join(err, f.Close())
+		return nil
 	}()
 	if err != nil {
 		fmt.Fprintln(errw, "ucg:", err)
 		return exitUsage
 	}
 	fmt.Fprintf(out, "signed: %s %s, in %s\n", *check, *status, *to)
+	if note != "" {
+		fmt.Fprintln(out, note)
+	}
 	return 0
+}
+
+func writeNew(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // never the key or a report
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(b, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+// reported reads a report, and notes its digest and what it says about its tool and time. What was
+// said on the command line stays: some tools write a wrong version.
+func reported(r *evidence.Result, path string, read func([]byte) (report.Tool, time.Time, error)) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, report.MaxFile+1))
+	if err != nil {
+		return err
+	}
+	tool, at, err := read(b)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	r.Tool = evidence.Tool{Name: cmp.Or(r.Tool.Name, tool.Name), Version: cmp.Or(r.Tool.Version, tool.Version)}
+	if !at.IsZero() {
+		r.Finished = at
+	}
+	r.Report = &evidence.Report{SHA256: fmt.Sprintf("%x", sha256.Sum256(b))}
+	return nil
+}
+
+func fromSARIF(r *evidence.Result, path, failFrom string) (note string, err error) {
+	var s report.Scan
+	signed := r.Finished
+	err = reported(r, path, func(b []byte) (_ report.Tool, _ time.Time, err error) {
+		s, err = report.SARIF(b)
+		return s.Tool, s.Finished, err
+	})
+	r.Findings = &evidence.Findings{Findings: s.Findings, FailFrom: failFrom}
+	switch {
+	case s.Findings.From(failFrom) > 0:
+		r.Status = "failed"
+		if r.Finished = s.Newest; s.Newest.IsZero() { // a failure must not look older than it is
+			r.Finished = signed
+		}
+	case s.Incomplete != "":
+		r.Status = "incomplete"
+	default:
+		r.Status = "passed"
+	}
+	f := s.Findings
+	note = fmt.Sprintf("found: %d errors, %d warnings, %d notes; %d suppressed", f.Error, f.Warning, f.Note, f.Suppressed)
+	if s.Incomplete != "" {
+		note += "; not complete: " + s.Incomplete
+	}
+	return note, err
+}
+
+// fromSBOM also returns the list itself, when somebody wants it.
+func fromSBOM(r *evidence.Result, path, digest string, whole bool) (list []byte, note string, err error) {
+	var s report.SBOM
+	err = reported(r, path, func(b []byte) (_ report.Tool, _ time.Time, err error) {
+		s, err = report.ReadSBOM(b)
+		return s.Tool, s.Created, err
+	})
+	r.Parts, r.Status = &s.Parts, "passed"
+	if s.Incomplete != "" {
+		r.Status = "incomplete"
+	}
+	if err == nil && whole {
+		list, err = evidence.ListStatement(s, []string{digest}, time.Now())
+	}
+	note = fmt.Sprintf("%s with %d parts; %d without a version, %d without a purl", s.Format, s.Count, s.NoVersion, s.NoID)
+	if s.Incomplete != "" {
+		note += "; not complete: " + s.Incomplete
+	}
+	return list, note, err
 }
 
 // privateKey never repeats what is in the file.

@@ -4080,7 +4080,7 @@
      },
      "type": {
       "type": "string",
-      "description": "predicateType of the in-toto statement. UCG reads urn:ucg:check-result:v1, https://sigstore.dev/cosign/sign/v1 for a Cosign signature of an image, and has urn:ucg:cosign-file-signature:v1 for one of a file"
+      "description": "predicateType of the in-toto statement. UCG reads urn:ucg:check-result:v1, https://sigstore.dev/cosign/sign/v1 for a Cosign signature of an image, and has urn:ucg:cosign-file-signature:v1 for one of a file. It also reads lists of parts: https://cyclonedx.org/bom and https://spdx.dev/Document"
      },
      "digests": {
       "type": "array",
@@ -4163,6 +4163,70 @@
       },
       "additionalProperties": false
      },
+     "findings": {
+      "type": "object",
+      "description": "What a scanner found, when its report was in SARIF",
+      "required": [
+       "error",
+       "warning",
+       "note",
+       "suppressed",
+       "fail_from"
+      ],
+      "properties": {
+       "error": {
+        "type": "integer"
+       },
+       "warning": {
+        "type": "integer"
+       },
+       "note": {
+        "type": "integer"
+       },
+       "suppressed": {
+        "type": "integer"
+       },
+       "fail_from": {
+        "type": "string",
+        "enum": [
+         "note",
+         "warning",
+         "error"
+        ],
+        "description": "Findings of this level and worse make the check fail"
+       }
+      },
+      "additionalProperties": false
+     },
+     "parts": {
+      "type": "object",
+      "description": "About a list of parts (SBOM)",
+      "required": [
+       "format",
+       "count",
+       "no_version",
+       "no_purl"
+      ],
+      "properties": {
+       "format": {
+        "type": "string"
+       },
+       "count": {
+        "type": "integer"
+       },
+       "no_version": {
+        "type": "integer"
+       },
+       "no_purl": {
+        "type": "integer"
+       },
+       "incomplete": {
+        "type": "string",
+        "description": "Why the list is not complete"
+       }
+      },
+      "additionalProperties": false
+     },
      "problems": {
       "type": "array",
       "description": "Only in a release: why the evidence does not fully count for it. Empty is good",
@@ -4175,7 +4239,8 @@
         "COMMIT_UNKNOWN",
         "OTHER_COMMIT",
         "RUN_UNKNOWN",
-        "OTHER_RUN"
+        "OTHER_RUN",
+        "PARTS_INCOMPLETE"
        ]
       }
      }

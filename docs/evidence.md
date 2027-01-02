@@ -47,7 +47,26 @@ ucg evidence sign -key scanner.key -check secrets -tool gitleaks -tool-version 8
 ucg evidence send -project payments evidence.json
 ```
 
-`status` is `passed`, `failed`, `skipped` or `incomplete`. `send` uses `UCG_SERVER`, `UCG_CA` and `UCG_TOKEN` or `UCG_KEY`, as `ucg release request` does. The build job can send
+Better: let UCG read the report of the scanner. Then nobody types the status:
+
+```sh
+rm -f report.sarif   # an old report must not count
+gitleaks dir . --exit-code 0 -f sarif -r report.sarif &&
+ucg evidence sign -key scanner.key -check secrets -sarif report.sarif -tool-version 8.30.1 -artifact file:app.tar@sha256:... -out evidence.json
+
+npm sbom --sbom-format cyclonedx > sbom.json
+ucg evidence sign -key scanner.key -check sbom -sbom sbom.json -tool npm -artifact file:app.tar@sha256:... -out evidence.json -parts-out parts.json
+```
+
+| Option | Meaning |
+|---|---|
+| `-sarif` | results in SARIF 2.1.0. `failed` when there is a finding, `incomplete` when the tool says that it did not finish well |
+| `-fail-from` | with `-sarif`: `note` (normal, every finding), `warning` or `error` |
+| `-sbom` | a list of parts in CycloneDX or SPDX (JSON). `incomplete` when its tool says so, or when it is empty |
+| `-parts-out` | with `-sbom`: also writes the signed list itself. Send it like the other file |
+| `-tool`, `-tool-version` | win over what the file says. Some tools write a wrong version |
+
+Many scanners do not write how they finished. So sign only when the scanner itself ended without an error, as with `&&` here. More in [ADR-0043](adr/0043-reports.md). Without a report, `status` is `passed`, `failed`, `skipped` or `incomplete`. `send` uses `UCG_SERVER`, `UCG_CA` and `UCG_TOKEN` or `UCG_KEY`, as `ucg release request` does. The build job can send
 the file: it cannot change it. `sign` needs no server.
 
 Another tool can make the same: an in-toto statement (version 1 or 0.1) with the `predicateType` `urn:ucg:check-result:v1`, in a DSSE envelope.
@@ -124,6 +143,7 @@ Open a release (`GET /api/v1/release-requests/<id>`): `evidence` lists what is k
 | `KEY_NOT_VALID` | the policy does not have this key any more, for this project or check. For a Cosign signature also: no environment needs one of this key. Also for every key when the policy has expired |
 | `OTHER_COMMIT`, `OTHER_RUN` | it is about the same file, but from another commit or run |
 | `COMMIT_UNKNOWN`, `RUN_UNKNOWN` | the evidence or the release does not say it |
+| `PARTS_INCOMPLETE` | the list of parts is empty, or its tool says that it is not complete |
 | `TYPE_NOT_READ` | the signature is good, but UCG cannot read this kind of evidence yet |
 
 `problems` does not say that the check passed: look at `status`, too. The audit record has a line "evidence received" for each one.
