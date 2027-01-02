@@ -54,13 +54,23 @@ func TestAttackReportInvisibleNames(t *testing.T) {
 // The server reads a signed list of up to 1 MiB on each request. Its time must grow with the size, not with its square.
 func TestAttackReportManyDescribed(t *testing.T) {
 	list := func(one string, n int) string { return strings.TrimSuffix(strings.Repeat(one+",", n), ",") }
-	b := []byte(`{"spdxVersion":"SPDX-2.3","documentDescribes":[` + list(`"b"`, 130000) + `],"packages":[` + list(`{"SPDXID":"a","name":"n"}`, 19000) + `]}`)
-	if len(b) > 1<<20 {
-		t.Fatal(len(b))
+	took := func(part int) time.Duration {
+		b := []byte(`{"spdxVersion":"SPDX-2.3","documentDescribes":[` + list(`"b"`, 130000/part) + `],"packages":[` + list(`{"SPDXID":"a","name":"n"}`, 19000/part) + `]}`)
+		if len(b) > 1<<20 {
+			t.Fatal(len(b))
+		}
+		best := time.Hour // of three: another program can disturb one of them
+		for range 3 {
+			start := time.Now()
+			if _, err := ReadSBOM(b); err != nil {
+				t.Fatal(err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
 	}
-	start := time.Now()
-	_, err := ReadSBOM(b)
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("%d bytes took %v (%v)", len(b), d, err)
+	// Four times the size: about 4 times the time is right, and 16 times would be its square.
+	if small, large := took(4), took(1); large > 9*small {
+		t.Errorf("a quarter took %v, and all of it %v", small, large)
 	}
 }
