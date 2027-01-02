@@ -97,6 +97,12 @@ type Findings struct {
 	FailFrom string `json:"fail_from"`
 }
 
+// Dependencies compares the parts in a file with the parts that its project declares (FR-081).
+type Dependencies struct {
+	report.Comparison
+	SHA256 string `json:"declared_sha256"` // of the declared list
+}
+
 // Result is what a tool says about a check: the predicate of CheckResult.
 type Result struct {
 	Check    string    `json:"check"`
@@ -109,6 +115,8 @@ type Result struct {
 
 	Findings *Findings     `json:"findings,omitempty"`
 	Parts    *report.Parts `json:"parts,omitempty"`
+
+	Dependencies *Dependencies `json:"dependencies,omitempty"`
 }
 
 // Signer is a key of the policy whose signature was good.
@@ -134,6 +142,8 @@ type Evidence struct {
 
 	Findings *Findings     `json:"findings,omitempty"`
 	Parts    *report.Parts `json:"parts,omitempty"` // also of a signed list of parts itself
+
+	Dependencies *Dependencies `json:"dependencies,omitempty"`
 
 	Content  string `json:"-"` // hash of the signed text and of who signed it
 	Envelope []byte `json:"-"` // with the good signatures only
@@ -365,7 +375,7 @@ func content(payload []byte, now time.Time) (e Evidence, err error) {
 	}
 	finished := r.Finished.UTC().Truncate(time.Microsecond)
 	e.Check, e.Tool, e.Commit, e.Run, e.Status, e.Finished, e.Report = r.Check, &r.Tool, r.Commit, r.Run, r.Status, &finished, r.Report
-	e.Findings, e.Parts = r.Findings, r.Parts
+	e.Findings, e.Parts, e.Dependencies = r.Findings, r.Parts, r.Dependencies
 	return e, nil
 }
 
@@ -419,6 +429,23 @@ func (r Result) valid() error {
 			return invalid("the number of parts is not possible")
 		case r.Status == "passed" && (p.Count == 0 || p.Incomplete != ""):
 			return invalid("it says passed, and the list of parts is not complete")
+		}
+	}
+	if d := r.Dependencies; d != nil {
+		switch {
+		case r.Parts == nil:
+			return invalid("it compares a list of parts that is not there")
+		case min(d.Declared, d.Unexpected, d.OtherVersion, d.Unknown, d.NotFound) < 0 || d.Declared > math.MaxInt32 || d.NotFound > d.Declared ||
+			max(d.Unexpected, d.OtherVersion, d.Unknown) > r.Parts.Count+1 || d.Unexpected+d.OtherVersion+d.Unknown > r.Parts.Count+1: // and the program itself
+			return invalid("the number of dependencies is not possible")
+		case len(d.Allowed) > report.MaxAllowed || slices.ContainsFunc(d.Allowed, func(s string) bool { return !policyfile.Plain(s, 500) }) || d.Incomplete != "" && !policyfile.Plain(d.Incomplete, 200):
+			return invalid("the text about the dependencies is not valid")
+		case !digestForm.MatchString(d.SHA256):
+			return invalid("the sha256 of the declared list is not valid")
+		case r.Report != nil && r.Report.SHA256 == d.SHA256:
+			return invalid("the list of the file and the declared list are the same file")
+		case r.Status == "passed" && (d.Bad() || d.Unknown > 0 || d.Declared == 0 || d.Incomplete != ""):
+			return invalid("it says passed, and the dependencies do not fit")
 		}
 	}
 	switch {

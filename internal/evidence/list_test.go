@@ -3,6 +3,8 @@ package evidence
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +75,15 @@ func TestResultsWithNumbers(t *testing.T) {
 		return func(r *Result) { r.Findings = &Findings{f, from} }
 	}
 	parts := func(p report.Parts) func(*Result) { return func(r *Result) { r.Parts = &p } }
+	depends := func(change func(*Dependencies)) func(*Result) {
+		return func(r *Result) {
+			d := Dependencies{Comparison: report.Comparison{Declared: 2}, SHA256: file[7:]}
+			if change != nil {
+				change(&d)
+			}
+			r.Parts, r.Dependencies = &report.Parts{Format: "SPDX 2.3", Count: 3}, &d
+		}
+	}
 	for name, c := range map[string]struct {
 		change func(*Result)
 		ok     bool
@@ -87,10 +98,38 @@ func TestResultsWithNumbers(t *testing.T) {
 		"less than nothing":    {found(report.Findings{Error: -1, Warning: 1}, "note"), false},
 		"too many":             {found(report.Findings{Suppressed: 1 << 40}, "note"), false},
 		"parts":                {parts(report.Parts{Format: "SPDX 2.3", Count: 3, NoVersion: 1, NoID: 3}), true},
-		"no format":            {parts(report.Parts{Count: 3}), false},
-		"no parts":             {parts(report.Parts{Format: "SPDX 2.3"}), false},
-		"not complete":         {parts(report.Parts{Format: "SPDX 2.3", Count: 1, Incomplete: "x"}), false},
-		"not complete, said":   {func(r *Result) { r.Status = "incomplete"; parts(report.Parts{Format: "SPDX 2.3", Incomplete: "x"})(r) }, true},
+		"dependencies":         {depends(nil), true},
+		"all allowed":          {depends(func(d *Dependencies) { d.NotFound, d.Allowed = 2, []string{"pkg:golang/stdlib"} }), true},
+		"unexpected":           {depends(func(d *Dependencies) { d.Unexpected = 1 }), false},
+		"unexpected, said":     {func(r *Result) { depends(func(d *Dependencies) { d.Unexpected = 1 })(r); r.Status = "failed" }, true},
+		"other version":        {depends(func(d *Dependencies) { d.OtherVersion = 1 }), false},
+		"unknown":              {depends(func(d *Dependencies) { d.Unknown = 1 }), false},
+		"half compared":        {depends(func(d *Dependencies) { d.Incomplete = "x" }), false},
+		"half compared, said":  {func(r *Result) { depends(func(d *Dependencies) { d.Incomplete = "x" })(r); r.Status = "incomplete" }, true},
+		"half with a line":     {func(r *Result) { depends(func(d *Dependencies) { d.Incomplete = "x\n" })(r); r.Status = "incomplete" }, false},
+		"nothing declared":     {depends(func(d *Dependencies) { d.Declared = 0 }), false},
+		"compared nothing":     {func(r *Result) { depends(nil)(r); r.Parts = nil }, false},
+		"below zero":           {depends(func(d *Dependencies) { d.Unexpected = -1 }), false},
+		"too many declared":    {depends(func(d *Dependencies) { d.Declared = 1 << 40 }), false},
+		"too many not found":   {depends(func(d *Dependencies) { d.NotFound = 3 }), false},
+		"more than found":      {func(r *Result) { depends(func(d *Dependencies) { d.Unexpected = 5 })(r); r.Status = "failed" }, false},
+		"more in all": {func(r *Result) {
+			depends(func(d *Dependencies) { d.Unexpected, d.Unknown = 3, 2 })(r)
+			r.Status = "failed"
+		}, false},
+		"and the program": {func(r *Result) { depends(func(d *Dependencies) { d.Unexpected = 4 })(r); r.Status = "failed" }, true},
+		"the same list":   {func(r *Result) { depends(nil)(r); r.Report = &Report{SHA256: file[7:]} }, false},
+		"impossibly many": {func(r *Result) {
+			depends(func(d *Dependencies) { d.Unexpected, d.OtherVersion = math.MaxInt, math.MaxInt })(r)
+			r.Status = "failed"
+		}, false},
+		"no declared digest": {depends(func(d *Dependencies) { d.SHA256 = "" }), false},
+		"a bad allowed one":  {depends(func(d *Dependencies) { d.Allowed = []string{"a\n"} }), false},
+		"too many allowed":   {depends(func(d *Dependencies) { d.Allowed = slices.Repeat([]string{"a"}, 21) }), false},
+		"no format":          {parts(report.Parts{Count: 3}), false},
+		"no parts":           {parts(report.Parts{Format: "SPDX 2.3"}), false},
+		"not complete":       {parts(report.Parts{Format: "SPDX 2.3", Count: 1, Incomplete: "x"}), false},
+		"not complete, said": {func(r *Result) { r.Status = "incomplete"; parts(report.Parts{Format: "SPDX 2.3", Incomplete: "x"})(r) }, true},
 		"a hidden text": {func(r *Result) {
 			r.Status = "incomplete"
 			parts(report.Parts{Format: "SPDX 2.3", Incomplete: "x\n"})(r)
@@ -109,8 +148,8 @@ func TestResultsWithNumbers(t *testing.T) {
 			continue
 		}
 		e, err := Read(seal(t, s, k.scanner), k.policy, "pay", now)
-		a, _ := json.Marshal([]any{e.Findings, e.Parts})
-		b, _ := json.Marshal([]any{r.Findings, r.Parts})
+		a, _ := json.Marshal([]any{e.Findings, e.Parts, e.Dependencies})
+		b, _ := json.Marshal([]any{r.Findings, r.Parts, r.Dependencies})
 		if err != nil || string(a) != string(b) {
 			t.Errorf("%s: %s %v", name, a, err)
 		}

@@ -64,12 +64,36 @@ ucg evidence sign -key scanner.key -check sbom -sbom sbom.json -tool npm -artifa
 | `-fail-from` | with `-sarif`: `note` (normal, every finding), `warning` or `error` |
 | `-sbom` | a list of parts in CycloneDX or SPDX (JSON). `incomplete` when its tool says so, or when it is empty |
 | `-parts-out` | with `-sbom`: also writes the signed list itself. Send it like the other file |
+| `-declared` | with `-sbom`: the list that the project declares. See below |
+| `-allow` | with `-declared`: a part that may be there without being declared. Can be used more than once |
 | `-tool`, `-tool-version` | win over what the file says. Some tools write a wrong version |
 
 Many scanners do not write how they finished. So sign only when the scanner itself ended without an error, as with `&&` here. More in [ADR-0043](adr/0043-reports.md). Without a report, `status` is `passed`, `failed`, `skipped` or `incomplete`. `send` uses `UCG_SERVER`, `UCG_CA` and `UCG_TOKEN` or `UCG_KEY`, as `ucg release request` does. The build job can send
 the file: it cannot change it. `sign` needs no server.
 
 Another tool can make the same: an in-toto statement (version 1 or 0.1) with the `predicateType` `urn:ucg:check-result:v1`, in a DSSE envelope.
+
+### Is there a library that nobody declared?
+
+Make one list of the source code and one of the finished file. Example for Go:
+
+```sh
+source=$(mktemp -d) && cp go.mod go.sum "$source" &&   # a new folder: an old list must not count
+syft scan "dir:$source" -q -o cyclonedx-json > declared.json &&
+syft scan file:app -q -o cyclonedx-json > found.json &&
+ucg evidence sign -key scanner.key -check dependencies -sbom found.json -declared declared.json -tool-version 1.0.0 \
+  -allow pkg:golang/example.com/app -allow pkg:golang/stdlib -artifact file:app@sha256:... -out evidence.json
+```
+
+Write your version of syft after `-tool-version`. Every other library, or another version, makes the check `failed`, and the command names it. For Node.js, add `--select-catalogers +javascript-package-cataloger` to the second syft command.
+
+| Language | Works |
+|---|---|
+| Node.js, Python, Java (Maven), Go | yes |
+| Rust | when `cargo auditable` built the program |
+| C, C++ | no: no scanner sees the libraries in the program, so the result is `incomplete` |
+
+Commands and limits for each language: [ADR-0044](adr/0044-dependencies.md).
 
 ## 4. Require it
 

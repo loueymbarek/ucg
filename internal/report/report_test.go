@@ -301,6 +301,7 @@ func TestPartsOfAList(t *testing.T) {
 		`"metadata":{"component":{"name":"app","components":[{"name":"a","version":"1","purl":"pkg:x/a@1"}]}}`:                                                                                   {Count: 1},
 		`"components":[{"name":"a","version":"1","purl":"pkg:x/a@1"}],"externalReferences":[{"type":"bom"}]`:                                                                                     {Count: 1, Incomplete: elsewhere},
 		`"components":[{"name":"a","version":"1","purl":"pkg:x/a@1"}],"externalReferences":[{"type":"vcs"}]`:                                                                                     {Count: 1},
+		`"components":[{"type":"file","name":"f"},{"type":"file","name":"a","version":"1","purl":"pkg:x/a@1"}]`:                                                                                  {Count: 1},
 		`"components":[],"compositions":[{"aggregate":"incomplete"}]`:                                                                                                                            {Incomplete: "it has no parts"},
 		`"components":[]`: {Incomplete: "it has no parts"},
 		`"components":[{"type":"file","name":"f"}]`:        {Incomplete: "it has no parts"},

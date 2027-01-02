@@ -36,6 +36,7 @@ type SBOM struct {
 	Tool    Tool
 	Created time.Time // zero when the file does not say it
 	List    []Part    // in order, each once
+	Whole   Part      // what the list is about; empty when that is not clear
 }
 
 // ReadSBOM reads CycloneDX 1.2 to 1.7 or SPDX 2.2 and 2.3, as JSON.
@@ -59,6 +60,12 @@ func ReadSBOM(b []byte) (SBOM, error) {
 func (s *SBOM) finish(format string) error {
 	if clean(s.Tool.Name) != nil || clean(s.Tool.Version) != nil {
 		return clean(s.Tool.Name + s.Tool.Version)
+	}
+	if err := cmp.Or(clean(s.Whole.Name), clean(s.Whole.PURL)); err != nil {
+		return err
+	}
+	if s.Whole.PURL = cleanPURL(s.Whole.PURL); s.Whole.PURL == "" || s.Whole.Name == "" || strings.Contains(s.Whole.Name, "://") {
+		s.Whole = Part{}
 	}
 	if len(s.List) > maxParts {
 		return invalid("it has more than %d parts", maxParts)
@@ -133,7 +140,7 @@ type cdxPart struct {
 
 func (s *SBOM) addAll(list []cdxPart) {
 	for _, c := range list {
-		if c.Type != "file" { // a file that belongs to a part
+		if c.Type != "file" || c.PURL != "" { // others are files that belong to a part
 			p := Part{c.Name, c.Version, c.PURL}
 			if c.Group != "" && c.Name != "" {
 				p.Name = c.Group + "/" + c.Name
@@ -195,6 +202,7 @@ func cycloneDX(b []byte) (s SBOM, err error) {
 	}
 	s.addAll(f.Components)
 	s.addAll(f.Metadata.Component.Components) // the whole is no part, but this is in it
+	s.Whole = Part{Name: f.Metadata.Component.Name, PURL: f.Metadata.Component.PURL}
 	return s, s.finish("CycloneDX " + f.Version)
 }
 
@@ -257,17 +265,22 @@ func spdx(b []byte) (s SBOM, err error) {
 		s.Incomplete = elsewhere
 	}
 	for _, p := range f.Packages {
-		if whole[p.ID] {
-			continue
-		}
 		part := Part{Name: p.Name, Version: p.Version}
 		if strings.ToLower(part.Version) == "noassertion" || strings.ToLower(part.Version) == "none" {
 			part.Version = ""
 		}
 		for _, r := range p.Refs {
-			if r.Type == "purl" && part.PURL == "" {
-				part.PURL = r.Locator
+			if r.Type != "purl" || r.Locator == part.PURL {
+				continue
 			}
+			if part.PURL != "" { // it says that it is two things, so both count
+				s.List = append(s.List, part)
+			}
+			part.PURL = r.Locator
+		}
+		if whole[p.ID] {
+			s.Whole = Part{Name: part.Name, PURL: part.PURL}
+			continue
 		}
 		s.List = append(s.List, part)
 	}
@@ -295,6 +308,9 @@ func (s SBOM) CycloneDX() ([]byte, error) {
 			tool["version"] = s.Tool.Version
 		}
 		meta["tools"] = object{"components": []object{tool}}
+	}
+	if s.Whole.PURL != "" {
+		meta["component"] = component{"application", s.Whole}
 	}
 	doc := object{"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "metadata": meta, "components": list}
 	if s.Incomplete != "" {

@@ -252,6 +252,15 @@ func (e *evidenceChange) line(entry journal.Entry, actor string) AuditEvent {
 			detail = append(detail, "not complete: "+p.Incomplete)
 		}
 	}
+	if d := e.Dependencies; d != nil {
+		detail = append(detail, fmt.Sprintf("%d parts declared: %d unexpected, %d in another version, %d unknown, %d not found", d.Declared, d.Unexpected, d.OtherVersion, d.Unknown, d.NotFound))
+		if len(d.Allowed) > 0 {
+			detail = append(detail, "allowed without being declared: "+strings.Join(d.Allowed, " "))
+		}
+		if d.Incomplete != "" {
+			detail = append(detail, "not complete: "+d.Incomplete)
+		}
+	}
 	if f := e.Findings; f != nil {
 		detail = append(detail, fmt.Sprintf("%d errors, %d warnings, %d notes and %d suppressed, fails from %s", f.Error, f.Warning, f.Note, f.Suppressed, f.FailFrom))
 	}

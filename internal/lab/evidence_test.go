@@ -519,6 +519,7 @@ func TestReportsOfScanners(t *testing.T) {
 	})
 	parts := p.result(func(r *evidence.Result) {
 		r.Check, r.Tool.Name, r.Parts = "sbom", "npm", &report.Parts{Format: "SPDX 2.3", Count: 2}
+		r.Dependencies = &evidence.Dependencies{Comparison: report.Comparison{Declared: 3, NotFound: 1, Allowed: []string{"pkg:npm/app"}}, SHA256: strings.Repeat("a", 64)}
 	})
 	for _, r := range []evidence.Result{scan, parts} {
 		if a, code := p.sends(t, p.Key, "payments", p.signed(t, r, p.art, p.scanner)); code != 201 {
@@ -556,4 +557,18 @@ func TestReportsOfScanners(t *testing.T) {
 		t.Error("the numbers are not shown:", seen)
 	}
 	p.once(t, 1)
+
+	// FR-081: somebody puts another library into the file.
+	bad := p.result(func(r *evidence.Result) {
+		*r = parts
+		r.Status, r.Finished = "failed", r.Finished.Add(time.Second)
+		r.Dependencies = &evidence.Dependencies{Comparison: report.Comparison{Declared: 2, Unexpected: 1, NotFound: 1}, SHA256: strings.Repeat("a", 64)}
+	})
+	if a, code := p.sends(t, p.Key, "payments", p.signed(t, bad, p.art, p.scanner)); code != 201 || a.Dependencies == nil || a.Dependencies.Unexpected != 1 {
+		t.Fatal(a, code)
+	}
+	p.wants(t, "trial", "denied", "sbom")
+	if code, text := p.who["admin"].get("/api/v1/audit?limit=100"); code != 200 || !strings.Contains(text, "2 parts declared: 1 unexpected") || !strings.Contains(text, "allowed without being declared: pkg:npm/app") {
+		t.Error("the audit record does not say it:", code)
+	}
 }

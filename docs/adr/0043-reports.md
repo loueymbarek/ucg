@@ -15,7 +15,7 @@ name of a rule is there and the file does not describe the rule, SARIF says "war
 
 **What is not complete is not good.** A scan is `incomplete` when its tool does not say that it finished well, or had an error, when there is no list of results, or when a part of the report is in another file.
 Many tools, gitleaks and gosec too, write nothing about how they finished. Then UCG cannot know it. A list of parts is `incomplete` when its tool
-says so, or when it has no parts. When the tool says "unknown", UCG does not mark it. Files in a list (type `file`) are not counted as parts. So a program without any part needs `not_for` in the policy.
+says so, or when it has no parts. When the tool says "unknown", UCG does not mark it. Files in a list (type `file`, without a purl) are not counted as parts. So a program without any part needs `not_for` in the policy.
 
 **Which time.** The newest result decides about a release (ADR-0041). So a good scan gets the time of its oldest part, and a failed one the time of its newest.
 

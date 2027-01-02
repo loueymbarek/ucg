@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +37,12 @@ func signEvidence(args []string, out, errw io.Writer) int {
 	scan := fs.String("sarif", "", "file with the results in SARIF: gives the tool, the status and -report")
 	failFrom := fs.String("fail-from", "note", "with -sarif, the lowest level that makes the check fail: note, warning or error")
 	sbom := fs.String("sbom", "", "file with the list of parts in CycloneDX or SPDX: gives the tool, the status and -report")
+	declared := fs.String("declared", "", "with -sbom, file with the list of parts that the project declares: every other part makes the check fail")
+	var allow []string
+	fs.Func("allow", "with -declared, a part that may be there without being declared, like pkg:golang/stdlib; can be there more than once", func(s string) error {
+		allow = append(allow, s)
+		return nil
+	})
 	listTo := fs.String("parts-out", "", "with -sbom, new file for the signed list itself")
 	to := fs.String("out", "evidence.json", "new file for the signed evidence")
 	if err := fs.Parse(args); err != nil {
@@ -51,6 +58,18 @@ func signEvidence(args []string, out, errw io.Writer) int {
 		}
 		if *listTo != "" && (*sbom == "" || *listTo == *to) {
 			return errors.New("-parts-out needs -sbom, and another file than -out")
+		}
+		empty := ""
+		fs.Visit(func(f *flag.Flag) { // an empty variable of the pipeline must not switch a comparison off
+			if slices.Contains([]string{"sarif", "sbom", "declared", "parts-out"}, f.Name) && f.Value.String() == "" {
+				empty = f.Name
+			}
+		})
+		if empty != "" {
+			return fmt.Errorf("-%s is there, and it names no file", empty)
+		}
+		if *declared != "" && *sbom == "" || len(allow) > 0 && *declared == "" {
+			return errors.New("-declared needs -sbom, and -allow needs -declared")
 		}
 		key, err := privateKey(*keyFile)
 		if err != nil {
@@ -75,8 +94,16 @@ func signEvidence(args []string, out, errw io.Writer) int {
 			}
 		}
 		if *sbom != "" {
-			if list, note, err = fromSBOM(&r, *sbom, ref.Digest, *listTo != ""); err != nil {
+			var found report.SBOM
+			if found, list, note, err = fromSBOM(&r, *sbom, ref.Digest, *listTo != ""); err != nil {
 				return err
+			}
+			if *declared != "" {
+				more, err := compare(&r, found, *declared, allow)
+				if err != nil {
+					return err
+				}
+				note += "\n" + more
 			}
 		}
 		*status = r.Status
@@ -124,15 +151,19 @@ func writeNew(path string, b []byte) error {
 	return errors.Join(err, f.Close())
 }
 
+func readReport(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, report.MaxFile+1))
+}
+
 // reported reads a report, and notes its digest and what it says about its tool and time. What was
 // said on the command line stays: some tools write a wrong version.
 func reported(r *evidence.Result, path string, read func([]byte) (report.Tool, time.Time, error)) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, report.MaxFile+1))
+	b, err := readReport(path)
 	if err != nil {
 		return err
 	}
@@ -176,8 +207,7 @@ func fromSARIF(r *evidence.Result, path, failFrom string) (note string, err erro
 }
 
 // fromSBOM also returns the list itself, when somebody wants it.
-func fromSBOM(r *evidence.Result, path, digest string, whole bool) (list []byte, note string, err error) {
-	var s report.SBOM
+func fromSBOM(r *evidence.Result, path, digest string, whole bool) (s report.SBOM, list []byte, note string, err error) {
 	err = reported(r, path, func(b []byte) (_ report.Tool, _ time.Time, err error) {
 		s, err = report.ReadSBOM(b)
 		return s.Tool, s.Created, err
@@ -193,7 +223,51 @@ func fromSBOM(r *evidence.Result, path, digest string, whole bool) (list []byte,
 	if s.Incomplete != "" {
 		note += "; not complete: " + s.Incomplete
 	}
-	return list, note, err
+	return s, list, note, err
+}
+
+// compare decides with the declared list, too. It returns what people want to know.
+func compare(r *evidence.Result, found report.SBOM, path string, allow []string) (note string, err error) {
+	signed := time.Now().Truncate(time.Second)
+	b, err := readReport(path)
+	if err != nil {
+		return "", err
+	}
+	declared, err := report.ReadSBOM(b)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	c, d, err := report.Compare(found, declared, allow)
+	if err != nil {
+		return "", err
+	}
+	r.Dependencies = &evidence.Dependencies{Comparison: c, SHA256: fmt.Sprintf("%x", sha256.Sum256(b))}
+	if !declared.Created.IsZero() && declared.Created.Before(r.Finished) {
+		r.Finished = declared.Created // the older list decides how old the result is
+	}
+	switch {
+	case c.Bad():
+		r.Status, r.Finished = "failed", signed // a failure must not look older than it is
+	case c.Incomplete != "":
+		r.Status = "incomplete"
+	}
+	note = fmt.Sprintf("declared: %d; %d unexpected, %d in another version, %d unknown, %d not found", c.Declared, c.Unexpected, c.OtherVersion, c.Unknown, c.NotFound)
+	if c.Incomplete != "" {
+		note += "; not complete: " + c.Incomplete
+	}
+	for _, x := range []struct {
+		name string
+		list []report.Part
+	}{{"unexpected", d.Unexpected}, {"another version", d.OtherVersion}, {"unknown", d.Unknown}} {
+		for i, p := range x.list {
+			if i == 20 {
+				note += fmt.Sprintf("\n  %s: and %d more", x.name, len(x.list)-i)
+				break
+			}
+			note += fmt.Sprintf("\n  %s: %s", x.name, cmp.Or(p.PURL, strings.TrimSpace(p.Name+" "+p.Version)))
+		}
+	}
+	return note, nil
 }
 
 // privateKey never repeats what is in the file.

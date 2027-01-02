@@ -220,3 +220,72 @@ func TestSignReports(t *testing.T) {
 		}
 	}
 }
+
+// FR-081: the parts in the file are compared with the parts that the project declares.
+func TestSignDependencies(t *testing.T) {
+	key, p := signing(t)
+	data := "../../internal/report/testdata/dependencies/"
+	dir := t.TempDir()
+	list := func(name, made string, purls ...string) string {
+		parts := []string{}
+		for _, x := range purls {
+			parts = append(parts, `{"name":"n","version":"1","purl":"`+x+`"}`)
+		}
+		f := filepath.Join(dir, name)
+		os.WriteFile(f, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"timestamp":"`+made+`","tools":[{"name":"x","version":"1"}]},"components":[`+strings.Join(parts, ",")+`]}`), 0o600)
+		return f
+	}
+	old, young := "2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z"
+	want := list("declared", old, "pkg:npm/a@1")
+	lateWant := list("late", young, "pkg:npm/a@1")
+	many := []string{}
+	for i := range 25 {
+		many = append(many, fmt.Sprintf("pkg:npm/m%d@1", i))
+	}
+	for name, c := range map[string]struct {
+		args   []string
+		status string
+		says   string
+		day    int // when it finished; 0 is now
+	}{
+		"good":        {[]string{"-sbom", list("1", young, "pkg:npm/a@1"), "-declared", want}, "passed", "declared: 1; 0 unexpected", 1},
+		"good, later": {[]string{"-sbom", list("2", old, "pkg:npm/a@1"), "-declared", lateWant}, "passed", "declared: 1; 0 unexpected", 1},
+		"unexpected":  {[]string{"-sbom", list("3", young, "pkg:npm/a@1", "pkg:npm/b@1"), "-declared", want}, "failed", "unexpected: pkg:npm/b@1", 0},
+		"many":        {[]string{"-sbom", list("4", young, many...), "-declared", want}, "failed", "unexpected: and 5 more", 0},
+		"version":     {[]string{"-sbom", list("5", young, "pkg:npm/a@2"), "-declared", want}, "failed", "another version: pkg:npm/a@2", 0},
+		"unknown":     {[]string{"-sbom", list("6", young, "pkg:npm/a@1", ""), "-declared", want}, "incomplete", "unknown: n 1", 1},
+		"allowed":     {[]string{"-sbom", list("7", young, "pkg:npm/a@1", "pkg:npm/b@1", "pkg:npm/c@1"), "-declared", want, "-allow", "pkg:npm/b", "-allow", "pkg:npm/c"}, "passed", "0 unexpected", 1},
+		"C":           {[]string{"-sbom", data + "cc.found.json", "-declared", data + "cc.declared.json", "-tool-version", "1"}, "incomplete", "not complete", -1},
+		"Python":      {[]string{"-sbom", data + "python.found.json", "-declared", data + "python.declared.json", "-tool-version", "1"}, "passed", "declared: 5", -1},
+	} {
+		out := filepath.Join(t.TempDir(), "evidence.json")
+		var text strings.Builder
+		code := run(append([]string{"evidence", "sign", "-key", key, "-check", "secrets", "-artifact", aFile, "-out", out}, c.args...), &text, &text)
+		b, _ := os.ReadFile(out)
+		e, err := evidence.Read(b, p, "pay", time.Now().Add(20*365*24*time.Hour))
+		if code != 0 || err != nil || e.Status != c.status || e.Dependencies == nil || !strings.Contains(text.String(), c.says) {
+			t.Errorf("%s: %d %v %+v %s", name, code, err, e, text.String())
+			continue
+		}
+		if c.day == 0 && time.Since(*e.Finished) > time.Minute || c.day > 0 && e.Finished.Day() != c.day {
+			t.Error(name, "finished", e.Finished)
+		}
+	}
+	for name, args := range map[string][]string{
+		"no list of the file": {"-declared", want, "-status", "passed", "-tool", "x", "-tool-version", "1"},
+		"an empty name":       {"-sbom", want, "-declared", ""},
+		"allow alone":         {"-sbom", want, "-allow", "pkg:npm/b"},
+		"a bad allow":         {"-sbom", want, "-declared", want, "-allow", ""},
+		"no such file":        {"-sbom", want, "-declared", want + "x"},
+		"no list":             {"-sbom", want, "-declared", key},
+	} {
+		out := filepath.Join(t.TempDir(), "evidence.json")
+		var text strings.Builder
+		if code := run(append([]string{"evidence", "sign", "-key", key, "-check", "secrets", "-artifact", aFile, "-out", out}, args...), &text, &text); code != exitUsage {
+			t.Error(name, code, text.String())
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Error(name, "wrote a file")
+		}
+	}
+}

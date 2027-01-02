@@ -4227,6 +4227,55 @@
       },
       "additionalProperties": false
      },
+     "dependencies": {
+      "type": "object",
+      "description": "The parts in the file, compared with the parts that the project declares",
+      "required": [
+       "declared",
+       "unexpected",
+       "other_version",
+       "unknown",
+       "not_found",
+       "declared_sha256"
+      ],
+      "properties": {
+       "declared": {
+        "type": "integer"
+       },
+       "unexpected": {
+        "type": "integer",
+        "description": "In the file, and nobody declared them"
+       },
+       "other_version": {
+        "type": "integer",
+        "description": "Declared in another version"
+       },
+       "unknown": {
+        "type": "integer",
+        "description": "In the file, without a purl or a version"
+       },
+       "not_found": {
+        "type": "integer",
+        "description": "Declared, and not in the file"
+       },
+       "allowed": {
+        "type": "array",
+        "description": "What may be in the file without being declared",
+        "items": {
+         "type": "string"
+        }
+       },
+       "incomplete": {
+        "type": "string",
+        "description": "Why the comparison is not complete"
+       },
+       "declared_sha256": {
+        "type": "string",
+        "description": "Digest of the declared list"
+       }
+      },
+      "additionalProperties": false
+     },
      "problems": {
       "type": "array",
       "description": "Only in a release: why the evidence does not fully count for it. Empty is good",
